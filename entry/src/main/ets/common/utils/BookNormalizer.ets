@@ -97,6 +97,38 @@ export class BookNormalizer {
   private static readonly noNeedMemo: Map<string, boolean> = new Map();
 
   /**
+   * 采样快判（2026-11-07，A3）：首开不再为"下结论"全量读整本书。
+   *
+   * ── 它修的是什么 ──────────────────────────────────────────────────────────
+   * A1 记账后，只剩**每本书的第一次打开**仍要付全量读取（几百 ms，主线程，真机实测
+   *   《江山美色.txt》413~483ms）——因为"不用转译"的结论必须读一次全文才能得出。
+   *   用户实测口径：「第一次进入一本书还是有点停顿，第二次以后再进无比丝滑」。
+   *
+   * ── 做法：从头按块顺序采样 ────────────────────────────────────────────────
+   *   · 每块 `SAMPLE_CHUNK_BYTES`，顺序读（fd 指针自然前进，不用 `ReadOptions.offset`，
+   *     SDK 原文其语义是"当前 filePointer 加 offset"——顺序读完全不需要碰它）；
+   *   · 每读一块就对**已解码累计文本**跑一遍 `splitChapters`，凑够 `MIN_CHAPTERS`
+   *     个章名 ⇒ 结论提前成立，立即收工（章名行是文件里真实存在的行，判据与
+   *     全量扫描完全同一条，只是没扫完——结论只会提前、不会错）；
+   *   · 最多读 `SAMPLE_MAX_BYTES`（约 2MB）还定不了论 ⇒ 采样不定论 ⇒
+   *     **回落全量路径**（行为与本方法加入前逐位一致，结论仍由原逻辑把关）。
+   *
+   * ── 成本 ──────────────────────────────────────────────────────────────────
+   * 正常小说第一块（512KB）内就有章名 ⇒ 首开判定从"整本书"降到 512KB；
+   * 章名稀疏的书按需多读几块、2MB 内收工；
+   * 零章名书：采样 2MB 不定论 + 全量再读一次（首开一次性多付 ≤2MB IO），
+   * 之后转译版缓存永久命中，与现状一致。
+   *
+   * ── 一键回退 ──────────────────────────────────────────────────────────────
+   * `SAMPLE_VERDICT_ENABLED = false` ⇒ 不采样直接走全量路径（A1 记账仍生效）。
+   */
+  private static readonly SAMPLE_VERDICT_ENABLED: boolean = true;
+  /** 采样块大小（字节）：512KB —— 绝大多数小说第一块内就有章名 */
+  private static readonly SAMPLE_CHUNK_BYTES: number = 512 * 1024;
+  /** 采样总量上限（字节）：约 2MB —— 超过还定不了论就回落全量路径 */
+  private static readonly SAMPLE_MAX_BYTES: number = 2 * 1024 * 1024;
+
+  /**
    * **只对这些扩展名做转译**（2026-10-12 新增，修"epub 打开变乱码"）。
    *
    * ── 为什么必须有这道门禁（真机取证的根因）───────────────────────────────
@@ -237,6 +269,93 @@ export class BookNormalizer {
       }
     }
     return best.length > 0 ? best : null;
+  }
+
+  /**
+   * 采样判定「是否自带可识别章节」（A3 主逻辑，见 `SAMPLE_VERDICT_ENABLED` 注释）。
+   *
+   * @returns true = 已凑够 `MIN_CHAPTERS` 个章名（可下「不用转译」结论）；
+   *          false = 采样不定论（章名稀疏 / 零章名 / 读失败），调用方**必须**回落全量路径。
+   */
+  private static sampleHasChapters(src: string, charset: string): boolean {
+    let fd: fs.File | null = null;
+    try {
+      const stat = fs.statSync(src);
+      if (stat.size <= 0) {
+        return false;
+      }
+      const chunkLen: number = Math.min(BookNormalizer.SAMPLE_CHUNK_BYTES, stat.size);
+      const maxBytes: number = Math.min(BookNormalizer.SAMPLE_MAX_BYTES, stat.size);
+      fd = fs.openSync(src, fs.OpenMode.READ_ONLY);
+      // 编码候选与 `readText` 同一顺序（书里记的优先 → utf-8 → gb18030 → gbk → big5 → utf-16）；
+      // 用第一块选定编码，后续块沿用（编码不会在文件中途变）。
+      const order: string[] = [];
+      const hint: string = charset !== undefined && charset !== null ? charset.trim().toLowerCase() : '';
+      if (hint.length > 0) {
+        order.push(hint);
+      }
+      for (const c of ['utf-8', 'gb18030', 'gbk', 'big5', 'utf-16le', 'utf-16be']) {
+        if (order.indexOf(c) < 0) {
+          order.push(c);
+        }
+      }
+      let chosenEnc: string = '';
+      let text: string = '';
+      let totalRead: number = 0;
+      while (totalRead < maxBytes) {
+        const buf = new ArrayBuffer(chunkLen);
+        // 顺序读：默认从当前 filePointer 继续（SDK `@ohos.file.fs.d.ts:2744`，不传 options）
+        const readLen: number = fs.readSync(fd.fd, buf);
+        if (readLen <= 0) {
+          break; // EOF
+        }
+        totalRead += readLen;
+        const bytes: ArrayBuffer = readLen === chunkLen ? buf : buf.slice(0, readLen);
+        if (chosenEnc === '') {
+          // 与 `readText` 同款：候选编码各解一次、取得分最高者（≥0.98 提前收工）
+          let bestScore: number = -1;
+          for (const enc of order) {
+            const s: string = BookNormalizer.decode(bytes, enc);
+            if (s.length === 0) {
+              continue;
+            }
+            const score: number = BookNormalizer.score(s);
+            if (score > bestScore) {
+              bestScore = score;
+              chosenEnc = enc;
+            }
+            if (score >= 0.98) {
+              break;
+            }
+          }
+          if (chosenEnc === '') {
+            hilog.info(DOMAIN, TAG, 'sample: no decodable encoding, full read');
+            return false;
+          }
+        }
+        // 块边界可能切在多字节字符中间 ⇒ 边界处至多一个乱码行，不影响其余行的章名匹配
+        text += BookNormalizer.decode(bytes, chosenEnc);
+        if (BookNormalizer.splitChapters(text).length >= BookNormalizer.MIN_CHAPTERS) {
+          hilog.info(DOMAIN, TAG, 'sample: chapters confirmed after %{public}d bytes (enc=%{public}s)',
+            totalRead, chosenEnc);
+          return true;
+        }
+      }
+      hilog.info(DOMAIN, TAG, 'sample: inconclusive after %{public}d bytes, full read', totalRead);
+      return false;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'sample failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch (e) {
+          // 关不上就算了，不影响主流程
+        }
+      }
+    }
   }
 
   private static decode(bytes: ArrayBuffer, encoding: string): string {
@@ -524,13 +643,22 @@ export class BookNormalizer {
         }
       }
     }
-    // ④ 读原文（按编码解）
+    // ④ 采样快判（A3）：首开不再为"下结论"全量读整本书（见 SAMPLE_VERDICT_ENABLED 注释）。
+    //    采样凑够 MIN_CHAPTERS 个章名 ⇒ 与全量扫描同一判据提前成立 ⇒ 记账 + 走原文件；
+    //    采样定不了论 ⇒ 落到下面的全量路径，结论仍由原逻辑把关。
+    if (BookNormalizer.SAMPLE_VERDICT_ENABLED
+      && BookNormalizer.sampleHasChapters(src, book.charset ?? '')) {
+      hilog.info(DOMAIN, TAG, 'sample verdict: no need to normalize');
+      BookNormalizer.storeNoNeed(context, book);
+      return null;
+    }
+    // ⑤ 读原文（按编码解）
     const text: string | null = BookNormalizer.readText(src, book.charset ?? '');
     if (text === null) {
       hilog.warn(DOMAIN, TAG, 'readText failed, skip normalize');
       return null;
     }
-    // ⑤ 我们自己能切出目录吗？
+    // ⑥ 我们自己能切出目录吗？
     const toc: string[] = BookNormalizer.splitChapters(text);
     if (toc.length >= BookNormalizer.MIN_CHAPTERS) {
       // 我们能切出来 ⇒ 说明 ReaderKit 大概率也能 ⇒ **不折腾**，走原文件；
@@ -540,7 +668,7 @@ export class BookNormalizer {
       BookNormalizer.storeNoNeed(context, book);
       return null;
     }
-    // ⑥ 切不出来 ⇒ 这本书就是"零目录"那种，转译
+    // ⑦ 切不出来 ⇒ 这本书就是"零目录"那种，转译
     hilog.warn(DOMAIN, TAG, 'no chapter found (len=%{public}d), normalizing', text.length);
     return BookNormalizer.writeNormalized(context, book, text);
   }
