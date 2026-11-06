@@ -413,8 +413,11 @@ export default class UiMotion {
    * 取证日志（TAG = `EZLT`）：打印几何与进/出动画的关键量 + **onFinish 时间戳**
    * （时长证据只能看时间戳 —— 转场开始瞬间读 JS 状态变量永远读到终值，见下方 LT_PROBE 注释）。
    * 排查完置 false（零日志）。
+   * 2026-11-07 排查收官置回 false（「点击后滞涩」根因在 BookNormalizer 全量读、
+   * 不在动画层，已修；结论留档 docs/longtake-v3-book-open-2026-10-02.md §5.10）。
+   * 再要抓日志把它改回 true 即可（零风险）。
    */
-  static readonly LT_BOOK_LOG: boolean = true
+  static readonly LT_BOOK_LOG: boolean = false
 
   /**
    * 进场「整本书飞行」用的曲线（2026-10-05 抽成令牌，方便 A/B）。
