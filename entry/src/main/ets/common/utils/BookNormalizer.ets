@@ -67,6 +67,36 @@ export class BookNormalizer {
   private static readonly FORMAT_VERSION: string = 'v3';
 
   /**
+   * 「无需转译」判定记账（2026-11-07，A1：治"点书后、起飞前僵约半秒"）。
+   *
+   * ── 它修的是什么（真机日志 2026-11-07 00:31，四轮打开全部一致）──────────────
+   * 对"我们切得出章节 ⇒ 不需要转译"的书（绝大多数正常 txt），`ensure()` **每次打开**
+   *   都全量 `readText()`（同步 `fs.readSync` 读整本书 + TextDecoder 解码）+
+   *   `splitChapters()`（全文切行 + 逐行正则），**判定完却什么都不落盘** ⇒
+   *   结论无记忆，下次打开原样重付。实测《江山美色.txt》每轮 413~483ms，全部压在
+   *   主线程上 ⇒ 一镜到底的转场回调被排队推迟（框架日志 `transition start` →
+   *   `probe enter-start` 空窗 420~500ms，且与 normalize 完成时刻仅差 9~17ms，4/4 轮）
+   *   ⇒ 用户读感 =「点击后书僵住半秒才开始飞」。
+   *
+   * ── 做法（两级记账，键 = 源文件指纹，见 `fingerprintOf()`）──────────────────
+   *   ① 进程内 Map：本会话第二次打开起跳过全文读取；
+   *   ② 侧挂标记文件 `<指纹>.nonormal`（空壳小文件，写法同 `writeTocSidecar`）：
+   *      冷启动第一次打开也不付这笔钱。
+   *   源文件被替换/重导（size/mtime 变）⇒ 指纹变 ⇒ 缓存与记账自动重判，
+   *   与转译版缓存的新鲜度口径完全同源（`cachePathFor` 的既有设计）。
+   *   ⚠️ 只记「切得出章节 ⇒ 不转译」这一个结论：`readText` 失败（null）**不记**
+   *      （下次打开可能成功）；真正转译过的书由 `hitCache()` 命中，不经此处。
+   *
+   * ── 一键回退 ──────────────────────────────────────────────────────────────
+   * `MEMO_ENABLED = false` ⇒ 记账读写全部旁路，`ensure()` 行为与本改动前逐位一致。
+   * 回退后要验证：点书打开恢复正常（但会重新出现"起飞前僵约半秒"，属预期）。
+   */
+  private static readonly MEMO_ENABLED: boolean = true;
+
+  /** 「无需转译」进程内记账：指纹 → true（仅 `MEMO_ENABLED` 时读写） */
+  private static readonly noNeedMemo: Map<string, boolean> = new Map();
+
+  /**
    * **只对这些扩展名做转译**（2026-10-12 新增，修"epub 打开变乱码"）。
    *
    * ── 为什么必须有这道门禁（真机取证的根因）───────────────────────────────
@@ -353,11 +383,12 @@ export class BookNormalizer {
   }
 
   /**
-   * 转译版文件名带上**源文件的 size + mtime**：
-   *   源文件一被替换/重导，size 或 mtime 必变 ⇒ 自动落到新名字、绝不读到过期缓存。
-   *   （用户要求：「为这种类型的书做好缓存机制」「第二次进入默认有缓存加载」。）
+   * 源文件指纹：`id_size_mtime_FORMAT_VERSION`。
+   * 转译版缓存文件名与「无需转译」记账**共用同一把钥匙**；
+   * 源文件一被替换/重导，size 或 mtime 必变 ⇒ 指纹变 ⇒ 缓存与记账都自动失效，
+   * 绝不读到过期结论。（用户要求：「为这种类型的书做好缓存机制」「第二次进入默认有缓存加载」。）
    */
-  private static cachePathFor(context: common.UIAbilityContext, book: Books): string | null {
+  private static fingerprintOf(book: Books): string | null {
     const src: string = book.bookUrl ?? '';
     if (src.length === 0) {
       return null;
@@ -365,12 +396,24 @@ export class BookNormalizer {
     try {
       const st = fs.statSync(src);
       const id: number = book.id ?? -1;
-      // ⚠️ 文件名里带 `FORMAT_VERSION`：**规整算法一改，旧缓存必须自动失效**。
+      // ⚠️ 指纹里带 `FORMAT_VERSION`：**规整算法一改，旧缓存必须自动失效**。
       //   本次就踩过 —— 第一版没插入章节，命中旧缓存后新算法永远不生效（用户看到"没效果"）。
-      return `${BookNormalizer.dir(context)}/${id}_${st.size}_${Math.floor(st.mtime)}_${BookNormalizer.FORMAT_VERSION}.txt`;
+      return `${id}_${st.size}_${Math.floor(st.mtime)}_${BookNormalizer.FORMAT_VERSION}`;
     } catch (e) {
       return null;
     }
+  }
+
+  /**
+   * 转译版缓存路径：`<dir>/<指纹>.txt`（文件名与历史版本逐字节一致，仅改为由
+   * `fingerprintOf()` 生成——单一通路，记账与缓存用同一把钥匙）。
+   */
+  private static cachePathFor(context: common.UIAbilityContext, book: Books): string | null {
+    const fp: string | null = BookNormalizer.fingerprintOf(book);
+    if (fp === null) {
+      return null;
+    }
+    return `${BookNormalizer.dir(context)}/${fp}.txt`;
   }
 
   /** 缓存是否已经存在且可用（存在即命中，因为文件名已绑定源文件指纹） */
@@ -383,6 +426,46 @@ export class BookNormalizer {
       return fs.accessSync(p) ? p : null;
     } catch (e) {
       return null;
+    }
+  }
+
+  /** 「无需转译」侧挂标记文件：`<指纹>.nonormal`（空壳，存在即命中） */
+  private static noNeedMarkPath(context: common.UIAbilityContext, fp: string): string {
+    return `${BookNormalizer.dir(context)}/${fp}.nonormal`;
+  }
+
+  /**
+   * 记下「这本书不用转译」：进程内 Map + 侧挂标记文件。
+   * 两级都失败也不影响本次返回（调用方已拿到结论），只是下次重付一次全文读取。
+   */
+  private static storeNoNeed(context: common.UIAbilityContext, book: Books): void {
+    if (!BookNormalizer.MEMO_ENABLED) {
+      return;
+    }
+    const fp: string | null = BookNormalizer.fingerprintOf(book);
+    if (fp === null) {
+      return;
+    }
+    BookNormalizer.noNeedMemo.set(fp, true);
+    // ⚠️ `fileIo` **没有** `writeTextSync`（LSP 实测报 2551，见 `writeTocSidecar` 同款注释）
+    //   ⇒ 用 open + writeSync(fd, string) 自己写。
+    let fd: fs.File | null = null;
+    try {
+      fd = fs.openSync(BookNormalizer.noNeedMarkPath(context, fp),
+        fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      fs.writeSync(fd.fd, '1');
+      hilog.info(DOMAIN, TAG, 'no-need memo stored: %{public}s', fp);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'write no-need mark failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch (e) {
+          // 忽略
+        }
+      }
     }
   }
 
@@ -420,20 +503,44 @@ export class BookNormalizer {
       hilog.info(DOMAIN, TAG, 'cache hit: %{public}s toc=%{public}d', cached, toc.length);
       return { path: cached, toc: toc };
     }
-    // ③ 读原文（按编码解）
+    // ③ 「无需转译」记账命中 ⇒ 跳过全文读取（治"点书后僵约半秒"，见 MEMO_ENABLED 注释）。
+    //    放在 hitCache 之后：真有转译版缓存的书优先走缓存（那说明它曾经需要转译）。
+    if (BookNormalizer.MEMO_ENABLED) {
+      const fp: string | null = BookNormalizer.fingerprintOf(book);
+      if (fp !== null) {
+        if (BookNormalizer.noNeedMemo.get(fp) === true) {
+          hilog.info(DOMAIN, TAG, 'no-need memo hit(mem): %{public}s', fp);
+          return null;
+        }
+        try {
+          if (fs.accessSync(BookNormalizer.noNeedMarkPath(context, fp))) {
+            // 冷启动首开：磁盘标记在、内存 Map 空 ⇒ 回填内存，下次连 accessSync 都省了
+            BookNormalizer.noNeedMemo.set(fp, true);
+            hilog.info(DOMAIN, TAG, 'no-need memo hit(disk): %{public}s', fp);
+            return null;
+          }
+        } catch (e) {
+          // 标记不存在/读不了 ⇒ 按未记账继续（与原行为一致）
+        }
+      }
+    }
+    // ④ 读原文（按编码解）
     const text: string | null = BookNormalizer.readText(src, book.charset ?? '');
     if (text === null) {
       hilog.warn(DOMAIN, TAG, 'readText failed, skip normalize');
       return null;
     }
-    // ④ 我们自己能切出目录吗？
+    // ⑤ 我们自己能切出目录吗？
     const toc: string[] = BookNormalizer.splitChapters(text);
     if (toc.length >= BookNormalizer.MIN_CHAPTERS) {
-      // 我们能切出来 ⇒ 说明 ReaderKit 大概率也能 ⇒ **不折腾**，走原文件
+      // 我们能切出来 ⇒ 说明 ReaderKit 大概率也能 ⇒ **不折腾**，走原文件；
+      // 并把这个结论记账（A1）：下次打开不再全量读取（原实现判定完什么都不落盘，
+      // 每次打开都重付几百毫秒的主线程读取——2026-11-07 真机日志四轮实证）
       hilog.info(DOMAIN, TAG, 'chapters=%{public}d, no need to normalize', toc.length);
+      BookNormalizer.storeNoNeed(context, book);
       return null;
     }
-    // ⑤ 切不出来 ⇒ 这本书就是"零目录"那种，转译
+    // ⑥ 切不出来 ⇒ 这本书就是"零目录"那种，转译
     hilog.warn(DOMAIN, TAG, 'no chapter found (len=%{public}d), normalizing', text.length);
     return BookNormalizer.writeNormalized(context, book, text);
   }
