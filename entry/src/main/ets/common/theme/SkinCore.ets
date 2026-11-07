@@ -135,11 +135,31 @@ export const SKIN_FORMAT_VERSION: number = 1;
 export const SKIN_FRAME_INSET_EXTRA_VP_DEFAULT: number = 16;
 
 /**
- * 信息条底板的默认四周外扩（vp，2026-11-07）：与阅读区框同值（16）——
+ * 信息条底板的默认左右外扩（vp，2026-11-08 修订）：与阅读区框同值（16）——
  * 左右与框素材严格对齐（用户拍板"模仿绝对显示区域，全局统一体"），规范 §2.3/§3.1。
+ * ⚠️ **只作用左右**：2026-11-07 曾四边外扩，用户实测否决（「高度过于夸张，
+ * 并且没有规避绝对显示区域」——纵向外扩会让底板越过框顶缘 72vp）⇒ 纵向恒不外扩。
  * manifest 可按包/按素材覆盖（SkinSlot.insetExtraVp）。
  */
 export const SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT: number = 16;
+
+/**
+ * 跃显贴纸渲染高 / 宽比（2026-11-08）：= 240/1200（§4.3 画布规格）。
+ * 渲染高 = 元素宽 × 本值**固定**；用户导入的任意比例图片按 ImageFit.Cover
+ * 中心裁剪成 5:1（SDK enums.d.ts Cover：等比缩放到盖满边界再裁掉超出），不再自适应高度。
+ */
+export const SKIN_LEAN_HEIGHT_RATIO: number = 240 / 1200;
+
+/**
+ * 同层固定优先序（2026-11-08 用户拍板）：数组序 = 顶层优先序（越靠前越在上层）。
+ * 优先级规则：信息窗与绝对显示区域皮肤最高、上下留白第二 —— 图层号相同时按本序断 tie：
+ * 跃显 > 信息窗·传统 > 阅读区框 > 顶部留白 > 底部留白。
+ * 图层号（1~4，SkinStore.elemLayer）优先于本序；本序只决断同号并列（ReaderPage3 排序消费）。
+ */
+export const SKIN_TIE_ORDER: string[] = [
+  SkinElementKey.INFOBAR_LEAN, SkinElementKey.INFOBAR_BG_TOP,
+  SkinElementKey.TEXT_FRAME, SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM
+];
 
 /** 按 key 查槽位（亮色表）；查不到返回 null（= 该元素回落默认外观） */
 export function findSlot(pack: SkinPack, key: string): SkinSlot | null {

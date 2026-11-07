@@ -136,6 +136,16 @@ export struct ReaderSkinPanel {
       { message: pos === 0 ? '跃显已放到信息窗上方' : '跃显已放到信息窗下方' });
   }
 
+  /** 图层排布写入口（2026-11-08 用户拍板）：1=最顶 4=最底，默认全 1；
+   *  同层并列按固定优先序（跃显 > 信息窗·传统 > 框 > 留白带，SkinCore.SKIN_TIE_ORDER）。
+   *  持久化走 SkinStore（readerSkinElemLayer，与选择表同款）；阅读页进场读一次（不热切）。 */
+  private setGroupLayer(def: SkinGroupDef, layer: number): void {
+    Haptics.tap();
+    SkinStore.setElemLayer(def.keys[0], layer);
+    this.getUIContext().getPromptAction().showToast(
+      { message: def.title + ' → 图层 ' + String(layer) + '，进阅读页生效' });
+  }
+
   /** 组内当前选择（按 keys[0] 读；信息窗 top/bottom 永远镜像，读一个即可） */
   private groupSel(keys: string[]): SkinElemSel | null {
     return SkinStore.elemSel(keys[0]);
@@ -412,6 +422,22 @@ export struct ReaderSkinPanel {
       .width('100%')
       .align(Alignment.Start)
 
+      // 图层排布（2026-11-08）：1=最顶 4=最底，默认全 1；信息窗/框与留白真交叉时由它定上下
+      Row({ space: 8 }) {
+        Text('图层')
+          .fontSize(12)
+          .fontColor(this.subTextColor())
+        ForEach([1, 2, 3, 4], (n: number) => {
+          this.selChip(String(n), SkinStore.elemLayer(def.keys[0]) === n, (): void => {
+            this.setGroupLayer(def, n)
+          })
+        }, (n: number) => String(n) + '_' + String(SkinStore.elemLayer(def.keys[0])))
+        Text('1=最顶，4=最底')
+          .fontSize(10)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+
       // 跃显组专属：趴伏位置（0=信息窗上方 / 1=下方，规范 §2.3 锚点公式）
       if (withLeanPos) {
         Row({ space: 8 }) {
@@ -541,7 +567,8 @@ export struct ReaderSkinPanel {
         }, (def: SkinGroupDef) =>
           def.title + '_' + this.selsRaw
           + (this.isInfoDef(def) ? '_' + String(this.infoWinOn) : '')
-          + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : ''))
+          + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : '')
+          + '_L' + String(SkinStore.elemLayer(def.keys[0])))
       }
       .width('100%')
       .padding({

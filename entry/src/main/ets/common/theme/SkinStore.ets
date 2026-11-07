@@ -23,6 +23,9 @@ const SKIN_ID_KEY: string = 'readerSkinPackId';
 /** AppStorage/PersistentStorage 键：按元素选择表（v2 模型，JSON 字符串） */
 const SKIN_ELEM_KEY: string = 'readerSkinElemSel';
 
+/** AppStorage/PersistentStorage 键：元素图层排布表（2026-11-08，JSON map：key → 1~4） */
+const SKIN_LAYER_KEY: string = 'readerSkinElemLayer';
+
 /**
  * 单元素皮肤选择（2026-11-06 v2 按元素模型：正文区/信息窗/顶部留白/底部留白各自独立）。
  * · 预制元素：sourcePack + asset（深浅档在渲染期按包内 light/dark 自动取，规范 §4.1 回落链）；
@@ -59,6 +62,7 @@ export class SkinStore {
   static init(context?: common.UIAbilityContext): void {
     PersistentStorage.persistProp<string>(SKIN_ID_KEY, '');
     PersistentStorage.persistProp<string>(SKIN_ELEM_KEY, '[]');
+    PersistentStorage.persistProp<string>(SKIN_LAYER_KEY, '{}');
     SkinStore.registerBuiltin(SkinStore.builtinCodePack());
     if (context !== undefined && context !== null) {
       SkinStore.appContext = context;
@@ -282,8 +286,38 @@ export class SkinStore {
     }
   }
 
-  /** 选择 UI 可见的包（内置兜底包 visible=false 不列出；2026-11-06） */
-  static visiblePacks(): SkinPack[] {
+  // ══════════════════════════════════════════════════════════════════════════
+  // 元素图层排布（2026-11-08 用户拍板）：五元素各设图层 1~4，**1=最顶**，默认全 1。
+  // 同层冲突时按固定优先序渲染（SKIN_TIE_ORDER，SkinCore）：跃显 > 信息窗·传统 > 框 > 留白带
+  // ⇒ 默认状态下信息窗/绝对显示区域皮肤覆盖在上下留白之上。
+  // 持久化与选择表同款（AppStorage PersistentStorage JSON map），阅读页进场解析一次。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 读元素图层（1~4，越界/缺失收敛到默认 1） */
+  static elemLayer(key: string): number {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_LAYER_KEY);
+    if (raw === undefined || raw === null || raw === '') {
+      return 1;
+    }
+    const map = JSON.parse(raw) as Record<string, number>;
+    const v: number | undefined = map[key];
+    const n: number = (v === undefined || v === null) ? 1 : Math.round(v);
+    return n < 1 ? 1 : (n > 4 ? 4 : n);
+  }
+
+  /** 写元素图层（越界收敛 1~4；只动本 key，不殃及其它元素） */
+  static setElemLayer(key: string, layer: number): void {
+    let map = {} as Record<string, number>;
+    const raw: string | undefined = AppStorage.get<string>(SKIN_LAYER_KEY);
+    if (raw !== undefined && raw !== null && raw !== '') {
+      map = JSON.parse(raw) as Record<string, number>;
+    }
+    const n: number = layer < 1 ? 1 : (layer > 4 ? 4 : Math.round(layer));
+    map[key] = n;
+    AppStorage.setOrCreate<string>(SKIN_LAYER_KEY, JSON.stringify(map));
+  }
+
+  /** 选择 UI 可见的包（内置兜底包 visible=false 不列出；2026-11-06） */  static visiblePacks(): SkinPack[] {
     const out: SkinPack[] = [];
     for (let i = 0; i < SkinStore.packs.length; i++) {
       if (SkinStore.packs[i].visible !== false) {
