@@ -13,6 +13,7 @@
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Haptics } from '../../../common/utils/Haptics';
 import MySetConstants from '../../../common/constants/MySetConstants';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio } from '../../../common/theme/SkinCore';
@@ -306,67 +307,89 @@ export struct ReaderSkinPanel {
    * 自定义导入（2026-11-08 重做）：选图 → 复制进沙箱临时文件 → **固定比例裁剪器**
    * （CropEditorDialog，比例 = skinElemCropRatio）→ 裁好落盘进素材库并自动应用。
    * 库满 5 张直接拦截（用户拍板：先长按删除才能继续导入）。
+   *
+   * ⚠️ 排查期（2026-11-08）：真机实测「选图确定后无裁剪器、无任何效果」且日志零痕迹
+   *   （原实现 async 续体里 open 弹窗、文件操作无 catch ⇒ 失败静默）。本轮：
+   *   ① 全链 [SkinImport] 探针（问题闭环后删除）；② 全链 catch + toast 消灭静默；
+   *   ③ copyFile 改 copyFileSync（BookSourceResolver.ets:150 先例）——picker resolve 之后
+   *   到 DialogHost.open 之间**零异步断点**，运行时上下文与能正常弹的 openInfo 同构。
    */
-  private async importCustom(def: SkinGroupDef): Promise<void> {
+  private importCustom(def: SkinGroupDef): void {
     const k: string = def.keys[0];
     if (SkinStore.customLibFull(k)) {
       this.getUIContext().getPromptAction().showToast(
         { message: '素材已满 5 张：长按缩略图删除后才能继续导入' });
       return;
     }
-    const uris: string[] = await pickerAvatar();
-    if (uris.length === 0) {
-      return;
-    }
-    this.ensureOn();
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const dir: string = ctx.filesDir + '/skins/custom';
-    const libDir: string = dir + '/lib';
-    try {
-      fs.accessSync(libDir);
-    } catch (e) {
-      fs.mkdirSync(libDir, true);
-    }
-    const tmp: string = dir + '/pick_' + Date.now() + '.img';
-    const src = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
-    try {
-      await fs.copyFile(src.fd, tmp, 0);
-    } finally {
-      fs.closeSync(src.fd);
-    }
-    const dest: string = libDir + '/' + k + '_' + Date.now() + '.png';
-    const ratio: number = skinElemCropRatio(k);
-    DialogHost.open(new CustomDialogController({
-      builder: CropEditorDialog({
-        srcPath: tmp,
-        destPath: dest,
-        ratio: ratio > 0 ? ratio : 1,
-        onDone: (p: string): void => {
-          DialogHost.closeCurrent()
-          this.applyImported(def, p)
-        },
-        onEditCancel: (): void => {
-          DialogHost.closeCurrent()
-        }
-      }),
-      autoCancel: false,
-      alignment: DialogAlignment.Center,
-      width: '94%',
-      cornerRadius: 20,
-      customStyle: false,
-      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
-      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
-      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
-      cancel: (): void => {
-        // 系统手势关掉弹窗（非按钮路径）⇒ 临时原图这里兜底清理（弹窗内重复删无害）
-        DialogHost.closeCurrent()
-        try {
-          fs.unlinkSync(tmp);
-        } catch (e) {
-          // 已被弹窗内清理
-        }
+    pickerAvatar().then((uris: string[]) => {
+      hilog.info(0x0000, 'testTag', '[SkinImport] picker resolved: %{public}d uri(s)', uris.length);
+      if (uris.length === 0) {
+        return;
       }
-    }))
+      this.ensureOn();
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const dir: string = ctx.filesDir + '/skins/custom';
+      const libDir: string = dir + '/lib';
+      try {
+        fs.accessSync(libDir);
+      } catch (e) {
+        fs.mkdirSync(libDir, true);
+      }
+      const tmp: string = dir + '/pick_' + Date.now() + '.img';
+      try {
+        const src = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
+        try {
+          fs.copyFileSync(src.fd, tmp, 0);
+        } finally {
+          fs.closeSync(src.fd);
+        }
+        hilog.info(0x0000, 'testTag', '[SkinImport] copied to %{public}s', tmp);
+      } catch (e) {
+        hilog.error(0x0000, 'testTag', '[SkinImport] copy failed: %{public}s', String(e));
+        this.getUIContext().getPromptAction().showToast({ message: '读取所选图片失败，请重试' });
+        return;
+      }
+      const dest: string = libDir + '/' + k + '_' + Date.now() + '.png';
+      const ratio: number = skinElemCropRatio(k);
+      hilog.info(0x0000, 'testTag', '[SkinImport] opening crop editor: ratio=%{public}s dest=%{public}s',
+        String(ratio), dest);
+      DialogHost.open(new CustomDialogController({
+        builder: CropEditorDialog({
+          srcPath: tmp,
+          destPath: dest,
+          ratio: ratio > 0 ? ratio : 1,
+          onDone: (p: string): void => {
+            DialogHost.closeCurrent()
+            this.applyImported(def, p)
+          },
+          onEditCancel: (): void => {
+            DialogHost.closeCurrent()
+          }
+        }),
+        autoCancel: false,
+        alignment: DialogAlignment.Center,
+        width: '94%',
+        cornerRadius: 20,
+        customStyle: false,
+        systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+        openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+        closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+        cancel: (): void => {
+          // 系统手势关掉弹窗（非按钮路径）⇒ 临时原图这里兜底清理（弹窗内重复删无害）
+          DialogHost.closeCurrent()
+          try {
+            fs.unlinkSync(tmp);
+          } catch (e) {
+            // 已被弹窗内清理
+          }
+        }
+      }))
+      hilog.info(0x0000, 'testTag', '[SkinImport] DialogHost.open returned (no throw)');
+    }).catch((e: Object): void => {
+      // picker 链路任何一步抛错都不得静默（旧实现 async reject 无人接 = 用户看到的"没任何效果"）
+      hilog.error(0x0000, 'testTag', '[SkinImport] chain failed: %{public}s', String(e));
+      this.getUIContext().getPromptAction().showToast({ message: '导入失败，请重试' });
+    });
   }
 
   /** 裁剪完成：进素材库（满则拦截）并自动应用为该元素当前素材（info 组双键镜像） */
