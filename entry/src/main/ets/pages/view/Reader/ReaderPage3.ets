@@ -1812,9 +1812,17 @@ oAnimInitNode 配套） */
     this.skinBandTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.BAND_TOP), dark);
     this.skinBandBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.BAND_BOTTOM), dark);
     this.skinFrame = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.TEXT_FRAME), dark);
-    // 信息窗一个选择写 top+bottom 两个键（面板侧镜像），这里分别读
-    this.skinInfoBgTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_TOP), dark);
-    this.skinInfoBgBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_BOTTOM), dark);
+    // 信息窗一个选择写 top+bottom 两个键（面板侧镜像），这里分别读。
+    // ⚠️ 2026-11-07 门禁（单一通路， SkinLayers 不再重复判）：设置里关闭了「阅读器信息窗」
+    //    （SET_INFO_WIN，本文件 aboutToAppear 读进 infoWinOn）⇒ 信息窗底板**一律不渲染**。
+    //    旧写法只判 infoWinPos —— 关态下底板孤零零画在留白带里（padTop≈50.7vp < 带底 84vp），
+    //    而留白带避让只认 infoWinOn ⇒ 两者交叠（用户实测反馈）。
+    //    关态修复后语义：设置关 = 信息窗整体不存在（底板+内容都不画），主题面板侧
+    //    同步禁用信息窗组（ReaderSkinPanel），这里是渲染层的硬保证。
+    if (this.infoWinOn) {
+      this.skinInfoBgTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_TOP), dark);
+      this.skinInfoBgBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_BOTTOM), dark);
+    }
   }
 
   /** 阅读区框的四周冗余（vp）：槽位给了用槽位，否则取规范默认 16（≥15.1 实测偏差 + 余量） */
@@ -1972,6 +1980,8 @@ oAnimInitNode 配套） */
       // ⑤ 信息窗底板（P1.5：按 infoWinPos 二选一；y 从 infoWinRowPadding() 派生，不抄 padding 数）
       // ⚠️ 2026-11-06 用户反馈「信息条太宽」：底板横向改为**与正文绝对显示区同源**
       //    （x = debugAreaLeftVp()，宽 = debugAreaWidthVp()），不再 width('100%') 铺到屏幕两边。
+      // ⚠️ 2026-11-07：设置关闭信息窗（infoWinOn=false）时底板不渲染 —— 门禁在
+      //    resolveSkinSlots()（槽位直接置 null），此处槽位非空即已过门禁，不重复判。
       if (this.infoWinPos === 0 && this.skinInfoBgTop !== null) {
         if (this.skinInfoBgTop.type === SkinAssetType.IMAGE) {
           this.SkinImage(this.skinInfoBgTop, this.debugAreaWidthVp(), this.infoWinHeightVp(),
@@ -8752,8 +8762,13 @@ oAnimInitNode 配套） */
           //
           // 为什么必须再套一层：外层 `Row` 是 `.height('100%')` + Top/Bottom 对齐，
           // 直接给它上色会糊满整屏；这一层只 **hug 内容**（高度 = 图标/文字行高），
-          // 宽度 100%（左右各留 `infoWinRowPadding()` 的 20vp）⇒ 得到一条干净的带子。
-          // 缩进：本层是后加的，内部两段**故意没有重新缩进**，避免无关 diff。
+          // 宽度 100%（左右各留 `infoWinRowPadding()`，2026-11-07 起与正文绝对显示区严格等宽）
+          // ⇒ 得到一条干净的带子。缩进：本层是后加的，内部两段**故意没有重新缩进**，避免无关 diff。
+          //
+          // ⚠️ 2026-11-07 用户反馈「内容顶部对齐、不居中」：外层 Row 的 Top/Bottom 只是**钉位**
+          //   （把整条带钉在 padTop / padBottom 上，与皮肤底板同位），内容在带内的居中由本层负责 ——
+          //   高度显式取 `infoWinHeightVp()`（= 皮肤底板同一高度，18vp）+ `VerticalAlign.Center`，
+          //   图标/文字在底板带内垂直居中，不再贴上缘。
           //
           // ⚠️ 这只是**调试浮层**：`debugTextAreaOn` 为假时背景是 `Color.Transparent`、
           //   边框宽度 0 ⇒ 与改动前完全一致（零风险）。
@@ -8850,8 +8865,11 @@ oAnimInitNode 配套） */
           .layoutWeight(1)
           .hitTestBehavior(HitTestMode.None)
           }
-          // ↓ 上面那个 Row 是「内容带」：只给调试用，关掉时完全不可见
+          // ↓ 上面那个 Row 是「内容带」：只给调试用，关掉时完全不可见。
+          //   2026-11-07：高度 = infoWinHeightVp()（与皮肤底板同一 18vp 带）+ 内容垂直居中。
           .width('100%')
+          .height(this.infoWinHeightVp())
+          .alignItems(VerticalAlign.Center)
           .backgroundColor(this.debugTextAreaOn ? '#33FF0000' : Color.Transparent)
           .border({ width: this.debugTextAreaOn ? 1 : 0, color: 'rgba(255,0,0,0.85)' })
           .hitTestBehavior(HitTestMode.None)
@@ -11231,14 +11249,14 @@ oAnimInitNode 配套） */
    * 信息窗行的内边距：顶部贴状态栏，底部贴手势条上方 + 8vp（2026-10-31 用户拍板）。
    *
    * ⚠️ 2026-11-06 用户反馈「信息条太宽」⇒ 左右不再写死 20vp，改为**与正文绝对显示区同源**：
-   *   左右 = `debugAreaLeftVp()`（= textAreaLeftVp()）**+ 6vp 内嵌**。
-   *   含义：信息条内容与正文列左对齐；6vp 内嵌让最左/最右的图标不贴到圆角描边上。
-   *   皮肤底板用同一组函数（x = debugAreaLeftVp()、宽 = debugAreaWidthVp()），
-   *   ⇒ 视觉上信息条与调试红框（绝对显示区）等宽，不再横穿到屏幕两边。
+   *   左右 = `debugAreaLeftVp()`（= textAreaLeftVp()）。
+   * ⚠️ 2026-11-07 用户反馈「信息窗比绝对显示区窄」⇒ **取消 6vp 内嵌**（2026-11-06 加的
+   *   「让图标不贴圆角描边」余量），内容带与皮肤底板（x = debugAreaLeftVp()、
+   *   宽 = debugAreaWidthVp()）及调试红框（绝对显示区）**三方严格等宽等位**。
    *   ⚠️ 单一通路：改对齐只改这里 + 底板的 x/width 两处，别在别处再抄一份数字。
    */
   private infoWinRowPadding(): Padding {
-    const side: number = this.debugAreaLeftVp() + 6;
+    const side: number = this.debugAreaLeftVp();
     if (this.infoWinPos === 0) {
       return { top: this.readerTopInset() + 12, left: side, right: side }
     }

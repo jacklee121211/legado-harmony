@@ -75,6 +75,14 @@ export struct ReaderSkinPanel {
   /** 总开关（与设置页暗门组同一 Preferences 键） */
   @State skinOn: boolean = false
   /**
+   * 设置页的「阅读器信息窗」主开关（MySetConstants.SET_INFO_WIN，2026-11-07 只读镜像）。
+   * 关 = 信息窗整体不存在（内容+皮肤底板都不画，ReaderPage3.resolveSkinSlots 已门禁），
+   * 此时「信息窗区域」组不可操作 —— 用户拍板：设置关了，主题里就不能再开信息窗。
+   * 本面板在主题页内层页签 if/else 分支下，每次切到「阅读器」页签都重新 aboutToAppear
+   * ⇒ 每次进入都读到最新值，不存在跨页滞留。
+   */
+  @State infoWinOn: boolean = true
+  /**
    * 留白带「等比平铺」开关（2026-11-06 A/B，与设置页暗门组同一 Preferences 键）。
    * 关（默认）= 素材整图拉进带区（现状）；开 = 按原比例横向平铺（不变形、一屏单元更少）。
    * 放在这里是为了**试用时不用去解锁暗门组**；两处读写同一个键，改一边即同步。
@@ -88,6 +96,7 @@ export struct ReaderSkinPanel {
   aboutToAppear(): void {
     this.skinOn = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_ON, false) as boolean;
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
+    this.infoWinOn = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean;
   }
 
   /** 元素组定义（信息窗一组映射 top+bottom 两个存储键） */
@@ -98,6 +107,11 @@ export struct ReaderSkinPanel {
       { title: '顶部留白', keys: [SkinElementKey.BAND_TOP] },
       { title: '底部留白', keys: [SkinElementKey.BAND_BOTTOM] }
     ];
+  }
+
+  /** 是否「信息窗区域」组（唯一的双键组；2026-11-07 门禁用） */
+  private isInfoGroup(def: SkinGroupDef): boolean {
+    return def.keys.length === 2 && def.keys[0] === SkinElementKey.INFOBAR_BG_TOP;
   }
 
   /** 组内当前选择（按 keys[0] 读；信息窗 top/bottom 永远镜像，读一个即可） */
@@ -307,6 +321,36 @@ export struct ReaderSkinPanel {
       })
   }
 
+  /** 信息窗组禁用卡（2026-11-07：设置里关闭了「阅读器信息窗」⇒ 本组不可选，只留说明）。
+   *  渲染层硬保证在 ReaderPage3.resolveSkinSlots（infoWinOn=false ⇒ 底板槽位置 null），
+   *  这里是 UI 层的第一道门：chip 全部不出现，用户无法再从主题侧"打开"信息窗。 */
+  @Builder
+  infoWinDisabledCard(def: SkinGroupDef) {
+    Column({ space: 8 }) {
+      Row() {
+        Text(def.title)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.subTextColor())
+        Blank()
+        Text('不可用')
+          .fontSize(11)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+
+      Text('已在 我的-设置 中关闭「阅读器信息窗」；打开该开关后才能设置信息窗皮肤。')
+        .fontSize(12)
+        .fontColor(this.subTextColor())
+        .width('100%')
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
+    .opacity(0.75)
+  }
+
   /** 单个元素组：标题 + 当前来源 + chip 行 */
   @Builder
   groupSection(def: SkinGroupDef) {
@@ -447,8 +491,15 @@ export struct ReaderSkinPanel {
           .width('100%')
 
         ForEach(this.groups(), (def: SkinGroupDef) => {
-          this.groupSection(def)
-        }, (def: SkinGroupDef) => def.title + '_' + this.selsRaw)
+          // 2026-11-07：设置里关闭了「阅读器信息窗」⇒ 信息窗组换成禁用说明卡（chip 全部不出现）
+          if (this.isInfoGroup(def) && !this.infoWinOn) {
+            this.infoWinDisabledCard(def)
+          } else {
+            this.groupSection(def)
+          }
+        }, (def: SkinGroupDef) =>
+          def.title + '_' + this.selsRaw
+          + (this.isInfoGroup(def) ? '_' + String(this.infoWinOn) : ''))
       }
       .width('100%')
       .padding({
