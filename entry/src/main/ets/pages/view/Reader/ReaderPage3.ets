@@ -1422,6 +1422,11 @@ oAnimInitNode 配套） */
    * 阅读中途不热切 ⇒ 普通字段即可（无 @State 必要）。
    */
   private skinZOrderElems: string[] = []
+  /**
+   * 元素上下微调表（2026-11-08，resolveSkinSlots 进场读一次）：key → ±50vp，0 = 原位，
+   * 正 = 下移。渲染层在几何/避让算完后整体平移渲染 y（skinOffY 消费；不参与避让）。
+   */
+  private skinOffsetMap: Record<string, number> = {}
   /** 信息窗与正文间距（vp，0–40，默认 15；顶部/底部共用） */
   @State infoWinGapVp: number = -4
   @State bookPageCur: number = 0
@@ -1842,6 +1847,8 @@ oAnimInitNode 配套） */
     }
     // 图层排布（2026-11-08）：进场把五元素按图层号+同层优先序排好渲染序（SkinLayers 消费）
     this.skinZOrderElems = this.computeSkinZOrder();
+    // 上下微调（2026-11-08）：进场读一次偏移表（skinOffY 消费，0 = 原位）
+    this.skinOffsetMap = SkinStore.elemOffsetYMap();
   }
 
   /** 阅读区框的四周冗余（vp）：槽位给了用槽位，否则取规范默认 16（≥15.1 实测偏差 + 余量） */
@@ -1987,6 +1994,18 @@ oAnimInitNode 配套） */
   }
 
   /**
+   * 元素上下微调（vp，2026-11-08）：以元素原位为 0，正 = 下移。
+   * 消费点 = 各 Layer builder 的最终渲染 y（几何/避让算完**之后**平移，不改尺寸、不参与避让）。
+   */
+  private skinOffY(key: string): number {
+    const v: number | undefined = this.skinOffsetMap[key];
+    if (v === undefined || v === null) {
+      return 0;
+    }
+    return v;
+  }
+
+  /**
    * 皮肤元素渲染序（2026-11-08 图层排布开关，规范 §3.1）：返回**渲染先后**排列的 key 数组
    * （Stack 后渲染者在上）⇒ 排序 = 图层号降序（4 最底先画、1 最顶后画），
    * 同号按 skinTieRank 降序。信息窗传统以 INFOBAR_BG_TOP 为图层键（面板组键，bottom 镜像）。
@@ -2077,19 +2096,21 @@ oAnimInitNode 配套） */
     .hitTestBehavior(HitTestMode.None)
   }
 
-  /** ② 顶部留白带（动态安全区：避让信息窗与绝对显示区，<12vp 不渲染） */
+  /** ② 顶部留白带（动态安全区：避让信息窗与绝对显示区，<12vp 不渲染；y 含上下微调） */
   @Builder
   SkinBandTopLayer() {
     if (this.skinBandTop !== null && this.bandTopH() > 0) {
-      this.SkinBand(this.skinBandTop, true, 0, this.bandTopH())
+      this.SkinBand(this.skinBandTop, true,
+        this.skinOffY(SkinElementKey.BAND_TOP), this.bandTopH())
     }
   }
 
-  /** ② 底部留白带（镜像） */
+  /** ② 底部留白带（镜像；y 含上下微调） */
   @Builder
   SkinBandBottomLayer() {
     if (this.skinBandBottom !== null && this.bandBottomH() > 0) {
-      this.SkinBand(this.skinBandBottom, false, this.bandBottomY(), this.bandBottomH())
+      this.SkinBand(this.skinBandBottom, false,
+        this.bandBottomY() + this.skinOffY(SkinElementKey.BAND_BOTTOM), this.bandBottomH())
     }
   }
 
@@ -2104,7 +2125,7 @@ oAnimInitNode 配套） */
         this.debugAreaWidthVp() + 2 * this.skinFrameExtra(),
         this.skinFrameBottomY() - (scrollTopInsetVp() - this.skinFrameExtra()),
         this.debugAreaLeftVp() - this.skinFrameExtra(),
-        scrollTopInsetVp() - this.skinFrameExtra())
+        scrollTopInsetVp() - this.skinFrameExtra() + this.skinOffY(SkinElementKey.TEXT_FRAME))
     }
     if (this.skinFrame !== null && this.skinFrame.type === SkinAssetType.CODE) {
       Column()
@@ -2113,7 +2134,7 @@ oAnimInitNode 配套） */
         .border({ width: 1, color: this.skinFrame?.color ?? Color.Transparent })
         .position({
           x: this.debugAreaLeftVp() - this.skinFrameExtra(),
-          y: scrollTopInsetVp() - this.skinFrameExtra()
+          y: scrollTopInsetVp() - this.skinFrameExtra() + this.skinOffY(SkinElementKey.TEXT_FRAME)
         })
         .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
         .hitTestBehavior(HitTestMode.None)
@@ -2134,7 +2155,8 @@ oAnimInitNode 配套） */
       if (this.skinInfoBgTop.type === SkinAssetType.IMAGE) {
         this.SkinImage(this.skinInfoBgTop, this.debugAreaWidthVp() + 2 * this.skinInfoExtra(),
           this.infoWinHeightVp(),
-          this.debugAreaLeftVp() - this.skinInfoExtra(), this.infoWinPadTopVp())
+          this.debugAreaLeftVp() - this.skinInfoExtra(),
+          this.infoWinPadTopVp() + this.skinOffY(SkinElementKey.INFOBAR_BG_TOP))
       }
       if (this.skinInfoBgTop.type === SkinAssetType.CODE) {
         Column()
@@ -2142,7 +2164,7 @@ oAnimInitNode 配套） */
           .height(this.infoWinHeightVp())
           .backgroundColor(this.skinInfoBgTop.color ?? Color.Transparent)
           .position({ x: this.debugAreaLeftVp() - this.skinInfoExtra(),
-            y: this.infoWinPadTopVp() })
+            y: this.infoWinPadTopVp() + this.skinOffY(SkinElementKey.INFOBAR_BG_TOP) })
           .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
           .hitTestBehavior(HitTestMode.None)
       }
@@ -2152,7 +2174,8 @@ oAnimInitNode 配套） */
         this.SkinImage(this.skinInfoBgBottom, this.debugAreaWidthVp() + 2 * this.skinInfoExtra(),
           this.infoWinHeightVp(),
           this.debugAreaLeftVp() - this.skinInfoExtra(),
-          this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp())
+          this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
+            + this.skinOffY(SkinElementKey.INFOBAR_BG_BOTTOM))
       }
       if (this.skinInfoBgBottom.type === SkinAssetType.CODE) {
         Column()
@@ -2162,6 +2185,7 @@ oAnimInitNode 配套） */
           .position({
             x: this.debugAreaLeftVp() - this.skinInfoExtra(),
             y: this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
+              + this.skinOffY(SkinElementKey.INFOBAR_BG_BOTTOM)
           })
           .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
           .hitTestBehavior(HitTestMode.None)
@@ -2179,12 +2203,13 @@ oAnimInitNode 配套） */
   SkinLeanLayer() {
     if (this.skinInfoLean !== null) {
       if (this.skinLeanPos === 1) {
-        // 趴在下方：素材顶缘贴行带/底板底缘
-        this.SkinLean(this.skinInfoLean, this.skinLeanW(), this.skinLeanH(), this.leanBottomAnchorY())
-      } else {
-        // 趴在上方：素材底缘贴行带/底板顶缘（y = 锚点 − 渲染高，可 <0 ⇒ 顶部出屏裁掉）
+        // 趴在下方：素材顶缘贴行带/底板底缘（y 含上下微调）
         this.SkinLean(this.skinInfoLean, this.skinLeanW(), this.skinLeanH(),
-          this.leanTopAnchorY() - this.skinLeanH())
+          this.leanBottomAnchorY() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
+      } else {
+        // 趴在上方：素材底缘贴行带/底板顶缘（y = 锚点 − 渲染高 + 微调，可 <0 ⇒ 顶部出屏裁掉）
+        this.SkinLean(this.skinInfoLean, this.skinLeanW(), this.skinLeanH(),
+          this.leanTopAnchorY() - this.skinLeanH() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
       }
     }
   }

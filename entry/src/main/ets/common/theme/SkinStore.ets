@@ -26,6 +26,9 @@ const SKIN_ELEM_KEY: string = 'readerSkinElemSel';
 /** AppStorage/PersistentStorage 键：元素图层排布表（2026-11-08，JSON map：key → 1~4） */
 const SKIN_LAYER_KEY: string = 'readerSkinElemLayer';
 
+/** AppStorage/PersistentStorage 键：元素上下微调表（2026-11-08，JSON map：key → ±50vp，0=原位） */
+const SKIN_OFFSET_KEY: string = 'readerSkinElemOffsetY';
+
 /**
  * 单元素皮肤选择（2026-11-06 v2 按元素模型：正文区/信息窗/顶部留白/底部留白各自独立）。
  * · 预制元素：sourcePack + asset（深浅档在渲染期按包内 light/dark 自动取，规范 §4.1 回落链）；
@@ -63,6 +66,7 @@ export class SkinStore {
     PersistentStorage.persistProp<string>(SKIN_ID_KEY, '');
     PersistentStorage.persistProp<string>(SKIN_ELEM_KEY, '[]');
     PersistentStorage.persistProp<string>(SKIN_LAYER_KEY, '{}');
+    PersistentStorage.persistProp<string>(SKIN_OFFSET_KEY, '{}');
     SkinStore.registerBuiltin(SkinStore.builtinCodePack());
     if (context !== undefined && context !== null) {
       SkinStore.appContext = context;
@@ -315,6 +319,44 @@ export class SkinStore {
     const n: number = layer < 1 ? 1 : (layer > 4 ? 4 : Math.round(layer));
     map[key] = n;
     AppStorage.setOrCreate<string>(SKIN_LAYER_KEY, JSON.stringify(map));
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 元素上下微调（2026-11-08 用户拍板）：每元素独立 Y 偏移，±50vp，**0 = 元素原位**，
+  // 正 = 下移。渲染层在几何/避让算完后整体平移渲染 y（不改尺寸、不参与避让）。
+  // 持久化与图层表同款（AppStorage PersistentStorage JSON map），阅读页进场读一次。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 上下微调的收敛上下限（vp） */
+  private static readonly OFFSET_LIMIT_VP: number = 50;
+
+  /** 全表读取（渲染层进场一次；键缺失/表空 = 全 0 原位） */
+  static elemOffsetYMap(): Record<string, number> {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_OFFSET_KEY);
+    if (raw === undefined || raw === null || raw === '') {
+      return {} as Record<string, number>;
+    }
+    const map = JSON.parse(raw) as Record<string, number>;
+    return map !== undefined && map !== null ? map : {} as Record<string, number>;
+  }
+
+  /** 读单元素偏移（缺失/越界收敛到 ±50 内，默认 0） */
+  static elemOffsetY(key: string): number {
+    const map: Record<string, number> = SkinStore.elemOffsetYMap();
+    const v: number | undefined = map[key];
+    if (v === undefined || v === null) {
+      return 0;
+    }
+    return Math.max(-SkinStore.OFFSET_LIMIT_VP,
+      Math.min(SkinStore.OFFSET_LIMIT_VP, Math.round(v)));
+  }
+
+  /** 写单元素偏移（越界收敛 ±50；只动本 key） */
+  static setElemOffsetY(key: string, vp: number): void {
+    const map: Record<string, number> = SkinStore.elemOffsetYMap();
+    map[key] = Math.max(-SkinStore.OFFSET_LIMIT_VP,
+      Math.min(SkinStore.OFFSET_LIMIT_VP, Math.round(vp)));
+    AppStorage.setOrCreate<string>(SKIN_OFFSET_KEY, JSON.stringify(map));
   }
 
   /** 选择 UI 可见的包（内置兜底包 visible=false 不列出；2026-11-06） */  static visiblePacks(): SkinPack[] {

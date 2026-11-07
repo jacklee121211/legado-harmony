@@ -70,6 +70,76 @@ interface SkinGroupDef {
   keys: string[];
 }
 
+/**
+ * 上下微调步进器（2026-11-08 用户拍板）：−/+ 点按（步进 1vp）+ 直接输入。
+ * ⚠️ 独立子组件持有自己的输入文本状态 —— 父面板 ForEach 的 key **不含**偏移值
+ * （否则每敲一个字符整卡重建、输入框丢焦点，2026-11-05 弹窗同类的教训）。
+ * 提交收敛 ±50vp；0 = 元素原位，正 = 下移（渲染层 skinOffY 消费）。
+ */
+@Component
+struct OffsetStepper {
+  /** 初始值（vp） */
+  @Prop value: number = 0
+  /** 提交回调（必填形参 + 默认空实现，规避 ArkTS「可选函数形参误判」坑） */
+  onCommit: (v: number) => void = (_v: number): void => {}
+  @State private text: string = '0'
+
+  aboutToAppear(): void {
+    this.text = String(this.value);
+  }
+
+  private clampV(n: number): number {
+    return Math.max(-50, Math.min(50, Math.round(n)));
+  }
+
+  private step(delta: number): void {
+    const cur: number = parseInt(this.text, 10);
+    const v: number = this.clampV((isNaN(cur) ? 0 : cur) + delta);
+    this.text = String(v);
+    this.onCommit(v);
+  }
+
+  build() {
+    Row({ space: 6 }) {
+      Text('−')
+        .fontSize(14)
+        .fontColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.72)' : 'rgba(0,0,0,0.62)')
+        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)')
+        .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+        .borderRadius(14)
+        .onClick(() => {
+          Haptics.tap();
+          this.step(-1);
+        })
+      TextInput({ text: this.text })
+        .width(58)
+        .height(28)
+        .fontSize(12)
+        .textAlign(TextAlign.Center)
+        .padding({ left: 4, right: 4 })
+        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)')
+        .borderRadius(8)
+        .onChange((v: string) => {
+          this.text = v;
+          const n: number = parseInt(v, 10);
+          if (!isNaN(n)) {
+            this.onCommit(this.clampV(n));
+          }
+        })
+      Text('+')
+        .fontSize(14)
+        .fontColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.72)' : 'rgba(0,0,0,0.62)')
+        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)')
+        .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+        .borderRadius(14)
+        .onClick(() => {
+          Haptics.tap();
+          this.step(1);
+        })
+    }
+  }
+}
+
 @Component
 export struct ReaderSkinPanel {
   /** 总开关（与设置页暗门组同一 Preferences 键） */
@@ -421,6 +491,23 @@ export struct ReaderSkinPanel {
       .edgeEffect(EdgeEffect.Spring)
       .width('100%')
       .align(Alignment.Start)
+
+      // 上下微调（2026-11-08）：以元素原位为 0，±50vp，正=下移；阅读页进场读一次（不热切）
+      Row({ space: 8 }) {
+        Text('上下微调')
+          .fontSize(12)
+          .fontColor(this.subTextColor())
+        OffsetStepper({
+          value: SkinStore.elemOffsetY(def.keys[0]),
+          onCommit: (v: number): void => {
+            SkinStore.setElemOffsetY(def.keys[0], v);
+          }
+        })
+        Text('0=原位 · 正=下移（vp）')
+          .fontSize(10)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
 
       // 图层排布（2026-11-08）：1=最顶 4=最底，默认全 1；信息窗/框与留白真交叉时由它定上下
       Row({ space: 8 }) {
