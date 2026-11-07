@@ -304,15 +304,42 @@ export struct ReaderSkinPanel {
   }
 
   /**
+   * 相册 uri → fd 的**带间隔重试**打开（2026-11-08 根因修复）。
+   *
+   * 根因（真机日志两次复现）：`select()` 的 Promise 回调里立刻 `fs.openSync(uri)` 报
+   * ENOENT —— 官方指南《使用Picker选择媒体库资源》第 5 步原文要求「**待界面从图库返回后**，
+   * 再…使用 fs.openSync 接口，通过 uri 打开这个文件得到 fd」（临时授权在图库界面完全
+   * 返回后才生效）。⇒ 按 0/400/1200ms 三次尝试，覆盖授权落地窗口。
+   * 证据：documentId `guides/atomic-guides/元服务开发/.../使用Picker选择媒体库资源`；
+   * 日志 `日志.md`：`[SkinImport] copy failed: Error: No such file or directory` ×2。
+   */
+  private async openPickerUriWithRetry(uri: string): Promise<number> {
+    const delays: number[] = [0, 400, 1200];
+    let lastErr: string = '';
+    for (let i = 0; i < delays.length; i++) {
+      if (delays[i] > 0) {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, delays[i]);
+        });
+      }
+      try {
+        const f = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+        hilog.info(0x0000, 'testTag', '[SkinImport] openSync ok at attempt %{public}d', i + 1);
+        return f.fd;
+      } catch (e) {
+        lastErr = String(e);
+        hilog.warn(0x0000, 'testTag', '[SkinImport] openSync attempt %{public}d failed: %{public}s',
+          i + 1, lastErr);
+      }
+    }
+    throw new Error('openSync(uri) failed after retries: ' + lastErr);
+  }
+
+  /**
    * 自定义导入（2026-11-08 重做）：选图 → 复制进沙箱临时文件 → **固定比例裁剪器**
    * （CropEditorDialog，比例 = skinElemCropRatio）→ 裁好落盘进素材库并自动应用。
    * 库满 5 张直接拦截（用户拍板：先长按删除才能继续导入）。
-   *
-   * ⚠️ 排查期（2026-11-08）：真机实测「选图确定后无裁剪器、无任何效果」且日志零痕迹
-   *   （原实现 async 续体里 open 弹窗、文件操作无 catch ⇒ 失败静默）。本轮：
-   *   ① 全链 [SkinImport] 探针（问题闭环后删除）；② 全链 catch + toast 消灭静默；
-   *   ③ copyFile 改 copyFileSync（BookSourceResolver.ets:150 先例）——picker resolve 之后
-   *   到 DialogHost.open 之间**零异步断点**，运行时上下文与能正常弹的 openInfo 同构。
+   * ⚠️ [SkinImport]/[SkinCrop] 探针：问题闭环后统一删除。
    */
   private importCustom(def: SkinGroupDef): void {
     const k: string = def.keys[0];
@@ -322,7 +349,8 @@ export struct ReaderSkinPanel {
       return;
     }
     pickerAvatar().then((uris: string[]) => {
-      hilog.info(0x0000, 'testTag', '[SkinImport] picker resolved: %{public}d uri(s)', uris.length);
+      hilog.info(0x0000, 'testTag', '[SkinImport] picker resolved: %{public}d uri(s), first=%{public}s',
+        uris.length, uris.length > 0 ? uris[0] : '(none)');
       if (uris.length === 0) {
         return;
       }
@@ -336,60 +364,63 @@ export struct ReaderSkinPanel {
         fs.mkdirSync(libDir, true);
       }
       const tmp: string = dir + '/pick_' + Date.now() + '.img';
-      try {
-        const src = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
+      this.openPickerUriWithRetry(uris[0]).then((fd: number): void => {
         try {
-          fs.copyFileSync(src.fd, tmp, 0);
+          fs.copyFileSync(fd, tmp, 0);
+          hilog.info(0x0000, 'testTag', '[SkinImport] copied to %{public}s', tmp);
         } finally {
-          fs.closeSync(src.fd);
+          fs.closeSync(fd);
         }
-        hilog.info(0x0000, 'testTag', '[SkinImport] copied to %{public}s', tmp);
-      } catch (e) {
-        hilog.error(0x0000, 'testTag', '[SkinImport] copy failed: %{public}s', String(e));
+        const dest: string = libDir + '/' + k + '_' + Date.now() + '.png';
+        const ratio: number = skinElemCropRatio(k);
+        hilog.info(0x0000, 'testTag', '[SkinImport] opening crop editor: ratio=%{public}s dest=%{public}s',
+          String(ratio), dest);
+        this.openCropEditor(def, tmp, dest, ratio);
+      }).catch((e: Object): void => {
+        // 重试后仍打不开（非授权时序问题）⇒ 把 uri 打出来留证据
+        hilog.error(0x0000, 'testTag', '[SkinImport] open/copy failed finally: %{public}s', String(e));
         this.getUIContext().getPromptAction().showToast({ message: '读取所选图片失败，请重试' });
-        return;
-      }
-      const dest: string = libDir + '/' + k + '_' + Date.now() + '.png';
-      const ratio: number = skinElemCropRatio(k);
-      hilog.info(0x0000, 'testTag', '[SkinImport] opening crop editor: ratio=%{public}s dest=%{public}s',
-        String(ratio), dest);
-      DialogHost.open(new CustomDialogController({
-        builder: CropEditorDialog({
-          srcPath: tmp,
-          destPath: dest,
-          ratio: ratio > 0 ? ratio : 1,
-          onDone: (p: string): void => {
-            DialogHost.closeCurrent()
-            this.applyImported(def, p)
-          },
-          onEditCancel: (): void => {
-            DialogHost.closeCurrent()
-          }
-        }),
-        autoCancel: false,
-        alignment: DialogAlignment.Center,
-        width: '94%',
-        cornerRadius: 20,
-        customStyle: false,
-        systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
-        openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
-        closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
-        cancel: (): void => {
-          // 系统手势关掉弹窗（非按钮路径）⇒ 临时原图这里兜底清理（弹窗内重复删无害）
-          DialogHost.closeCurrent()
-          try {
-            fs.unlinkSync(tmp);
-          } catch (e) {
-            // 已被弹窗内清理
-          }
-        }
-      }))
-      hilog.info(0x0000, 'testTag', '[SkinImport] DialogHost.open returned (no throw)');
+      });
     }).catch((e: Object): void => {
-      // picker 链路任何一步抛错都不得静默（旧实现 async reject 无人接 = 用户看到的"没任何效果"）
-      hilog.error(0x0000, 'testTag', '[SkinImport] chain failed: %{public}s', String(e));
+      hilog.error(0x0000, 'testTag', '[SkinImport] picker failed: %{public}s', String(e));
       this.getUIContext().getPromptAction().showToast({ message: '导入失败，请重试' });
     });
+  }
+
+  /** 打开裁剪器（同步 struct 方法；临时原图由弹窗内/系统取消双路径兜底清理） */
+  private openCropEditor(def: SkinGroupDef, tmp: string, dest: string, ratio: number): void {
+    DialogHost.open(new CustomDialogController({
+      builder: CropEditorDialog({
+        srcPath: tmp,
+        destPath: dest,
+        ratio: ratio > 0 ? ratio : 1,
+        onDone: (p: string): void => {
+          DialogHost.closeCurrent()
+          this.applyImported(def, p)
+        },
+        onEditCancel: (): void => {
+          DialogHost.closeCurrent()
+        }
+      }),
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      width: '94%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        // 系统手势关掉弹窗（非按钮路径）⇒ 临时原图这里兜底清理（弹窗内重复删无害）
+        DialogHost.closeCurrent()
+        try {
+          fs.unlinkSync(tmp);
+        } catch (e) {
+          // 已被弹窗内清理
+        }
+      }
+    }))
+    hilog.info(0x0000, 'testTag', '[SkinImport] DialogHost.open returned (no throw)');
   }
 
   /** 裁剪完成：进素材库（满则拦截）并自动应用为该元素当前素材（info 组双键镜像） */
@@ -623,107 +654,136 @@ export struct ReaderSkinPanel {
       .width('100%')
       .align(Alignment.Start)
 
-      // 自定义素材库（2026-11-08）：点按应用，长按删除并自动前移补位；最多 5 张
+      // 自定义素材库（2026-11-08）：点按应用，长按删除并自动前移补位；最多 5 张。
+      // 2026-11-08 溢出整治：横向可滑（与上方 chips 行同款），5 张缩略图在窄屏不挤爆
       if (SkinStore.customLib(def.keys[0]).length > 0) {
+        Scroll() {
+          Row({ space: 8 }) {
+            Text('素材库')
+              .fontSize(12)
+              .fontColor(this.subTextColor())
+            ForEach(SkinStore.customLib(def.keys[0]), (p: string, i: number) => {
+              Stack({ alignContent: Alignment.BottomEnd }) {
+                Image(p)
+                  .width(40)
+                  .height(40)
+                  .borderRadius(8)
+                  .objectFit(ImageFit.Cover)
+                  .border({
+                    width: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p ? 2 : 1,
+                    color: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p
+                      ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.15)'
+                  })
+                Text(String(i + 1))
+                  .fontSize(9)
+                  .fontColor('#fff')
+                  .backgroundColor('rgba(0,0,0,0.55)')
+                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                  .borderRadius({ topLeft: 6, bottomRight: 8 })
+              }
+              .onClick(() => {
+                this.applyLibItem(def, i)
+              })
+              .gesture(LongPressGesture({ duration: 500 })
+                .onAction(() => {
+                  this.deleteLibItem(def, i)
+                }))
+            }, (p: string, i: number) => String(i) + '_' + p)
+            Text('点按应用 · 长按删除')
+              .fontSize(10)
+              .fontColor(this.subTextColor())
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .width('100%')
+        .align(Alignment.Start)
+      }
+
+      // 上下微调（2026-11-08）：以元素原位为 0，±50vp，正=下移；阅读页进场读一次（不热切）。
+      // 2026-11-08 溢出整治：横向可滑（chips 行同款）
+      Scroll() {
         Row({ space: 8 }) {
-          Text('素材库')
+          Text('上下微调')
             .fontSize(12)
             .fontColor(this.subTextColor())
-          ForEach(SkinStore.customLib(def.keys[0]), (p: string, i: number) => {
-            Stack({ alignContent: Alignment.BottomEnd }) {
-              Image(p)
-                .width(40)
-                .height(40)
-                .borderRadius(8)
-                .objectFit(ImageFit.Cover)
-                .border({
-                  width: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p ? 2 : 1,
-                  color: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p
-                    ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.15)'
-                })
-              Text(String(i + 1))
-                .fontSize(9)
-                .fontColor('#fff')
-                .backgroundColor('rgba(0,0,0,0.55)')
-                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                .borderRadius({ topLeft: 6, bottomRight: 8 })
+          OffsetStepper({
+            value: SkinStore.elemOffsetY(def.keys[0]),
+            onCommit: (v: number): void => {
+              SkinStore.setElemOffsetY(def.keys[0], v);
             }
-            .onClick(() => {
-              this.applyLibItem(def, i)
-            })
-            .gesture(LongPressGesture({ duration: 500 })
-              .onAction(() => {
-                this.deleteLibItem(def, i)
-              }))
-          }, (p: string, i: number) => String(i) + '_' + p)
-          Text('点按应用 · 长按删除')
+          })
+          Text('0=原位 · 正=下移（vp）')
             .fontSize(10)
             .fontColor(this.subTextColor())
         }
-        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
-
-      // 上下微调（2026-11-08）：以元素原位为 0，±50vp，正=下移；阅读页进场读一次（不热切）
-      Row({ space: 8 }) {
-        Text('上下微调')
-          .fontSize(12)
-          .fontColor(this.subTextColor())
-        OffsetStepper({
-          value: SkinStore.elemOffsetY(def.keys[0]),
-          onCommit: (v: number): void => {
-            SkinStore.setElemOffsetY(def.keys[0], v);
-          }
-        })
-        Text('0=原位 · 正=下移（vp）')
-          .fontSize(10)
-          .fontColor(this.subTextColor())
-      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .width('100%')
+      .align(Alignment.Start)
 
       // 增宽/增高（2026-11-08 用户拍板）：信息窗·传统 与 正文区域（框）专用，
-      // 对称增减（中心不动），±50vp；用户传入图片想高矮胖瘦自己调节
+      // 对称增减（中心不动），±50vp；用户传入图片想高矮胖瘦自己调节。
+      // 2026-11-08 溢出整治：横向可滑（chips 行同款），「对称缩放」尾注按用户要求删除
       if (this.hasSizeRow(def)) {
+        Scroll() {
+          Row({ space: 8 }) {
+            Text('增宽')
+              .fontSize(12)
+              .fontColor(this.subTextColor())
+            OffsetStepper({
+              value: SkinStore.elemSize(def.keys[0]).dw,
+              onCommit: (v: number): void => {
+                this.setSizeW(def, v)
+              }
+            })
+            Text('增高')
+              .fontSize(12)
+              .fontColor(this.subTextColor())
+            OffsetStepper({
+              value: SkinStore.elemSize(def.keys[0]).dh,
+              onCommit: (v: number): void => {
+                this.setSizeH(def, v)
+              }
+            })
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .width('100%')
+        .align(Alignment.Start)
+      }
+
+      // 图层排布（2026-11-08）：1=最顶 4=最底，默认全 1；信息窗/框与留白真交叉时由它定上下。
+      // 2026-11-08 溢出整治：横向可滑（chips 行同款）
+      Scroll() {
         Row({ space: 8 }) {
-          Text('增宽')
+          Text('图层')
             .fontSize(12)
             .fontColor(this.subTextColor())
-          OffsetStepper({
-            value: SkinStore.elemSize(def.keys[0]).dw,
-            onCommit: (v: number): void => {
-              this.setSizeW(def, v)
-            }
-          })
-          Text('增高')
-            .fontSize(12)
-            .fontColor(this.subTextColor())
-          OffsetStepper({
-            value: SkinStore.elemSize(def.keys[0]).dh,
-            onCommit: (v: number): void => {
-              this.setSizeH(def, v)
-            }
-          })
-          Text('对称缩放（vp）')
+          ForEach([1, 2, 3, 4], (n: number) => {
+            this.selChip(String(n), SkinStore.elemLayer(def.keys[0]) === n, (): void => {
+              this.setGroupLayer(def, n)
+            })
+          }, (n: number) => String(n) + '_' + String(SkinStore.elemLayer(def.keys[0])))
+          Text('1=最顶，4=最底')
             .fontSize(10)
             .fontColor(this.subTextColor())
         }
-        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
-
-      // 图层排布（2026-11-08）：1=最顶 4=最底，默认全 1；信息窗/框与留白真交叉时由它定上下
-      Row({ space: 8 }) {
-        Text('图层')
-          .fontSize(12)
-          .fontColor(this.subTextColor())
-        ForEach([1, 2, 3, 4], (n: number) => {
-          this.selChip(String(n), SkinStore.elemLayer(def.keys[0]) === n, (): void => {
-            this.setGroupLayer(def, n)
-          })
-        }, (n: number) => String(n) + '_' + String(SkinStore.elemLayer(def.keys[0])))
-        Text('1=最顶，4=最底')
-          .fontSize(10)
-          .fontColor(this.subTextColor())
-      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .width('100%')
+      .align(Alignment.Start)
 
       // 跃显组专属：趴伏位置（0=信息窗上方 / 1=下方，规范 §2.3 锚点公式）
       if (withLeanPos) {
