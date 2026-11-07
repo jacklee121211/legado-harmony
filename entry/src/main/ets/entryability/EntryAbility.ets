@@ -20,6 +20,9 @@ import { NightMode } from '../common/utils/NightMode';
 import { AntiPeep } from '../common/utils/AntiPeep';
 // 离线模式（2026-10-13）：手动切换的「全量/离线」模式，隐藏依赖网络的入口（见 utils/OfflineMode.ets）
 import { OfflineMode } from '../common/utils/OfflineMode';
+// 设置常量表（2026-11-07）：「阅读器信息窗」主开关的启动灌值需要键名与真源默认值
+import MySetConstants from '../common/constants/MySetConstants';
+import { PreferencesUtil } from '@pura/harmony-utils';
 // 音量键翻页默认值一次性迁移（2026-10-19）：新装默认开、老用户保持关（见该文件头）
 import { KeyVolDefaultMigration, HapticsDefaultMigration } from '../common/utils/KeyVolDefaultMigration';
 // 标定模式全局信号（2026-10-10）：冷启动回填到 AppStorage
@@ -487,6 +490,13 @@ export default class EntryAbility extends UIAbility {
     // ── 离线模式（2026-10-13）：把落盘意图灌进 AppStorage，供各页 @StorageLink 订阅 ──
     //    必须在首屏渲染前调用，否则首帧会按默认「全量模式」渲染再闪一下。
     OfflineMode.init();
+    // ── 「阅读器信息窗」主开关灌值（2026-11-07，与 OfflineMode.init 同款总线范式）────
+    //    Preferences = 持久真源（唯一写点 = 设置页开关 case，@StorageLink 双写广播）；
+    //    这里启动时把真源灌进**同名 AppStorage 键**，主题面板等消费方 @StorageProp 订阅。
+    //    没有这一步：重启后 AppStorage 键不存在/陈旧，主题面板会按默认「开」渲染，
+    //    与设置页真实状态脱节（用户实测反馈的联动断点之一）。
+    AppStorage.setOrCreate(MySetConstants.SET_INFO_WIN,
+      PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean);
     // ── 「音量键翻页」默认值一次性迁移（2026-10-19）─────────────────────────────
     //    该开关默认由「关」改成「开」，但只对新装用户生效；老用户（升级安装）保持原来的「关」。
     //    幂等：迁移过的机器靠 Preferences 标记跳过 ⇒ 以后版本更新不会覆盖用户配置。

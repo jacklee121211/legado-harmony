@@ -35,10 +35,16 @@ export class SkinElementKey {
   static readonly TEXT_FRAME: string = 'reader.text.frame';
   /** 阅读区芯（正文后填充；RK 档实际由 themeColor 承担，见规范 §5.2 方案 A） */
   static readonly TEXT_FILL: string = 'reader.text.fill';
-  /** 信息条底板·上态（infoWinPos==0 时挂） */
+  /** 信息条底板·上态（infoWinPos==0 时挂；渲染矩形四边外扩 insetExtraVp，规范 §3.1） */
   static readonly INFOBAR_BG_TOP: string = 'reader.infobar.bg.top';
-  /** 信息条底板·下态（infoWinPos==1 时挂） */
+  /** 信息条底板·下态（infoWinPos==1 时挂；同上外扩） */
   static readonly INFOBAR_BG_BOTTOM: string = 'reader.infobar.bg.bottom';
+  /**
+   * 信息条跃显贴纸（2026-11-07 用户拍板，规范 §3.1）：不包裹信息窗，素材底缘（或顶缘）
+   * 锚定在底板/行带外缘 —— 顶部形态 = 素材显示在信息窗上方，像"趴着的小恐龙"。
+   * 单键不分上下：素材不翻转，位置由 `setReaderSkinLeanPos` 锚点决定；与传统可同时开启（无缝拼接）。
+   */
+  static readonly INFOBAR_LEAN: string = 'reader.infobar.lean';
   // ── 以下图标类 key：P3 启用（symbol-ttf / svg 通道） ──────────────────────
   /** 主页页签图标：shelf / theme / settings / mine */
   static readonly DOCK_ICON_SHELF: string = 'dock.icon.shelf';
@@ -88,6 +94,9 @@ export interface SkinSlot {
   /**
    * 仅 TEXT_FRAME：四周向外冗余（vp）。默认 16 —— 依据规范 §2.6 实测：
    * 12.2 横屏 RK 横滑正文比模型矩形每侧宽 15.1vp，16 = 偏差 + 余量，圆角不压墨迹。
+   * 2026-11-07 起**对 INFOBAR_BG_TOP / INFOBAR_BG_BOTTOM 同样合法**（规范 §3.1）：
+   * 信息条底板渲染矩形四边外扩，左右与阅读区框素材对齐（全局统一体），
+   * 上下给花边包裹空间；语义不同（框=盖偏差，信息条=包裹），默认值同源。
    */
   insetExtraVp?: number;
   /** SYMBOL_TTF 通道：unicode 码位（如 '0x100016'，写进 string.json 后经 $r 引用） */
@@ -124,6 +133,13 @@ export const SKIN_FORMAT_VERSION: number = 1;
 
 /** TEXT_FRAME 的默认四周冗余（vp）——数值依据见 SkinSlot.insetExtraVp 注释 */
 export const SKIN_FRAME_INSET_EXTRA_VP_DEFAULT: number = 16;
+
+/**
+ * 信息条底板的默认四周外扩（vp，2026-11-07）：与阅读区框同值（16）——
+ * 左右与框素材严格对齐（用户拍板"模仿绝对显示区域，全局统一体"），规范 §2.3/§3.1。
+ * manifest 可按包/按素材覆盖（SkinSlot.insetExtraVp）。
+ */
+export const SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT: number = 16;
 
 /** 按 key 查槽位（亮色表）；查不到返回 null（= 该元素回落默认外观） */
 export function findSlot(pack: SkinPack, key: string): SkinSlot | null {

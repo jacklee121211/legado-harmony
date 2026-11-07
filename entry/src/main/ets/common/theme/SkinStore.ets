@@ -247,14 +247,15 @@ export class SkinStore {
   }
 
   /**
-   * 一键整套方案：把某个包的 四组元素 写进选择表（信息窗一个选择写 top+bottom 两个键）。
-   * packId = '' ⇒ 按键清空四组（默认外观），不动其它键。
+   * 一键整套方案：把某个包的 五组元素 写进选择表（信息窗传统一个选择写 top+bottom 两个键，
+   * 跃显单键；2026-11-07）。
+   * packId = '' ⇒ 按键清空全部组（默认外观），不动其它键。
    */
   static applyPresetPack(packId: string): void {
     const keys: string[] = [
       SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM,
       SkinElementKey.TEXT_FRAME, SkinElementKey.INFOBAR_BG_TOP,
-      SkinElementKey.INFOBAR_BG_BOTTOM
+      SkinElementKey.INFOBAR_BG_BOTTOM, SkinElementKey.INFOBAR_LEAN
     ];
     if (packId === '') {
       for (let i = 0; i < keys.length; i++) {

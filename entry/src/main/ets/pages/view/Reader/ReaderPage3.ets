@@ -87,7 +87,8 @@ import { NightMode } from '../../../common/utils/NightMode';
 // ── 主题皮肤系统（2026-11-06，P1.4）───────────────────────────────────────────
 // SkinCore：元素 key/槽位结构；SkinStore：皮肤包解析与回落（规范 docs/主题皮肤系统-设计规范与交接）
 import { SkinStore } from '../../../common/theme/SkinStore';
-import { SkinAssetType, SkinElementKey, SkinSlot, SkinPack, SKIN_FRAME_INSET_EXTRA_VP_DEFAULT } from '../../../common/theme/SkinCore';
+import { SkinAssetType, SkinElementKey, SkinSlot, SkinPack, SKIN_FRAME_INSET_EXTRA_VP_DEFAULT,
+  SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT } from '../../../common/theme/SkinCore';
 import { TtsControlPanel } from '../../../components/tts/TtsControlPanel';
 // ── 自定义背景色（2026-09-25 新增）─────────────────────────────────────────────
 // `ReaderCustomBg`：色彩数学 + 按书/全局持久化（文件头有"背景色是渲染还是图片"的取证）；
@@ -1407,6 +1408,14 @@ oAnimInitNode 配套） */
   @State skinFrame: SkinSlot | null = null
   @State skinInfoBgTop: SkinSlot | null = null
   @State skinInfoBgBottom: SkinSlot | null = null
+  /**
+   * 信息条**跃显**贴纸槽位（2026-11-07，`reader.infobar.lean`，规范 §3.1）：
+   * 不包裹信息窗的趴伏素材（如小恐龙），锚定在底板/行带外缘；与传统可同时开启（无缝拼接）。
+   * 位置（上方/下方）由 `skinLeanPos` 决定，素材不翻转。同样受 `infoWinOn` 门禁。
+   */
+  @State skinInfoLean: SkinSlot | null = null
+  /** 跃显趴伏位置（`SET_READER_SKIN_LEAN_POS`）：0 = 信息窗上方（默认） / 1 = 下方；进场读一次 */
+  @State skinLeanPos: number = 0
   /** 信息窗与正文间距（vp，0–40，默认 15；顶部/底部共用） */
   @State infoWinGapVp: number = -4
   @State bookPageCur: number = 0
@@ -1805,6 +1814,7 @@ oAnimInitNode 配套） */
     this.skinFrame = null;
     this.skinInfoBgTop = null;
     this.skinInfoBgBottom = null;
+    this.skinInfoLean = null;
     if (!this.skinOn) {
       return;
     }
@@ -1812,16 +1822,17 @@ oAnimInitNode 配套） */
     this.skinBandTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.BAND_TOP), dark);
     this.skinBandBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.BAND_BOTTOM), dark);
     this.skinFrame = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.TEXT_FRAME), dark);
-    // 信息窗一个选择写 top+bottom 两个键（面板侧镜像），这里分别读。
+    // 信息窗一个选择写 top+bottom 两个键（面板侧镜像），跃显单键，这里分别读。
     // ⚠️ 2026-11-07 门禁（单一通路， SkinLayers 不再重复判）：设置里关闭了「阅读器信息窗」
-    //    （SET_INFO_WIN，本文件 aboutToAppear 读进 infoWinOn）⇒ 信息窗底板**一律不渲染**。
+    //    （SET_INFO_WIN，本文件 aboutToAppear 读进 infoWinOn）⇒ 传统底板与跃显**一律不渲染**。
     //    旧写法只判 infoWinPos —— 关态下底板孤零零画在留白带里（padTop≈50.7vp < 带底 84vp），
     //    而留白带避让只认 infoWinOn ⇒ 两者交叠（用户实测反馈）。
-    //    关态修复后语义：设置关 = 信息窗整体不存在（底板+内容都不画），主题面板侧
-    //    同步禁用信息窗组（ReaderSkinPanel），这里是渲染层的硬保证。
+    //    关态修复后语义：设置关 = 信息窗整体不存在（底板+跃显+内容都不画），主题面板侧
+    //    同步禁用信息窗组（ReaderSkinPanel，@StorageProp 订阅总线），这里是渲染层的硬保证。
     if (this.infoWinOn) {
       this.skinInfoBgTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_TOP), dark);
       this.skinInfoBgBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_BOTTOM), dark);
+      this.skinInfoLean = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_LEAN), dark);
     }
   }
 
@@ -1839,14 +1850,27 @@ oAnimInitNode 配套） */
    * ⚠️ 2026-11-06 修：避让条件必须 `infoWinOn && infoWinPos === 1`。
    *    `infoWinPos` 只是"位置偏好"（Preferences 里的上/下），**信息窗关掉时它仍然有值**；
    *    旧写法只判位置 ⇒ 关态也白让出空间（框下缘凭空虚抬 ~12vp）。
+   * ⚠️ 2026-11-07 修：底板渲染矩形四边外扩 skinInfoExtra()（规范 §3.1），
+   *    框让路边界跟着外扩后的**素材上缘**走（skinInfoOuterPadVp 补偿）。
    */
   private skinFrameBottomY(): number {
     let bottom: number = this.skinViewportHeightVp() - scrollBottomInsetVp() + this.skinFrameExtra();
     if (this.infoWinOn && this.infoWinPos === 1) {
-      const infoTop: number = this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp();
+      const infoTop: number = this.skinViewportHeightVp() - this.infoWinPadBottomVp()
+        - this.infoWinHeightVp() - this.skinInfoOuterPadVp();
       bottom = Math.min(bottom, infoTop - 4);
     }
     return Math.max(bottom, scrollTopInsetVp());
+  }
+
+  /**
+   * 底板外扩补偿（vp）：传统底板在渲染时 = skinInfoExtra()（其矩形向带区方向多伸出的量），
+   * 没渲染 = 0。带区/边框避让与跃显拼接锚点以**素材外缘**为界时用它（单一通路，规范 §2.3）。
+   */
+  private skinInfoOuterPadVp(): number {
+    const active: boolean =
+      (this.infoWinPos === 0 ? this.skinInfoBgTop : this.skinInfoBgBottom) !== null;
+    return active ? this.skinInfoExtra() : 0;
   }
 
   // ═══ 留白带动态安全区（2026-11-06 用户反馈：留白要避让信息窗与绝对显示区域）═══
@@ -1855,6 +1879,8 @@ oAnimInitNode 配套） */
   // ⚠️ 2026-11-06 修：三处避让都必须 `infoWinOn &&`（关态不该让位，否则顶带被砍到 8vp ⇒ 整条不渲染、
   //    底带少 ~18vp、框下缘虚抬）。证据：`infoWinOn` 与 `infoWinPos` 是两个独立状态
   //    （`ReaderPage3.ets` 的 `@State infoWinOn` / `@State infoWinPos`，后者从 Preferences 读）。
+  // ⚠️ 2026-11-07 修：底板矩形四边外扩 skinInfoExtra()（规范 §3.1）⇒ 避让边界以
+  //    **素材外缘**（skinInfoOuterPadVp 补偿）为界，花边不压进带区。
 
   /** 顶带可用高度（vp）；0 = 不渲染 */
   private bandTopH(): number {
@@ -1863,7 +1889,7 @@ oAnimInitNode 配套） */
       bottomBound = Math.min(bottomBound, scrollTopInsetVp() - this.skinFrameExtra());
     }
     if (this.infoWinOn && this.infoWinPos === 0) {
-      bottomBound = Math.min(bottomBound, this.infoWinPadTopVp());
+      bottomBound = Math.min(bottomBound, this.infoWinPadTopVp() - this.skinInfoOuterPadVp());
     }
     bottomBound -= 4;
     return bottomBound < 12 ? 0 : bottomBound;
@@ -1876,7 +1902,8 @@ oAnimInitNode 配套） */
       topBound = Math.max(topBound, this.skinFrameBottomY());
     }
     if (this.infoWinOn && this.infoWinPos === 1) {
-      topBound = Math.max(topBound, this.skinViewportHeightVp() - this.infoWinPadBottomVp());
+      topBound = Math.max(topBound,
+        this.skinViewportHeightVp() - this.infoWinPadBottomVp() + this.skinInfoOuterPadVp());
     }
     return topBound + 4;
   }
@@ -1902,6 +1929,38 @@ oAnimInitNode 配套） */
   private infoWinPadBottomVp(): number {
     const v: Length | undefined = this.infoWinRowPadding().bottom;
     return typeof v === 'number' ? v : 0;
+  }
+
+  /**
+   * 信息条底板的四周外扩（vp，2026-11-07 规范 §3.1"模仿绝对显示区域"）：
+   * 生效槽位（按 infoWinPos 二选一）给了 insetExtraVp 用槽位，否则取默认 16（与阅读区框同值）
+   * ⇒ 左右与阅读区框素材严格对齐（全局统一体），上下给花边包裹空间。
+   * 传统没选皮肤时也返回默认值 —— 跃显的宽度/拼接补偿用它保持与框对齐的恒定口径。
+   */
+  private skinInfoExtra(): number {
+    const slot: SkinSlot | null = this.infoWinPos === 0 ? this.skinInfoBgTop : this.skinInfoBgBottom;
+    return slot?.insetExtraVp ?? SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT;
+  }
+
+  // ═══ 信息条跃显贴纸锚点（2026-11-07，规范 §2.3）══════════════════════════
+  // 上方形态：素材底缘 = 底板/行带顶缘；下方形态：素材顶缘 = 底板/行带底缘。
+  // 传统底板开着时补偿一个 extra（贴其外扩后的边缘）⇒ 同时开启无缝拼接；
+  // 补偿量复用 skinInfoOuterPadVp()（单一通路，与带区/边框避让同源）。
+
+  /** 跃显容器（上方形态）的高度 = 锚点 y（素材底缘落点） */
+  private leanTopBoxH(): number {
+    const base: number = this.infoWinPos === 0
+      ? this.infoWinPadTopVp()
+      : this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp();
+    return Math.max(0, base - this.skinInfoOuterPadVp());
+  }
+
+  /** 跃显容器（下方形态）的 y = 锚点（素材顶缘落点） */
+  private leanBottomBoxY(): number {
+    const base: number = this.infoWinPos === 0
+      ? this.infoWinPadTopVp() + this.infoWinHeightVp()
+      : this.skinViewportHeightVp() - this.infoWinPadBottomVp();
+    return base + this.skinInfoOuterPadVp();
   }
 
   // ═══ 留白带「等比平铺」渲染（2026-11-06 A/B 试验，开关 SET_READER_SKIN_TILE）═══
@@ -1977,47 +2036,93 @@ oAnimInitNode 配套） */
           .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
           .hitTestBehavior(HitTestMode.None)
       }
-      // ⑤ 信息窗底板（P1.5：按 infoWinPos 二选一；y 从 infoWinRowPadding() 派生，不抄 padding 数）
+      // ⑤ 信息窗底板·传统（P1.5：按 infoWinPos 二选一；y 从 infoWinRowPadding() 派生，不抄 padding 数）
       // ⚠️ 2026-11-06 用户反馈「信息条太宽」：底板横向改为**与正文绝对显示区同源**
       //    （x = debugAreaLeftVp()，宽 = debugAreaWidthVp()），不再 width('100%') 铺到屏幕两边。
+      // ⚠️ 2026-11-07 用户拍板「模仿绝对显示区域」：渲染矩形四边外扩 skinInfoExtra()
+      //    （默认 16，与阅读区框同值）⇒ 左右与框素材严格对齐、上下给花边包裹空间（规范 §2.3/§3.1）。
       // ⚠️ 2026-11-07：设置关闭信息窗（infoWinOn=false）时底板不渲染 —— 门禁在
       //    resolveSkinSlots()（槽位直接置 null），此处槽位非空即已过门禁，不重复判。
       if (this.infoWinPos === 0 && this.skinInfoBgTop !== null) {
         if (this.skinInfoBgTop.type === SkinAssetType.IMAGE) {
-          this.SkinImage(this.skinInfoBgTop, this.debugAreaWidthVp(), this.infoWinHeightVp(),
-            this.debugAreaLeftVp(), this.infoWinPadTopVp())
+          this.SkinImage(this.skinInfoBgTop, this.debugAreaWidthVp() + 2 * this.skinInfoExtra(),
+            this.infoWinHeightVp() + 2 * this.skinInfoExtra(),
+            this.debugAreaLeftVp() - this.skinInfoExtra(),
+            this.infoWinPadTopVp() - this.skinInfoExtra())
         }
         if (this.skinInfoBgTop.type === SkinAssetType.CODE) {
           Column()
-            .width(this.debugAreaWidthVp())
-            .height(this.infoWinHeightVp())
+            .width(this.debugAreaWidthVp() + 2 * this.skinInfoExtra())
+            .height(this.infoWinHeightVp() + 2 * this.skinInfoExtra())
             .backgroundColor(this.skinInfoBgTop.color ?? Color.Transparent)
-            .position({ x: this.debugAreaLeftVp(), y: this.infoWinPadTopVp() })
+            .position({ x: this.debugAreaLeftVp() - this.skinInfoExtra(),
+              y: this.infoWinPadTopVp() - this.skinInfoExtra() })
+            .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
             .hitTestBehavior(HitTestMode.None)
         }
       }
       if (this.infoWinPos === 1 && this.skinInfoBgBottom !== null) {
         if (this.skinInfoBgBottom.type === SkinAssetType.IMAGE) {
-          this.SkinImage(this.skinInfoBgBottom, this.debugAreaWidthVp(), this.infoWinHeightVp(),
-            this.debugAreaLeftVp(),
-            this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp())
+          this.SkinImage(this.skinInfoBgBottom, this.debugAreaWidthVp() + 2 * this.skinInfoExtra(),
+            this.infoWinHeightVp() + 2 * this.skinInfoExtra(),
+            this.debugAreaLeftVp() - this.skinInfoExtra(),
+            this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
+              - this.skinInfoExtra())
         }
         if (this.skinInfoBgBottom.type === SkinAssetType.CODE) {
           Column()
-            .width(this.debugAreaWidthVp())
-            .height(this.infoWinHeightVp())
+            .width(this.debugAreaWidthVp() + 2 * this.skinInfoExtra())
+            .height(this.infoWinHeightVp() + 2 * this.skinInfoExtra())
             .backgroundColor(this.skinInfoBgBottom.color ?? Color.Transparent)
             .position({
-              x: this.debugAreaLeftVp(),
+              x: this.debugAreaLeftVp() - this.skinInfoExtra(),
               y: this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
+                - this.skinInfoExtra()
             })
+            .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
             .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      // ⑤.6 信息窗跃显贴纸（2026-11-07 新增，规范 §2.3/§3.1）：不包裹信息窗的趴伏素材，
+      //     位置由 skinLeanPos（0=上方/1=下方）决定；传统开着时锚点贴其外扩缘 ⇒ 无缝拼接。
+      if (this.skinInfoLean !== null) {
+        if (this.skinLeanPos === 1) {
+          this.SkinLean(this.skinInfoLean, true, this.leanBottomBoxY(),
+            this.skinViewportHeightVp() - this.leanBottomBoxY())
+        } else {
+          this.SkinLean(this.skinInfoLean, false, 0, this.leanTopBoxH())
         }
       }
     }
     .width('100%')
     .height('100%')
     .hitTestBehavior(HitTestMode.None)
+  }
+
+  /**
+   * 信息窗跃显贴纸（⑤.6，2026-11-07，规范 §2.3/§5.1）：
+   * 素材宽 = 与传统底板同宽（与阅读区框素材对齐，skinInfoExtra 口径），高 = 宽 × 素材比例自适应
+   * （Image 只设宽不设高）；用**锚定容器**（分区高 + 贴边 justifyContent）实现底缘/顶缘贴锚点，
+   * 素材过高时向屏外自然溢出裁切（素材规范建议见文档 §4.3，画布 1200×240）。
+   * 只收 IMAGE 通道（跃显是贴纸语义，纯色矩形无意义）；HitTestMode.None 不挡触摸。
+   */
+  @Builder
+  SkinLean(slot: SkinSlot | null, below: boolean, boxY: number, boxH: number) {
+    if (slot !== null && slot.type === SkinAssetType.IMAGE
+      && slot.resolvedPath !== undefined && slot.resolvedPath !== '') {
+      Column() {
+        Image(this.skinSrc(slot))
+          .width('100%')
+          .draggable(false)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width(this.debugAreaWidthVp() + 2 * this.skinInfoExtra())
+      .height(boxH)
+      .justifyContent(below ? FlexAlign.Start : FlexAlign.End)
+      .alignItems(HorizontalAlign.Center)
+      .position({ x: this.debugAreaLeftVp() - this.skinInfoExtra(), y: boxY })
+      .hitTestBehavior(HitTestMode.None)
+    }
   }
 
   /**
@@ -4827,6 +4932,8 @@ oAnimInitNode 配套） */
     this.skinOn = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_ON, false) as boolean;
     // 留白带等比平铺（2026-11-06 A/B，默认关 = 与改动前一致）
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
+    // 信息条跃显趴伏位置（2026-11-07，0=信息窗上方 / 1=下方；规范 §2.3 锚点公式）
+    this.skinLeanPos = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number;
     this.skinPackId = SkinStore.activePackId();
     this.resolveSkinSlots();
     this.syncInfoTicker();

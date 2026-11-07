@@ -36,7 +36,7 @@ struct SkinInfoDialog {
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
 
-      Text('它只换阅读页的"外观层"：正文区边框、信息窗底板、上下留白带。'
+      Text('它只换阅读页的"外观层"：正文区边框、信息窗底板（传统=包裹 / 跃显=趴伏贴纸）、上下留白带。'
         + '每个元素可以单独选预制款式或导入本机图片，也可以选「无」＝那块透出阅读页真实背景。')
         .fontSize(14)
         .lineHeight(22)
@@ -75,13 +75,20 @@ export struct ReaderSkinPanel {
   /** 总开关（与设置页暗门组同一 Preferences 键） */
   @State skinOn: boolean = false
   /**
-   * 设置页的「阅读器信息窗」主开关（MySetConstants.SET_INFO_WIN，2026-11-07 只读镜像）。
-   * 关 = 信息窗整体不存在（内容+皮肤底板都不画，ReaderPage3.resolveSkinSlots 已门禁），
-   * 此时「信息窗区域」组不可操作 —— 用户拍板：设置关了，主题里就不能再开信息窗。
-   * 本面板在主题页内层页签 if/else 分支下，每次切到「阅读器」页签都重新 aboutToAppear
-   * ⇒ 每次进入都读到最新值，不存在跨页滞留。
+   * 设置页的「阅读器信息窗」主开关（MySetConstants.SET_INFO_WIN，2026-11-07 走统一总线）。
+   * 关 = 信息窗整体不存在（内容+传统底板+跃显都不画，ReaderPage3.resolveSkinSlots 已门禁），
+   * 此时「信息窗区域」两组不可操作 —— 用户拍板：设置关了，主题里就不能再开信息窗。
+   *
+   * ⚠️ 订阅的是 **AppStorage 同名键**（全工程统一总线范式，与 OfflineMode/NightMode 同款）：
+   * EntryAbility 启动灌值 + 设置页 @StorageLink 双写广播 ⇒ 设置页一关/开，本面板**立即**翻转，
+   * 不再需要重进页面。禁止改回 aboutToAppear 私自 getSync（会变回两份口径）。
    */
-  @State infoWinOn: boolean = true
+  @StorageProp(MySetConstants.SET_INFO_WIN) infoWinOn: boolean = true
+  /**
+   * 跃显贴纸位置（MySetConstants.SET_READER_SKIN_LEAN_POS）：0 = 信息窗上方（默认） / 1 = 下方。
+   * 跃显素材不翻转，位置只决定锚点（规范 §2.3）；渲染层阅读页进场读一次。
+   */
+  @State skinLeanPos: number = 0
   /**
    * 留白带「等比平铺」开关（2026-11-06 A/B，与设置页暗门组同一 Preferences 键）。
    * 关（默认）= 素材整图拉进带区（现状）；开 = 按原比例横向平铺（不变形、一屏单元更少）。
@@ -96,22 +103,37 @@ export struct ReaderSkinPanel {
   aboutToAppear(): void {
     this.skinOn = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_ON, false) as boolean;
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
-    this.infoWinOn = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean;
+    // infoWinOn 不在这里读：它是 @StorageProp 订阅（总线范式，见字段注释）
+    this.skinLeanPos = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number;
   }
 
-  /** 元素组定义（信息窗一组映射 top+bottom 两个存储键） */
+  /** 元素组定义（信息窗拆「传统=包裹」与「跃显=趴伏」两行，2026-11-07；传统一组写 top+bottom 两键） */
   private groups(): SkinGroupDef[] {
     return [
       { title: '正文区域', keys: [SkinElementKey.TEXT_FRAME] },
-      { title: '信息窗区域', keys: [SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM] },
+      { title: '信息窗·传统（包裹）', keys: [SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM] },
+      { title: '信息窗·跃显（趴伏）', keys: [SkinElementKey.INFOBAR_LEAN] },
       { title: '顶部留白', keys: [SkinElementKey.BAND_TOP] },
       { title: '底部留白', keys: [SkinElementKey.BAND_BOTTOM] }
     ];
   }
 
-  /** 是否「信息窗区域」组（唯一的双键组；2026-11-07 门禁用） */
-  private isInfoGroup(def: SkinGroupDef): boolean {
-    return def.keys.length === 2 && def.keys[0] === SkinElementKey.INFOBAR_BG_TOP;
+  /** 是否信息窗家族组（传统 + 跃显；设置关信息窗时一并禁用） */
+  private isInfoDef(def: SkinGroupDef): boolean {
+    return def.keys[0] === SkinElementKey.INFOBAR_BG_TOP || def.keys[0] === SkinElementKey.INFOBAR_LEAN;
+  }
+
+  /** 是否跃显组（唯一单键的信息窗组，带趴伏位置切换） */
+  private isLeanDef(def: SkinGroupDef): boolean {
+    return def.keys[0] === SkinElementKey.INFOBAR_LEAN;
+  }
+
+  /** 跃显位置切换（Preferences 落盘；渲染层阅读页进场读一次） */
+  private setLeanPos(pos: number): void {
+    this.skinLeanPos = pos;
+    PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_LEAN_POS, pos);
+    this.getUIContext().getPromptAction().showToast(
+      { message: pos === 0 ? '跃显已放到信息窗上方' : '跃显已放到信息窗下方' });
   }
 
   /** 组内当前选择（按 keys[0] 读；信息窗 top/bottom 永远镜像，读一个即可） */
@@ -321,14 +343,14 @@ export struct ReaderSkinPanel {
       })
   }
 
-  /** 信息窗组禁用卡（2026-11-07：设置里关闭了「阅读器信息窗」⇒ 本组不可选，只留说明）。
-   *  渲染层硬保证在 ReaderPage3.resolveSkinSlots（infoWinOn=false ⇒ 底板槽位置 null），
+  /** 信息窗组禁用卡（2026-11-07：设置里关闭了「阅读器信息窗」⇒ 传统+跃显都不可选，只留说明。
+   *  渲染层硬保证在 ReaderPage3.resolveSkinSlots（infoWinOn=false ⇒ 信息窗槽位全置 null），
    *  这里是 UI 层的第一道门：chip 全部不出现，用户无法再从主题侧"打开"信息窗。 */
   @Builder
-  infoWinDisabledCard(def: SkinGroupDef) {
+  infoWinDisabledCard() {
     Column({ space: 8 }) {
       Row() {
-        Text(def.title)
+        Text('信息窗（传统 / 跃显）')
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.subTextColor())
@@ -339,7 +361,7 @@ export struct ReaderSkinPanel {
       }
       .width('100%')
 
-      Text('已在 我的-设置 中关闭「阅读器信息窗」；打开该开关后才能设置信息窗皮肤。')
+      Text('已在 我的-设置 中关闭「阅读器信息窗」；打开该开关后才能设置信息窗皮肤（传统 / 跃显）。')
         .fontSize(12)
         .fontColor(this.subTextColor())
         .width('100%')
@@ -351,9 +373,9 @@ export struct ReaderSkinPanel {
     .opacity(0.75)
   }
 
-  /** 单个元素组：标题 + 当前来源 + chip 行 */
+  /** 单个元素组：标题 + 当前来源 + chip 行；withLeanPos = 跃显组追加「趴伏位置」切换 */
   @Builder
-  groupSection(def: SkinGroupDef) {
+  groupSection(def: SkinGroupDef, withLeanPos: boolean) {
     Column({ space: 8 }) {
       Row() {
         Text(def.title)
@@ -389,6 +411,22 @@ export struct ReaderSkinPanel {
       .edgeEffect(EdgeEffect.Spring)
       .width('100%')
       .align(Alignment.Start)
+
+      // 跃显组专属：趴伏位置（0=信息窗上方 / 1=下方，规范 §2.3 锚点公式）
+      if (withLeanPos) {
+        Row({ space: 8 }) {
+          Text('趴伏位置')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          this.selChip('趴在上方', this.skinLeanPos === 0, (): void => {
+            this.setLeanPos(0)
+          })
+          this.selChip('趴在下方', this.skinLeanPos === 1, (): void => {
+            this.setLeanPos(1)
+          })
+        }
+        .width('100%')
+      }
     }
     .width('100%')
     .padding(12)
@@ -491,15 +529,19 @@ export struct ReaderSkinPanel {
           .width('100%')
 
         ForEach(this.groups(), (def: SkinGroupDef) => {
-          // 2026-11-07：设置里关闭了「阅读器信息窗」⇒ 信息窗组换成禁用说明卡（chip 全部不出现）
-          if (this.isInfoGroup(def) && !this.infoWinOn) {
-            this.infoWinDisabledCard(def)
+          // 2026-11-07：设置里关闭了「阅读器信息窗」⇒ 信息窗家族（传统+跃显）整体禁用：
+          // 只在传统行位置出一张禁用说明卡（文案覆盖两行），跃盛行不出现 —— chip 全部摸不到。
+          if (this.isInfoDef(def) && !this.infoWinOn) {
+            if (!this.isLeanDef(def)) {
+              this.infoWinDisabledCard()
+            }
           } else {
-            this.groupSection(def)
+            this.groupSection(def, this.isLeanDef(def))
           }
         }, (def: SkinGroupDef) =>
           def.title + '_' + this.selsRaw
-          + (this.isInfoGroup(def) ? '_' + String(this.infoWinOn) : ''))
+          + (this.isInfoDef(def) ? '_' + String(this.infoWinOn) : '')
+          + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : ''))
       }
       .width('100%')
       .padding({

@@ -95,6 +95,18 @@ export default class MySetConstants {
    *    只作用于「留白带」（框/信息窗仍是九宫格，不受影响）；自定义导入的图片忽略本开关。
    */
   static readonly SET_READER_SKIN_TILE: string = 'setReaderSkinTile';
+
+  /**
+   * 阅读皮肤 · 信息条「跃显」贴纸的位置（2026-11-07 新增，用户拍板）。
+   *
+   * 跃显 = 不包裹信息窗的趴伏贴纸（如趴着的小恐龙），素材底缘/顶缘锚定在
+   * 信息条底板外缘（规范 `docs/主题皮肤系统-设计规范与交接-2026-11-06.md` §2.3/§3.1）。
+   * 0 = 信息窗**上方**（默认，素材趴在信息窗上） / 1 = 信息窗**下方**。
+   * 与 `SET_INFO_WIN_POS`（信息窗本体位置）**解耦**，任意组合。
+   * 落盘键 `setReaderSkinLeanPos`（Preferences），阅读页进场读一次；
+   * 主题面板「信息窗区域 → 跃显」行内切换。信息窗主开关关闭时跃显同样不渲染。
+   */
+  static readonly SET_READER_SKIN_LEAN_POS: string = 'setReaderSkinLeanPos';
   /** 书架书名是否显示文件拓展名（2026-09-27，默认关=隐藏 .txt 等后缀；Preferences 落盘） */
   static readonly SET_EXT_NAME: string = 'setExtName';
 
@@ -126,9 +138,15 @@ export default class MySetConstants {
    *    权威默认值由 `MySetPage.ets` 的 `PreferencesUtil.getSync(SET_INFO_WIN, true)` 单点给出；
    *    阅读页 `ReaderPage3.aboutToAppear` 回读时必须用**同一个默认值**，
    *    否则「设置页显示开、阅读页却不显示」。
-   *    存量用户不受影响：`getSync(key, defValue)` 只在本地**从未存过**该键时返回默认值
-   *    （harmony-utils `PreferencesUtil.ets:105-108` 直接转发 `preferences.getSync`）。
-   */
+ *    存量用户不受影响：`getSync(key, defValue)` 只在本地**从未存过**该键时返回默认值
+ *    （harmony-utils `PreferencesUtil.ets:105-108` 直接转发 `preferences.getSync`）。
+ *
+ * ⚠️ **跨页刷新走全工程统一总线范式**（2026-11-07 起，与 `OfflineMode`/`NightMode` 同款）：
+ *    Preferences = 持久真源（唯一写点 = 设置页开关 case）；AppStorage **同名键** = 广播通道
+ *    —— `EntryAbility.onWindowStageCreate` 启动时灌值一次，设置页 `@StorageLink(SET_INFO_WIN)`
+ *    双写改值即广播；消费方（主题面板 `ReaderSkinPanel` 等）一律 `@StorageProp` 订阅，
+ *    **禁止**再私自 `getSync` 读出第二份口径。
+ */
   static readonly SET_INFO_WIN: string = 'setReaderInfoWin';
 
   /**
