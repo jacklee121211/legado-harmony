@@ -304,14 +304,9 @@ export struct ReaderSkinPanel {
   }
 
   /**
-   * 相册 uri → fd 的**带间隔重试**打开（2026-11-08 根因修复）。
-   *
-   * 根因（真机日志两次复现）：`select()` 的 Promise 回调里立刻 `fs.openSync(uri)` 报
-   * ENOENT —— 官方指南《使用Picker选择媒体库资源》第 5 步原文要求「**待界面从图库返回后**，
-   * 再…使用 fs.openSync 接口，通过 uri 打开这个文件得到 fd」（临时授权在图库界面完全
-   * 返回后才生效）。⇒ 按 0/400/1200ms 三次尝试，覆盖授权落地窗口。
-   * 证据：documentId `guides/atomic-guides/元服务开发/.../使用Picker选择媒体库资源`；
-   * 日志 `日志.md`：`[SkinImport] copy failed: Error: No such file or directory` ×2。
+   * 相册 uri → fd 的**带间隔重试**打开（2026-11-08）。
+   * 证据：官方指南《使用Picker选择媒体库资源》第 5 步（fs.openSync(uri, READ_ONLY) 得 fd）；
+   * 真机日志第一轮：立即 openSync 曾报 ENOENT（授权时序），重试兜底。
    */
   private async openPickerUriWithRetry(uri: string): Promise<number> {
     const delays: number[] = [0, 400, 1200];
@@ -336,9 +331,45 @@ export struct ReaderSkinPanel {
   }
 
   /**
-   * 自定义导入（2026-11-08 重做）：选图 → 复制进沙箱临时文件 → **固定比例裁剪器**
-   * （CropEditorDialog，比例 = skinElemCropRatio）→ 裁好落盘进素材库并自动应用。
-   * 库满 5 张直接拦截（用户拍板：先长按删除才能继续导入）。
+   * fd → ArrayBuffer 全量读（2026-11-08 第二轮根因修复）。
+   *
+   * 真机日志第二轮：`openSync ok at attempt 1` 之后 `fs.copyFileSync(fd → 沙箱tmp)` 报
+   * ENOENT —— **copyFile 消费相册 fd 不是官方通路**。官方《使用Picker选择媒体库资源》
+   * 第 5-6 步的消费方式是 `fs.readSync(fd, buffer)`；ImageSource 侧吃 ArrayBuffer 的先例
+   * 在工程内 `CoverThumb.ets:243`（`image.createImageSource(buf)`）。
+   * ⇒ 相册字节一律 readSync 块读拼接，**临时文件环节整体删除**。
+   * ⚠️ [SkinImport] 探针：问题闭环后统一删除。
+   */
+  private readAllFromFd(fd: number): ArrayBuffer {
+    const CHUNK: number = 262144;
+    const chunks: ArrayBuffer[] = [];
+    let total: number = 0;
+    for (;;) {
+      const ab: ArrayBuffer = new ArrayBuffer(CHUNK);
+      const n: number = fs.readSync(fd, ab);
+      if (n <= 0) {
+        break;
+      }
+      chunks.push(ab.slice(0, n));
+      total += n;
+      if (n < CHUNK) {
+        break;
+      }
+    }
+    const out: Uint8Array = new Uint8Array(total);
+    let off: number = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      out.set(new Uint8Array(chunks[i]), off);
+      off += chunks[i].byteLength;
+    }
+    hilog.info(0x0000, 'testTag', '[SkinImport] read %{public}d byte(s) from picker fd', total);
+    return out.buffer;
+  }
+
+  /**
+   * 自定义导入（2026-11-08 第二轮重做）：选图 → **openSync(uri) + readSync 读全量字节**
+   * （官方指南第 5-6 步）→ 固定比例裁剪器（CropEditorDialog，比例 = skinElemCropRatio）
+   * → 裁好落盘进素材库并自动应用。库满 5 张直接拦截。
    * ⚠️ [SkinImport]/[SkinCrop] 探针：问题闭环后统一删除。
    */
   private importCustom(def: SkinGroupDef): void {
@@ -356,29 +387,31 @@ export struct ReaderSkinPanel {
       }
       this.ensureOn();
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const dir: string = ctx.filesDir + '/skins/custom';
-      const libDir: string = dir + '/lib';
+      const libDir: string = ctx.filesDir + '/skins/custom/lib';
       try {
         fs.accessSync(libDir);
       } catch (e) {
         fs.mkdirSync(libDir, true);
       }
-      const tmp: string = dir + '/pick_' + Date.now() + '.img';
       this.openPickerUriWithRetry(uris[0]).then((fd: number): void => {
+        let buf: ArrayBuffer = new ArrayBuffer(0);
         try {
-          fs.copyFileSync(fd, tmp, 0);
-          hilog.info(0x0000, 'testTag', '[SkinImport] copied to %{public}s', tmp);
+          buf = this.readAllFromFd(fd);
         } finally {
           fs.closeSync(fd);
+        }
+        if (buf.byteLength <= 0) {
+          hilog.error(0x0000, 'testTag', '[SkinImport] picker fd read 0 bytes');
+          this.getUIContext().getPromptAction().showToast({ message: '读取所选图片失败，请重试' });
+          return;
         }
         const dest: string = libDir + '/' + k + '_' + Date.now() + '.png';
         const ratio: number = skinElemCropRatio(k);
         hilog.info(0x0000, 'testTag', '[SkinImport] opening crop editor: ratio=%{public}s dest=%{public}s',
           String(ratio), dest);
-        this.openCropEditor(def, tmp, dest, ratio);
+        this.openCropEditor(def, buf, dest, ratio);
       }).catch((e: Object): void => {
-        // 重试后仍打不开（非授权时序问题）⇒ 把 uri 打出来留证据
-        hilog.error(0x0000, 'testTag', '[SkinImport] open/copy failed finally: %{public}s', String(e));
+        hilog.error(0x0000, 'testTag', '[SkinImport] open/read failed finally: %{public}s', String(e));
         this.getUIContext().getPromptAction().showToast({ message: '读取所选图片失败，请重试' });
       });
     }).catch((e: Object): void => {
@@ -387,11 +420,11 @@ export struct ReaderSkinPanel {
     });
   }
 
-  /** 打开裁剪器（同步 struct 方法；临时原图由弹窗内/系统取消双路径兜底清理） */
-  private openCropEditor(def: SkinGroupDef, tmp: string, dest: string, ratio: number): void {
+  /** 打开裁剪器（图片字节直接进弹窗，无临时文件） */
+  private openCropEditor(def: SkinGroupDef, buf: ArrayBuffer, dest: string, ratio: number): void {
     DialogHost.open(new CustomDialogController({
       builder: CropEditorDialog({
-        srcPath: tmp,
+        srcBuf: buf,
         destPath: dest,
         ratio: ratio > 0 ? ratio : 1,
         onDone: (p: string): void => {
@@ -411,13 +444,7 @@ export struct ReaderSkinPanel {
       openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
       closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
       cancel: (): void => {
-        // 系统手势关掉弹窗（非按钮路径）⇒ 临时原图这里兜底清理（弹窗内重复删无害）
         DialogHost.closeCurrent()
-        try {
-          fs.unlinkSync(tmp);
-        } catch (e) {
-          // 已被弹窗内清理
-        }
       }
     }))
     hilog.info(0x0000, 'testTag', '[SkinImport] DialogHost.open returned (no throw)');

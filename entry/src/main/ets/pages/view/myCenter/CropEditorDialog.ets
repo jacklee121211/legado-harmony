@@ -16,7 +16,10 @@
  * ── 落盘 ─────────────────────────────────────────────────────────────────
  *   PixelMap.crop(Region)（SDK `@ohos.multimedia.image.d.ts:907`，@since 9，就地裁剪）
  *   → ImagePacker.packing(PixelMap, PNG)（`d.ts:1109`，@since 8）→ fs 写入目标路径。
- *   临时原图（选图器拷贝来的）无论成败都删除。
+ * ⚠️ 2026-11-08 第二轮：来源改为**图片字节**（ArrayBuffer）——真机实测相册 uri 的
+ *   fs.openSync 成功后 copyFileSync(fd→沙箱) 仍报 ENOENT（copyFile 消费相册 fd 非官方通路）；
+ *   官方《使用Picker选择媒体库资源》第 5-6 步用 readSync(fd) 读字节，
+ *   createImageSource(ArrayBuffer) 工程先例 `CoverThumb.ets:243` ⇒ 临时文件环节整体删除。
  */
 import { image } from '@kit.ImageKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -29,15 +32,15 @@ const CROP_TAG: string = 'testTag';
 @CustomDialog
 export struct CropEditorDialog {
   controller?: CustomDialogController
-  /** 待裁剪的沙箱临时文件路径（不带 file:// 前缀；无论成败最后都会删除） */
-  srcPath: string = ''
+  /** 待裁剪的图片字节（面板 readSync 相册 fd 的全量数据） */
+  srcBuf: ArrayBuffer = new ArrayBuffer(0)
   /** 裁剪结果落盘路径（不带 file:// 前缀；确认成功时才写出） */
   destPath: string = ''
   /** 目标比例（宽 ÷ 高，来自 skinElemCropRatio） */
   ratio: number = 1
   /** 确认回调（参数 = file:// 目标路径） */
   onDone: (path: string) => void = (_p: string): void => {}
-  /** 取消回调（临时文件清理在弹窗内部统一做） */
+  /** 取消回调 */
   onEditCancel: () => void = (): void => {}
 
   @State private pixelMap: image.PixelMap | null = null
@@ -53,16 +56,16 @@ export struct CropEditorDialog {
 
   aboutToAppear(): void {
     hilog.info(0x0000, CROP_TAG,
-      '[SkinCrop] aboutToAppear: src=%{public}s dest=%{public}s ratio=%{public}s',
-      this.srcPath, this.destPath, String(this.ratio));
+      '[SkinCrop] aboutToAppear: buf=%{public}d bytes dest=%{public}s ratio=%{public}s',
+      this.srcBuf.byteLength, this.destPath, String(this.ratio));
     this.loadSource();
   }
 
-  /** 读临时原图：createImageSource(路径) → getImageInfo → createPixelMap（SDK d.ts:583/763） */
+  /** 解码图片字节：createImageSource(ArrayBuffer)（CoverThumb.ets:243 先例）→ getImageInfo → createPixelMap */
   private async loadSource(): Promise<void> {
     try {
-      hilog.info(0x0000, CROP_TAG, '[SkinCrop] createImageSource begin');
-      const src: image.ImageSource = image.createImageSource(this.srcPath);
+      hilog.info(0x0000, CROP_TAG, '[SkinCrop] createImageSource(buf) begin');
+      const src: image.ImageSource = image.createImageSource(this.srcBuf);
       const info: image.ImageInfo = await src.getImageInfo();
       hilog.info(0x0000, CROP_TAG, '[SkinCrop] imageInfo %{public}dx%{public}d',
         info.size.width, info.size.height);
@@ -199,7 +202,6 @@ export struct CropEditorDialog {
         fs.closeSync(fd);
       }
       hilog.info(0x0000, CROP_TAG, '[SkinCrop] saved to %{public}s', this.destPath);
-      this.cleanupTemp();
       this.controller?.close();
       this.onDone('file://' + this.destPath);
     } catch (e) {
@@ -209,16 +211,7 @@ export struct CropEditorDialog {
     }
   }
 
-  /** 删临时原图（无论成败/取消都调用） */
-  private cleanupTemp(): void {
-    if (this.srcPath !== '') {
-      try {
-        fs.unlinkSync(this.srcPath);
-      } catch (e) {
-        // 临时文件删不掉不影响主流程
-      }
-    }
-  }
+  /** 删除临时原图的旧逻辑已随「字节直传」方案整体移除（无临时文件） */
 
   build() {
     Column({ space: 12 }) {
@@ -330,7 +323,6 @@ export struct CropEditorDialog {
           .backgroundColor('rgba(255,255,255,0.10)')
           .onClick(() => {
             Haptics.tap();
-            this.cleanupTemp();
             this.controller?.close();
             this.onEditCancel();
           })
