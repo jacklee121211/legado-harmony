@@ -86,7 +86,7 @@ import { ReadTimeRecorder } from '../../../common/utils/ReadTimeRecorder';
 import { NightMode } from '../../../common/utils/NightMode';
 // ── 主题皮肤系统（2026-11-06，P1.4）───────────────────────────────────────────
 // SkinCore：元素 key/槽位结构；SkinStore：皮肤包解析与回落（规范 docs/主题皮肤系统-设计规范与交接）
-import { SkinStore } from '../../../common/theme/SkinStore';
+import { SkinElemSize, SkinStore } from '../../../common/theme/SkinStore';
 import { SkinAssetType, SkinElementKey, SkinSlot, SkinPack, SKIN_FRAME_INSET_EXTRA_VP_DEFAULT,
   SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT, SKIN_LEAN_HEIGHT_RATIO, SKIN_TIE_ORDER } from '../../../common/theme/SkinCore';
 import { TtsControlPanel } from '../../../components/tts/TtsControlPanel';
@@ -1427,6 +1427,65 @@ oAnimInitNode 配套） */
    * 正 = 下移。渲染层在几何/避让算完后整体平移渲染 y（skinOffY 消费；不参与避让）。
    */
   private skinOffsetMap: Record<string, number> = {}
+  /**
+   * 元素增宽/增高表（2026-11-08，resolveSkinSlots 进场读一次）：信息窗·传统 与 阅读区框
+   * 专用，对称增减（中心不动），±50vp；skinSizeOf 消费，渲染兜底最小高度 2vp。
+   */
+  private skinSizeMap: Record<string, SkinElemSize> = {}
+
+  /** 读元素尺寸增量（表缺 = 0/0 原尺寸） */
+  private skinSizeOf(key: string): SkinElemSize {
+    const v: SkinElemSize | undefined = this.skinSizeMap[key];
+    if (v === undefined || v === null) {
+      const zero: SkinElemSize = { dw: 0, dh: 0 };
+      return zero;
+    }
+    return v;
+  }
+
+  // ── 阅读区框渲染矩形（含增宽/增高 + 上下微调，2026-11-08；对称增减中心不动）──
+  private frameRectW(): number {
+    return this.debugAreaWidthVp() + 2 * this.skinFrameExtra()
+      + this.skinSizeOf(SkinElementKey.TEXT_FRAME).dw;
+  }
+
+  private frameRectH(): number {
+    const base: number = this.skinFrameBottomY() - (scrollTopInsetVp() - this.skinFrameExtra());
+    return Math.max(2, base + this.skinSizeOf(SkinElementKey.TEXT_FRAME).dh);
+  }
+
+  private frameRectX(): number {
+    return this.debugAreaLeftVp() - this.skinFrameExtra()
+      - this.skinSizeOf(SkinElementKey.TEXT_FRAME).dw / 2;
+  }
+
+  private frameRectY(): number {
+    return scrollTopInsetVp() - this.skinFrameExtra()
+      - this.skinSizeOf(SkinElementKey.TEXT_FRAME).dh / 2
+      + this.skinOffY(SkinElementKey.TEXT_FRAME);
+  }
+
+  // ── 信息窗底板渲染矩形（含增宽/增高 + 上下微调，key 按 infoWinPos 二选一）──
+  private infoRectW(key: string): number {
+    return this.debugAreaWidthVp() + 2 * this.skinInfoExtra() + this.skinSizeOf(key).dw;
+  }
+
+  private infoRectH(key: string): number {
+    return Math.max(2, this.infoWinHeightVp() + this.skinSizeOf(key).dh);
+  }
+
+  private infoRectX(key: string): number {
+    return this.debugAreaLeftVp() - this.skinInfoExtra() - this.skinSizeOf(key).dw / 2;
+  }
+
+  private infoRectYTop(key: string): number {
+    return this.infoWinPadTopVp() - this.skinSizeOf(key).dh / 2 + this.skinOffY(key);
+  }
+
+  private infoRectYBottom(key: string): number {
+    return this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
+      - this.skinSizeOf(key).dh / 2 + this.skinOffY(key);
+  }
   /** 信息窗与正文间距（vp，0–40，默认 15；顶部/底部共用） */
   @State infoWinGapVp: number = -4
   @State bookPageCur: number = 0
@@ -1849,6 +1908,8 @@ oAnimInitNode 配套） */
     this.skinZOrderElems = this.computeSkinZOrder();
     // 上下微调（2026-11-08）：进场读一次偏移表（skinOffY 消费，0 = 原位）
     this.skinOffsetMap = SkinStore.elemOffsetYMap();
+    // 增宽/增高（2026-11-08）：进场读一次尺寸表（skinSizeOf 消费，信息窗/框专用）
+    this.skinSizeMap = SkinStore.elemSizeMap();
   }
 
   /** 阅读区框的四周冗余（vp）：槽位给了用槽位，否则取规范默认 16（≥15.1 实测偏差 + 余量） */
@@ -2122,20 +2183,14 @@ oAnimInitNode 配套） */
   SkinFrameLayer() {
     if (this.skinFrame !== null && this.skinFrame.type === SkinAssetType.IMAGE) {
       this.SkinImage(this.skinFrame,
-        this.debugAreaWidthVp() + 2 * this.skinFrameExtra(),
-        this.skinFrameBottomY() - (scrollTopInsetVp() - this.skinFrameExtra()),
-        this.debugAreaLeftVp() - this.skinFrameExtra(),
-        scrollTopInsetVp() - this.skinFrameExtra() + this.skinOffY(SkinElementKey.TEXT_FRAME))
+        this.frameRectW(), this.frameRectH(), this.frameRectX(), this.frameRectY())
     }
     if (this.skinFrame !== null && this.skinFrame.type === SkinAssetType.CODE) {
       Column()
-        .width(this.debugAreaWidthVp() + 2 * this.skinFrameExtra())
-        .height(this.skinFrameBottomY() - (scrollTopInsetVp() - this.skinFrameExtra()))
+        .width(this.frameRectW())
+        .height(this.frameRectH())
         .border({ width: 1, color: this.skinFrame?.color ?? Color.Transparent })
-        .position({
-          x: this.debugAreaLeftVp() - this.skinFrameExtra(),
-          y: scrollTopInsetVp() - this.skinFrameExtra() + this.skinOffY(SkinElementKey.TEXT_FRAME)
-        })
+        .position({ x: this.frameRectX(), y: this.frameRectY() })
         .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
         .hitTestBehavior(HitTestMode.None)
     }
@@ -2153,39 +2208,36 @@ oAnimInitNode 配套） */
   SkinInfoBgLayer() {
     if (this.infoWinPos === 0 && this.skinInfoBgTop !== null) {
       if (this.skinInfoBgTop.type === SkinAssetType.IMAGE) {
-        this.SkinImage(this.skinInfoBgTop, this.debugAreaWidthVp() + 2 * this.skinInfoExtra(),
-          this.infoWinHeightVp(),
-          this.debugAreaLeftVp() - this.skinInfoExtra(),
-          this.infoWinPadTopVp() + this.skinOffY(SkinElementKey.INFOBAR_BG_TOP))
+        this.SkinImage(this.skinInfoBgTop,
+          this.infoRectW(SkinElementKey.INFOBAR_BG_TOP), this.infoRectH(SkinElementKey.INFOBAR_BG_TOP),
+          this.infoRectX(SkinElementKey.INFOBAR_BG_TOP), this.infoRectYTop(SkinElementKey.INFOBAR_BG_TOP))
       }
       if (this.skinInfoBgTop.type === SkinAssetType.CODE) {
         Column()
-          .width(this.debugAreaWidthVp() + 2 * this.skinInfoExtra())
-          .height(this.infoWinHeightVp())
+          .width(this.infoRectW(SkinElementKey.INFOBAR_BG_TOP))
+          .height(this.infoRectH(SkinElementKey.INFOBAR_BG_TOP))
           .backgroundColor(this.skinInfoBgTop.color ?? Color.Transparent)
-          .position({ x: this.debugAreaLeftVp() - this.skinInfoExtra(),
-            y: this.infoWinPadTopVp() + this.skinOffY(SkinElementKey.INFOBAR_BG_TOP) })
+          .position({ x: this.infoRectX(SkinElementKey.INFOBAR_BG_TOP),
+            y: this.infoRectYTop(SkinElementKey.INFOBAR_BG_TOP) })
           .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
           .hitTestBehavior(HitTestMode.None)
       }
     }
     if (this.infoWinPos === 1 && this.skinInfoBgBottom !== null) {
       if (this.skinInfoBgBottom.type === SkinAssetType.IMAGE) {
-        this.SkinImage(this.skinInfoBgBottom, this.debugAreaWidthVp() + 2 * this.skinInfoExtra(),
-          this.infoWinHeightVp(),
-          this.debugAreaLeftVp() - this.skinInfoExtra(),
-          this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
-            + this.skinOffY(SkinElementKey.INFOBAR_BG_BOTTOM))
+        this.SkinImage(this.skinInfoBgBottom,
+          this.infoRectW(SkinElementKey.INFOBAR_BG_BOTTOM), this.infoRectH(SkinElementKey.INFOBAR_BG_BOTTOM),
+          this.infoRectX(SkinElementKey.INFOBAR_BG_BOTTOM),
+          this.infoRectYBottom(SkinElementKey.INFOBAR_BG_BOTTOM))
       }
       if (this.skinInfoBgBottom.type === SkinAssetType.CODE) {
         Column()
-          .width(this.debugAreaWidthVp() + 2 * this.skinInfoExtra())
-          .height(this.infoWinHeightVp())
+          .width(this.infoRectW(SkinElementKey.INFOBAR_BG_BOTTOM))
+          .height(this.infoRectH(SkinElementKey.INFOBAR_BG_BOTTOM))
           .backgroundColor(this.skinInfoBgBottom.color ?? Color.Transparent)
           .position({
-            x: this.debugAreaLeftVp() - this.skinInfoExtra(),
-            y: this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
-              + this.skinOffY(SkinElementKey.INFOBAR_BG_BOTTOM)
+            x: this.infoRectX(SkinElementKey.INFOBAR_BG_BOTTOM),
+            y: this.infoRectYBottom(SkinElementKey.INFOBAR_BG_BOTTOM)
           })
           .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
           .hitTestBehavior(HitTestMode.None)

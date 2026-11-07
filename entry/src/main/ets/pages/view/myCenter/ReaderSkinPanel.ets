@@ -15,7 +15,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { Haptics } from '../../../common/utils/Haptics';
 import MySetConstants from '../../../common/constants/MySetConstants';
-import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot } from '../../../common/theme/SkinCore';
+import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio } from '../../../common/theme/SkinCore';
 import { SkinElemSel, SkinStore } from '../../../common/theme/SkinStore';
 import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil';
 import UiMotion from '../../../common/utils/UiMotion';
@@ -23,6 +23,7 @@ import { PreferencesUtil } from '@pura/harmony-utils';
 import { pickerAvatar } from '../../../common/utils/photoViewPicker';
 import { DialogHost } from '../../../common/dialog/DialogHost';
 import { NightMode } from '../../../common/utils/NightMode';
+import { CropEditorDialog } from './CropEditorDialog';
 
 /** 「阅读皮肤说明」弹窗（@CustomDialog；材质四件套由打开方 DialogHost 统一套） */
 @CustomDialog
@@ -167,6 +168,16 @@ export struct ReaderSkinPanel {
   @State skinTile: boolean = false
   /** 按元素选择表（原始 JSON；@StorageProp 驱动重渲染，选中态读 SkinStore.elemSel） */
   @StorageProp('readerSkinElemSel') selsRaw: string = '[]'
+  /**
+   * 图层排布表（原始 JSON；2026-11-08 修：此前写 SkinStore 后无订阅 ⇒ 点 1-4 只有 toast、
+   * 按钮高亮要重启才刷新 —— 与 selsRaw 同款机制补上订阅，写表即重渲染。
+   * ForEach key 里已含 elemLayer 值 ⇒ 重渲染时卡片重建、chips 立即反映选中态）。
+   */
+  @StorageProp('readerSkinElemLayer') layersRaw: string = '{}'
+  /**
+   * 自定义素材库表（原始 JSON）：增删素材后驱动卡片重渲染（缩略图行即时增删/补位）。
+   */
+  @StorageProp('readerSkinCustomLib') libsRaw: string = '{}'
   /** 手势条高度：滚动内容底部让位悬浮 dock（2026-11-06 用户反馈「底部留白卡到 dock 点不到」） */
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0
 
@@ -292,10 +303,17 @@ export struct ReaderSkinPanel {
   }
 
   /**
-   * 自定义导入：系统相册选图 → 复制进沙箱 → 写选择表（亮暗共用同一张，整体拉伸）。
-   * 复制方式与 `BookCover.ets:276` 同款（open uri → copyFile(fd, dst, 0)）。
+   * 自定义导入（2026-11-08 重做）：选图 → 复制进沙箱临时文件 → **固定比例裁剪器**
+   * （CropEditorDialog，比例 = skinElemCropRatio）→ 裁好落盘进素材库并自动应用。
+   * 库满 5 张直接拦截（用户拍板：先长按删除才能继续导入）。
    */
-  private async importCustom(keys: string[]): Promise<void> {
+  private async importCustom(def: SkinGroupDef): Promise<void> {
+    const k: string = def.keys[0];
+    if (SkinStore.customLibFull(k)) {
+      this.getUIContext().getPromptAction().showToast(
+        { message: '素材已满 5 张：长按缩略图删除后才能继续导入' });
+      return;
+    }
     const uris: string[] = await pickerAvatar();
     if (uris.length === 0) {
       return;
@@ -303,25 +321,115 @@ export struct ReaderSkinPanel {
     this.ensureOn();
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const dir: string = ctx.filesDir + '/skins/custom';
+    const libDir: string = dir + '/lib';
     try {
-      fs.accessSync(dir);
+      fs.accessSync(libDir);
     } catch (e) {
-      fs.mkdirSync(dir, true);
+      fs.mkdirSync(libDir, true);
     }
-    const dest: string = dir + '/' + keys[0] + '_' + Date.now() + '.img';
+    const tmp: string = dir + '/pick_' + Date.now() + '.img';
     const src = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
     try {
-      await fs.copyFile(src.fd, dest, 0);
+      await fs.copyFile(src.fd, tmp, 0);
     } finally {
       fs.closeSync(src.fd);
     }
-    for (let i = 0; i < keys.length; i++) {
-      const sel: SkinElemSel = {
-        key: keys[i], type: SkinAssetType.IMAGE, customPath: 'file://' + dest
-      };
-      SkinStore.setElemSel(keys[i], sel);
+    const dest: string = libDir + '/' + k + '_' + Date.now() + '.png';
+    const ratio: number = skinElemCropRatio(k);
+    DialogHost.open(new CustomDialogController({
+      builder: CropEditorDialog({
+        srcPath: tmp,
+        destPath: dest,
+        ratio: ratio > 0 ? ratio : 1,
+        onDone: (p: string): void => {
+          DialogHost.closeCurrent()
+          this.applyImported(def, p)
+        },
+        onEditCancel: (): void => {
+          DialogHost.closeCurrent()
+        }
+      }),
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      width: '94%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        // 系统手势关掉弹窗（非按钮路径）⇒ 临时原图这里兜底清理（弹窗内重复删无害）
+        DialogHost.closeCurrent()
+        try {
+          fs.unlinkSync(tmp);
+        } catch (e) {
+          // 已被弹窗内清理
+        }
+      }
+    }))
+  }
+
+  /** 裁剪完成：进素材库（满则拦截）并自动应用为该元素当前素材（info 组双键镜像） */
+  private applyImported(def: SkinGroupDef, path: string): void {
+    const k: string = def.keys[0];
+    const idx: number = SkinStore.addCustomLib(k, path);
+    if (idx < 0) {
+      this.getUIContext().getPromptAction().showToast(
+        { message: '素材已满 5 张：长按缩略图删除后才能继续导入' });
+      return;
     }
-    this.getUIContext().getPromptAction().showToast({ message: '自定义素材已应用，进阅读页生效' });
+    for (let i = 0; i < def.keys.length; i++) {
+      const sel: SkinElemSel = {
+        key: def.keys[i], type: SkinAssetType.IMAGE, customPath: path
+      };
+      SkinStore.setElemSel(def.keys[i], sel);
+    }
+    this.getUIContext().getPromptAction().showToast(
+      { message: '素材 ' + String(idx + 1) + ' 已导入并应用，进阅读页生效' });
+  }
+
+  /** 点按素材库缩略图：应用该素材（1-5 之一） */
+  private applyLibItem(def: SkinGroupDef, index: number): void {
+    Haptics.tap();
+    const k: string = def.keys[0];
+    const lib: string[] = SkinStore.customLib(k);
+    if (index < 0 || index >= lib.length) {
+      return;
+    }
+    for (let i = 0; i < def.keys.length; i++) {
+      const sel: SkinElemSel = {
+        key: def.keys[i], type: SkinAssetType.IMAGE, customPath: lib[index]
+      };
+      SkinStore.setElemSel(def.keys[i], sel);
+    }
+    this.getUIContext().getPromptAction().showToast(
+      { message: '素材 ' + String(index + 1) + ' 已应用，进阅读页生效' });
+  }
+
+  /** 长按素材库缩略图：删除并自动前移补位（删的是当前选中 ⇒ 连带清选择） */
+  private deleteLibItem(def: SkinGroupDef, index: number): void {
+    Haptics.tap();
+    SkinStore.removeCustomLib(def.keys[0], index);
+    this.getUIContext().getPromptAction().showToast(
+      { message: '素材已删除，后面的已自动前移补位' });
+  }
+
+  /** 该组是否有「增宽/增高」行（用户拍板：只有 信息窗·传统 与 正文区域/框） */
+  private hasSizeRow(def: SkinGroupDef): boolean {
+    return def.keys[0] === SkinElementKey.TEXT_FRAME
+      || def.keys[0] === SkinElementKey.INFOBAR_BG_TOP;
+  }
+
+  /** 写增宽（增高读现值不动） */
+  private setSizeW(def: SkinGroupDef, dw: number): void {
+    const cur = SkinStore.elemSize(def.keys[0]);
+    SkinStore.setElemSize(def.keys[0], dw, cur.dh);
+  }
+
+  /** 写增高（增宽读现值不动） */
+  private setSizeH(def: SkinGroupDef, dh: number): void {
+    const cur = SkinStore.elemSize(def.keys[0]);
+    SkinStore.setElemSize(def.keys[0], cur.dw, dh);
   }
 
   /** 一键整套方案：全部四组来自同一个包；'' = 清空四组（默认外观） */
@@ -482,7 +590,7 @@ export struct ReaderSkinPanel {
             }
           }, (pack: SkinPack) => pack.id + '_' + this.selsRaw)
           this.selChip('自定义导入…', this.isCustomSel(def.keys), (): void => {
-            this.importCustom(def.keys)
+            this.importCustom(def)
           })
         }
       }
@@ -491,6 +599,46 @@ export struct ReaderSkinPanel {
       .edgeEffect(EdgeEffect.Spring)
       .width('100%')
       .align(Alignment.Start)
+
+      // 自定义素材库（2026-11-08）：点按应用，长按删除并自动前移补位；最多 5 张
+      if (SkinStore.customLib(def.keys[0]).length > 0) {
+        Row({ space: 8 }) {
+          Text('素材库')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          ForEach(SkinStore.customLib(def.keys[0]), (p: string, i: number) => {
+            Stack({ alignContent: Alignment.BottomEnd }) {
+              Image(p)
+                .width(40)
+                .height(40)
+                .borderRadius(8)
+                .objectFit(ImageFit.Cover)
+                .border({
+                  width: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p ? 2 : 1,
+                  color: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p
+                    ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.15)'
+                })
+              Text(String(i + 1))
+                .fontSize(9)
+                .fontColor('#fff')
+                .backgroundColor('rgba(0,0,0,0.55)')
+                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                .borderRadius({ topLeft: 6, bottomRight: 8 })
+            }
+            .onClick(() => {
+              this.applyLibItem(def, i)
+            })
+            .gesture(LongPressGesture({ duration: 500 })
+              .onAction(() => {
+                this.deleteLibItem(def, i)
+              }))
+          }, (p: string, i: number) => String(i) + '_' + p)
+          Text('点按应用 · 长按删除')
+            .fontSize(10)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
+      }
 
       // 上下微调（2026-11-08）：以元素原位为 0，±50vp，正=下移；阅读页进场读一次（不热切）
       Row({ space: 8 }) {
@@ -508,6 +656,35 @@ export struct ReaderSkinPanel {
           .fontColor(this.subTextColor())
       }
       .width('100%')
+
+      // 增宽/增高（2026-11-08 用户拍板）：信息窗·传统 与 正文区域（框）专用，
+      // 对称增减（中心不动），±50vp；用户传入图片想高矮胖瘦自己调节
+      if (this.hasSizeRow(def)) {
+        Row({ space: 8 }) {
+          Text('增宽')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          OffsetStepper({
+            value: SkinStore.elemSize(def.keys[0]).dw,
+            onCommit: (v: number): void => {
+              this.setSizeW(def, v)
+            }
+          })
+          Text('增高')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          OffsetStepper({
+            value: SkinStore.elemSize(def.keys[0]).dh,
+            onCommit: (v: number): void => {
+              this.setSizeH(def, v)
+            }
+          })
+          Text('对称缩放（vp）')
+            .fontSize(10)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
+      }
 
       // 图层排布（2026-11-08）：1=最顶 4=最底，默认全 1；信息窗/框与留白真交叉时由它定上下
       Row({ space: 8 }) {
@@ -655,7 +832,8 @@ export struct ReaderSkinPanel {
           def.title + '_' + this.selsRaw
           + (this.isInfoDef(def) ? '_' + String(this.infoWinOn) : '')
           + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : '')
-          + '_L' + String(SkinStore.elemLayer(def.keys[0])))
+          + '_L' + String(SkinStore.elemLayer(def.keys[0]))
+          + '_Lib' + this.libsRaw)
       }
       .width('100%')
       .padding({

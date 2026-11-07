@@ -161,6 +161,28 @@ export const SKIN_TIE_ORDER: string[] = [
   SkinElementKey.TEXT_FRAME, SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM
 ];
 
+/**
+ * 各元素的**裁剪器目标比例**（宽 ÷ 高，2026-11-08 用户拍板"固定一个我们需要的比例，
+ * 让用户自己框选"）：数值 = §4.3 素材规范画布的宽高比 —— 用户在裁剪器里框出的那一块
+ * 就是渲染时的最终形状，不再整图塞入。返回 0 = 该元素不开裁剪器。
+ * ⚠️ 单点真源：改比例先改 §4.3 画布规格再改这里（先文档后代码）。
+ */
+export function skinElemCropRatio(key: string): number {
+  if (key === SkinElementKey.BAND_TOP || key === SkinElementKey.BAND_BOTTOM) {
+    return 1200 / 360;   // ≈3.33（画布 1200×360）
+  }
+  if (key === SkinElementKey.TEXT_FRAME) {
+    return 1200 / 1600;  // 0.75（画布 1200×1600，竖框）
+  }
+  if (key === SkinElementKey.INFOBAR_BG_TOP || key === SkinElementKey.INFOBAR_BG_BOTTOM) {
+    return 1200 / 56;    // ≈21.43（画布 1200×56，细长条）
+  }
+  if (key === SkinElementKey.INFOBAR_LEAN) {
+    return 1200 / 240;   // 5.0（画布 1200×240，趴伏贴纸）
+  }
+  return 0;
+}
+
 /** 按 key 查槽位（亮色表）；查不到返回 null（= 该元素回落默认外观） */
 export function findSlot(pack: SkinPack, key: string): SkinSlot | null {
   const arr: SkinSlot[] = pack.elements;

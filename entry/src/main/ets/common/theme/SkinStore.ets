@@ -29,6 +29,26 @@ const SKIN_LAYER_KEY: string = 'readerSkinElemLayer';
 /** AppStorage/PersistentStorage 键：元素上下微调表（2026-11-08，JSON map：key → ±50vp，0=原位） */
 const SKIN_OFFSET_KEY: string = 'readerSkinElemOffsetY';
 
+/** AppStorage/PersistentStorage 键：自定义素材库（2026-11-08，JSON map：key → 路径数组，≤5） */
+const SKIN_LIB_KEY: string = 'readerSkinCustomLib';
+
+/** AppStorage/PersistentStorage 键：元素增宽增高表（2026-11-08，JSON map：key → {dw,dh} vp） */
+const SKIN_SIZE_KEY: string = 'readerSkinElemSize';
+
+/** 单元素素材库容量上限（用户拍板：最多 5 张，1-5 排序，长按删除，删除后自动前移补位） */
+export const SKIN_LIB_MAX: number = 5;
+
+/** 增宽/增高单项收敛上下限（vp） */
+export const SKIN_SIZE_LIMIT_VP: number = 50;
+
+/** 元素尺寸增量（信息窗·传统 / 阅读区框专用，2026-11-08）：对称增减，0 = 原尺寸 */
+export interface SkinElemSize {
+  /** 增宽（vp，正=变宽） */
+  dw: number;
+  /** 增高（vp，正=变高） */
+  dh: number;
+}
+
 /**
  * 单元素皮肤选择（2026-11-06 v2 按元素模型：正文区/信息窗/顶部留白/底部留白各自独立）。
  * · 预制元素：sourcePack + asset（深浅档在渲染期按包内 light/dark 自动取，规范 §4.1 回落链）；
@@ -67,6 +87,8 @@ export class SkinStore {
     PersistentStorage.persistProp<string>(SKIN_ELEM_KEY, '[]');
     PersistentStorage.persistProp<string>(SKIN_LAYER_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_OFFSET_KEY, '{}');
+    PersistentStorage.persistProp<string>(SKIN_LIB_KEY, '{}');
+    PersistentStorage.persistProp<string>(SKIN_SIZE_KEY, '{}');
     SkinStore.registerBuiltin(SkinStore.builtinCodePack());
     if (context !== undefined && context !== null) {
       SkinStore.appContext = context;
@@ -357,6 +379,120 @@ export class SkinStore {
     map[key] = Math.max(-SkinStore.OFFSET_LIMIT_VP,
       Math.min(SkinStore.OFFSET_LIMIT_VP, Math.round(vp)));
     AppStorage.setOrCreate<string>(SKIN_OFFSET_KEY, JSON.stringify(map));
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 自定义素材库（2026-11-08 用户拍板）：每元素最多 SKIN_LIB_MAX 张（1-5 排序），
+  // 点按缩略图 = 应用该素材（写 elemSel.customPath）；长按 = 删除并**自动前移补位**；
+  // 库满后再导入被拦截（UI 层提示先长按删除）。删除的是当前选中素材时连带清该元素选择。
+  // 存的是裁剪器落盘后的沙箱 file:// 路径（已按元素比例裁好）。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  private static libMap(): Record<string, string[]> {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_LIB_KEY);
+    if (raw === undefined || raw === null || raw === '') {
+      return {} as Record<string, string[]>;
+    }
+    const map = JSON.parse(raw) as Record<string, string[]>;
+    return map !== undefined && map !== null ? map : {} as Record<string, string[]>;
+  }
+
+  /** 读元素素材库（1-5 排序；缺失 = 空库） */
+  static customLib(key: string): string[] {
+    const map: Record<string, string[]> = SkinStore.libMap();
+    const arr: string[] | undefined = map[key];
+    return arr !== undefined && arr !== null ? arr : [];
+  }
+
+  /** 库是否已满（UI 层导入入口据此拦截） */
+  static customLibFull(key: string): boolean {
+    return SkinStore.customLib(key).length >= SKIN_LIB_MAX;
+  }
+
+  /** 追加素材（已满返回 false 不写；成功返回其在库中的序号 0 起） */
+  static addCustomLib(key: string, path: string): number {
+    const map: Record<string, string[]> = SkinStore.libMap();
+    const arr: string[] = SkinStore.customLib(key);
+    if (arr.length >= SKIN_LIB_MAX) {
+      return -1;
+    }
+    arr.push(path);
+    map[key] = arr;
+    AppStorage.setOrCreate<string>(SKIN_LIB_KEY, JSON.stringify(map));
+    return arr.length - 1;
+  }
+
+  /**
+   * 删除库中第 index 个素材并**前移补位**（用户拍板：无论删哪个，后面的自动跟进排序）。
+   * 若删的是该元素当前选中的素材 ⇒ 连带清该元素选择（透出真实背景）。
+   */
+  static removeCustomLib(key: string, index: number): void {
+    const map: Record<string, string[]> = SkinStore.libMap();
+    const arr: string[] = SkinStore.customLib(key);
+    if (index < 0 || index >= arr.length) {
+      return;
+    }
+    const removed: string = arr[index];
+    arr.splice(index, 1);
+    map[key] = arr;
+    AppStorage.setOrCreate<string>(SKIN_LIB_KEY, JSON.stringify(map));
+    const sel: SkinElemSel | null = SkinStore.elemSel(key);
+    if (sel !== null && sel.customPath !== undefined && sel.customPath === removed) {
+      SkinStore.setElemSel(key, null);
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 元素增宽/增高（2026-11-08 用户拍板）：信息窗·传统 与 阅读区框专用 ——
+  // 导入的图片想高矮胖瘦自己调节。对称增减（中心不动），±SKIN_SIZE_LIMIT_VP，
+  // 渲染层兜底最小高度。存 JSON map：key → {dw, dh}；0/0 = 原尺寸。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 读元素尺寸增量（缺失 = 0/0） */
+  static elemSize(key: string): SkinElemSize {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_SIZE_KEY);
+    const out: SkinElemSize = { dw: 0, dh: 0 };
+    if (raw === undefined || raw === null || raw === '') {
+      return out;
+    }
+    const map = JSON.parse(raw) as Record<string, SkinElemSize>;
+    if (map === undefined || map === null) {
+      return out;
+    }
+    const v: SkinElemSize | undefined = map[key];
+    if (v === undefined || v === null) {
+      return out;
+    }
+    out.dw = typeof v.dw === 'number'
+      ? Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(v.dw))) : 0;
+    out.dh = typeof v.dh === 'number'
+      ? Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(v.dh))) : 0;
+    return out;
+  }
+
+  /** 全表读取（渲染层进场一次；消费方 ReaderPage3.skinSizeOf） */
+  static elemSizeMap(): Record<string, SkinElemSize> {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_SIZE_KEY);
+    if (raw === undefined || raw === null || raw === '') {
+      return {} as Record<string, SkinElemSize>;
+    }
+    const map = JSON.parse(raw) as Record<string, SkinElemSize>;
+    return map !== undefined && map !== null ? map : {} as Record<string, SkinElemSize>;
+  }
+
+  /** 写元素尺寸增量（越界收敛；只动本 key） */
+  static setElemSize(key: string, dw: number, dh: number): void {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_SIZE_KEY);
+    let map = {} as Record<string, SkinElemSize>;
+    if (raw !== undefined && raw !== null && raw !== '') {
+      map = JSON.parse(raw) as Record<string, SkinElemSize>;
+    }
+    const size: SkinElemSize = {
+      dw: Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(dw))),
+      dh: Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(dh)))
+    };
+    map[key] = size;
+    AppStorage.setOrCreate<string>(SKIN_SIZE_KEY, JSON.stringify(map));
   }
 
   /** 选择 UI 可见的包（内置兜底包 visible=false 不列出；2026-11-06） */  static visiblePacks(): SkinPack[] {
