@@ -17,7 +17,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Haptics } from '../../../common/utils/Haptics';
 import MySetConstants from '../../../common/constants/MySetConstants';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio } from '../../../common/theme/SkinCore';
-import { SkinElemSel, SkinStore } from '../../../common/theme/SkinStore';
+import { SkinElemSel, SkinElemSize, SkinStore } from '../../../common/theme/SkinStore';
 import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil';
 import UiMotion from '../../../common/utils/UiMotion';
 import { PreferencesUtil } from '@pura/harmony-utils';
@@ -170,15 +170,76 @@ export struct ReaderSkinPanel {
   /** 按元素选择表（原始 JSON；@StorageProp 驱动重渲染，选中态读 SkinStore.elemSel） */
   @StorageProp('readerSkinElemSel') selsRaw: string = '[]'
   /**
-   * 图层排布表（原始 JSON；2026-11-08 修：此前写 SkinStore 后无订阅 ⇒ 点 1-4 只有 toast、
-   * 按钮高亮要重启才刷新 —— 与 selsRaw 同款机制补上订阅，写表即重渲染。
-   * ForEach key 里已含 elemLayer 值 ⇒ 重渲染时卡片重建、chips 立即反映选中态）。
+   * 图层排布表（原始 JSON；@StorageProp 驱动重渲染）。
+   * ⚠️ 2026-11-08 第二次踩坑后的统一规范：**渲染只许读观察串**（layerOf 等 helper 解析
+   * 本字段），禁止在 keygen/itemBuilder 里直读 SkinStore.elemLayer —— 未观察读 =
+   * 依赖收集不到 = 写表不刷新（本次"按钮要重启才变"的根因：layersRaw 曾是孤儿变量）。
    */
   @StorageProp('readerSkinElemLayer') layersRaw: string = '{}'
   /**
    * 自定义素材库表（原始 JSON）：增删素材后驱动卡片重渲染（缩略图行即时增删/补位）。
    */
   @StorageProp('readerSkinCustomLib') libsRaw: string = '{}'
+  /** 上下微调表（原始 JSON；统一总线，2026-11-08 接入观察） */
+  @StorageProp('readerSkinElemOffsetY') offsetsRaw: string = '{}'
+  /** 增宽/增高表（原始 JSON；统一总线，2026-11-08 接入观察） */
+  @StorageProp('readerSkinElemSize') sizesRaw: string = '{}'
+
+  /** 图层观察态解析（1~4，缺省 1）——渲染唯一读法 */
+  private layerOf(key: string): number {
+    try {
+      const map = JSON.parse(this.layersRaw) as Record<string, number>;
+      const v: number | undefined = map[key];
+      if (v === undefined || v === null) {
+        return 1;
+      }
+      return Math.max(1, Math.min(4, Math.round(v)));
+    } catch (e) {
+      return 1;
+    }
+  }
+
+  /** 上下微调观察态解析（±50vp，缺省 0）——渲染唯一读法 */
+  private offsetOf(key: string): number {
+    try {
+      const map = JSON.parse(this.offsetsRaw) as Record<string, number>;
+      const v: number | undefined = map[key];
+      if (v === undefined || v === null) {
+        return 0;
+      }
+      return Math.max(-50, Math.min(50, Math.round(v)));
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /** 增宽观察态解析（±50vp，缺省 0） */
+  private sizeDwOf(key: string): number {
+    try {
+      const map = JSON.parse(this.sizesRaw) as Record<string, SkinElemSize>;
+      const v: SkinElemSize | undefined = map[key];
+      if (v === undefined || v === null || typeof v.dw !== 'number') {
+        return 0;
+      }
+      return Math.max(-50, Math.min(50, Math.round(v.dw)));
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /** 增高观察态解析（±50vp，缺省 0） */
+  private sizeDhOf(key: string): number {
+    try {
+      const map = JSON.parse(this.sizesRaw) as Record<string, SkinElemSize>;
+      const v: SkinElemSize | undefined = map[key];
+      if (v === undefined || v === null || typeof v.dh !== 'number') {
+        return 0;
+      }
+      return Math.max(-50, Math.min(50, Math.round(v.dh)));
+    } catch (e) {
+      return 0;
+    }
+  }
   /** 手势条高度：滚动内容底部让位悬浮 dock（2026-11-06 用户反馈「底部留白卡到 dock 点不到」） */
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0
 
@@ -508,16 +569,14 @@ export struct ReaderSkinPanel {
       || def.keys[0] === SkinElementKey.INFOBAR_BG_TOP;
   }
 
-  /** 写增宽（增高读现值不动） */
+  /** 写增宽（增高读观察态现值不动） */
   private setSizeW(def: SkinGroupDef, dw: number): void {
-    const cur = SkinStore.elemSize(def.keys[0]);
-    SkinStore.setElemSize(def.keys[0], dw, cur.dh);
+    SkinStore.setElemSize(def.keys[0], dw, this.sizeDhOf(def.keys[0]));
   }
 
-  /** 写增高（增宽读现值不动） */
+  /** 写增高（增宽读观察态现值不动） */
   private setSizeH(def: SkinGroupDef, dh: number): void {
-    const cur = SkinStore.elemSize(def.keys[0]);
-    SkinStore.setElemSize(def.keys[0], cur.dw, dh);
+    SkinStore.setElemSize(def.keys[0], this.sizeDwOf(def.keys[0]), dh);
   }
 
   /** 一键整套方案：全部四组来自同一个包；'' = 清空四组（默认外观） */
@@ -744,7 +803,7 @@ export struct ReaderSkinPanel {
             .fontSize(12)
             .fontColor(this.subTextColor())
           OffsetStepper({
-            value: SkinStore.elemOffsetY(def.keys[0]),
+            value: this.offsetOf(def.keys[0]),
             onCommit: (v: number): void => {
               SkinStore.setElemOffsetY(def.keys[0], v);
             }
@@ -771,7 +830,7 @@ export struct ReaderSkinPanel {
               .fontSize(12)
               .fontColor(this.subTextColor())
             OffsetStepper({
-              value: SkinStore.elemSize(def.keys[0]).dw,
+              value: this.sizeDwOf(def.keys[0]),
               onCommit: (v: number): void => {
                 this.setSizeW(def, v)
               }
@@ -780,7 +839,7 @@ export struct ReaderSkinPanel {
               .fontSize(12)
               .fontColor(this.subTextColor())
             OffsetStepper({
-              value: SkinStore.elemSize(def.keys[0]).dh,
+              value: this.sizeDhOf(def.keys[0]),
               onCommit: (v: number): void => {
                 this.setSizeH(def, v)
               }
@@ -803,10 +862,10 @@ export struct ReaderSkinPanel {
             .fontSize(12)
             .fontColor(this.subTextColor())
           ForEach([1, 2, 3, 4], (n: number) => {
-            this.selChip(String(n), SkinStore.elemLayer(def.keys[0]) === n, (): void => {
+            this.selChip(String(n), this.layerOf(def.keys[0]) === n, (): void => {
               this.setGroupLayer(def, n)
             })
-          }, (n: number) => String(n) + '_' + String(SkinStore.elemLayer(def.keys[0])))
+          }, (n: number) => String(n) + '_' + String(this.layerOf(def.keys[0])))
           Text('1=最顶，4=最底')
             .fontSize(10)
             .fontColor(this.subTextColor())
@@ -949,7 +1008,11 @@ export struct ReaderSkinPanel {
           def.title + '_' + this.selsRaw
           + (this.isInfoDef(def) ? '_' + String(this.infoWinOn) : '')
           + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : '')
-          + '_L' + String(SkinStore.elemLayer(def.keys[0]))
+          // 2026-11-08 统一规范：key 全量拼观察串（layerOf/offsetOf/sizeOf 渲染读观察态，
+          // SkinStore 静态读只在写入口侧）——任一表写盘 ⇒ key 变 ⇒ 卡片确定性重建
+          + '_L' + this.layersRaw
+          + '_O' + this.offsetsRaw
+          + '_S' + this.sizesRaw
           + '_Lib' + this.libsRaw)
       }
       .width('100%')
