@@ -15,7 +15,6 @@
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Haptics } from '../../../common/utils/Haptics';
 import MySetConstants from '../../../common/constants/MySetConstants';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio } from '../../../common/theme/SkinCore';
@@ -650,12 +649,9 @@ export struct ReaderSkinPanel {
       }
       try {
         const f = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-        hilog.info(0x0000, 'testTag', '[SkinImport] openSync ok at attempt %{public}d', i + 1);
         return f.fd;
       } catch (e) {
         lastErr = String(e);
-        hilog.warn(0x0000, 'testTag', '[SkinImport] openSync attempt %{public}d failed: %{public}s',
-          i + 1, lastErr);
       }
     }
     throw new Error('openSync(uri) failed after retries: ' + lastErr);
@@ -669,7 +665,6 @@ export struct ReaderSkinPanel {
    * 第 5-6 步的消费方式是 `fs.readSync(fd, buffer)`；ImageSource 侧吃 ArrayBuffer 的先例
    * 在工程内 `CoverThumb.ets:243`（`image.createImageSource(buf)`）。
    * ⇒ 相册字节一律 readSync 块读拼接，**临时文件环节整体删除**。
-   * ⚠️ [SkinImport] 探针：问题闭环后统一删除。
    */
   private readAllFromFd(fd: number): ArrayBuffer {
     const CHUNK: number = 262144;
@@ -693,7 +688,6 @@ export struct ReaderSkinPanel {
       out.set(new Uint8Array(chunks[i]), off);
       off += chunks[i].byteLength;
     }
-    hilog.info(0x0000, 'testTag', '[SkinImport] read %{public}d byte(s) from picker fd', total);
     return out.buffer;
   }
 
@@ -701,7 +695,6 @@ export struct ReaderSkinPanel {
    * 自定义导入（2026-11-08 第二轮重做）：选图 → **openSync(uri) + readSync 读全量字节**
    * （官方指南第 5-6 步）→ 固定比例裁剪器（CropEditorDialog，比例 = skinElemCropRatio）
    * → 裁好落盘进素材库并自动应用。库满 5 张直接拦截。
-   * ⚠️ [SkinImport]/[SkinCrop] 探针：问题闭环后统一删除。
    */
   private importCustom(def: SkinGroupDef): void {
     const k: string = def.keys[0];
@@ -711,8 +704,6 @@ export struct ReaderSkinPanel {
       return;
     }
     pickerAvatar().then((uris: string[]) => {
-      hilog.info(0x0000, 'testTag', '[SkinImport] picker resolved: %{public}d uri(s), first=%{public}s',
-        uris.length, uris.length > 0 ? uris[0] : '(none)');
       if (uris.length === 0) {
         return;
       }
@@ -730,21 +721,16 @@ export struct ReaderSkinPanel {
           fs.closeSync(fd);
         }
         if (buf.byteLength <= 0) {
-          hilog.error(0x0000, 'testTag', '[SkinImport] picker fd read 0 bytes');
           this.getUIContext().getPromptAction().showToast({ message: '读取所选图片失败，请重试' });
           return;
         }
         const dest: string = libDir + '/' + k + '_' + Date.now() + '.png';
         const ratio: number = skinElemCropRatio(k);
-        hilog.info(0x0000, 'testTag', '[SkinImport] opening crop editor: ratio=%{public}s dest=%{public}s',
-          String(ratio), dest);
         this.openCropEditor(def, buf, dest, ratio);
       }).catch((e: Object): void => {
-        hilog.error(0x0000, 'testTag', '[SkinImport] open/read failed finally: %{public}s', String(e));
         this.getUIContext().getPromptAction().showToast({ message: '读取所选图片失败，请重试' });
       });
     }).catch((e: Object): void => {
-      hilog.error(0x0000, 'testTag', '[SkinImport] picker failed: %{public}s', String(e));
       this.getUIContext().getPromptAction().showToast({ message: '导入失败，请重试' });
     });
   }
@@ -776,7 +762,6 @@ export struct ReaderSkinPanel {
         DialogHost.closeCurrent()
       }
     }))
-    hilog.info(0x0000, 'testTag', '[SkinImport] DialogHost.open returned (no throw)');
   }
 
   /** 裁剪完成：进素材库（满则拦截）并自动应用为该元素当前素材（info 组双键镜像） */
@@ -834,7 +819,7 @@ export struct ReaderSkinPanel {
         this.getUIContext().getPromptAction().showToast({ message: '预览打开失败，请重试' });
       }
     } catch (e) {
-      hilog.error(0x0000, 'testTag', '[SkinPreview] failed: %{public}s', String(e));
+      console.error('SkinPanel: preview failed: ' + String(e));
       this.getUIContext().getPromptAction().showToast({ message: '预览准备失败，请重试' });
     }
   }
@@ -923,10 +908,9 @@ export struct ReaderSkinPanel {
   private ensureDir(path: string): void {
     try {
       fs.mkdirSync(path, true);
-      hilog.info(0x0000, 'testTag', '[SkinDir] ensured: %{public}s', path);
     } catch (e) {
       // 已存在（EEXIST）视为成功；其它错误也交给后续 open 的自愈/提示，不在回调里炸进程
-      hilog.warn(0x0000, 'testTag', '[SkinDir] mkdir ignored: %{public}s (%{public}s)', path, String(e));
+      console.warn('SkinPanel: mkdir ignored: ' + path + ' (' + String(e) + ')');
     }
   }
 

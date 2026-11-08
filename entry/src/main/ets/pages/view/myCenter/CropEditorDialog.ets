@@ -23,11 +23,7 @@
  */
 import { image } from '@kit.ImageKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Haptics } from '../../../common/utils/Haptics';
-
-/** 排查期探针（2026-11-08）：[SkinCrop] 与面板侧 [SkinImport] 配对，问题闭环后统一删除 */
-const CROP_TAG: string = 'testTag';
 
 @CustomDialog
 export struct CropEditorDialog {
@@ -73,29 +69,22 @@ export struct CropEditorDialog {
   private handleStartH: number = 0
 
   aboutToAppear(): void {
-    hilog.info(0x0000, CROP_TAG,
-      '[SkinCrop] aboutToAppear: buf=%{public}d bytes dest=%{public}s ratio=%{public}s',
-      this.srcBuf.byteLength, this.destPath, String(this.ratio));
     this.loadSource();
   }
 
   /** 解码图片字节：createImageSource(ArrayBuffer)（CoverThumb.ets:243 先例）→ getImageInfo → createPixelMap */
   private async loadSource(): Promise<void> {
     try {
-      hilog.info(0x0000, CROP_TAG, '[SkinCrop] createImageSource(buf) begin');
       const src: image.ImageSource = image.createImageSource(this.srcBuf);
       const info: image.ImageInfo = await src.getImageInfo();
-      hilog.info(0x0000, CROP_TAG, '[SkinCrop] imageInfo %{public}dx%{public}d',
-        info.size.width, info.size.height);
       const pm: image.PixelMap = await src.createPixelMap();
       this.imgW = info.size.width > 0 ? info.size.width : 1;
       this.imgH = info.size.height > 0 ? info.size.height : 1;
       this.pixelMap = pm;
       this.s = this.sMin();
-      hilog.info(0x0000, CROP_TAG, '[SkinCrop] pixelMap ready, sMin=%{public}s', String(this.s));
     } catch (e) {
       this.loadFailed = true;
-      hilog.error(0x0000, CROP_TAG, '[SkinCrop] loadSource failed: %{public}s', String(e));
+      console.error('CropEditor: loadSource failed: ' + String(e));
       this.getUIContext().getPromptAction().showToast({ message: '图片读取失败，请换一张' });
     }
   }
@@ -235,8 +224,6 @@ export struct CropEditorDialog {
     sh = Math.max(1, Math.min(sh, this.imgH - sy));
     this.finished = true;
     try {
-      hilog.info(0x0000, CROP_TAG,
-        '[SkinCrop] crop region x=%{public}d y=%{public}d w=%{public}d h=%{public}d', sx, sy, sw, sh);
       // ⚠️ 非破坏裁剪（2026-11-08 修）：PixelMap.crop 是**就地裁剪**，直接裁显示图会让
       //    第二次确认越界（真机报错码 62980109）。每次确认从 srcBuf **重新解码**一份再裁，
       //    原显示图与 srcBuf 都不动 ⇒ 可无限重试。
@@ -249,14 +236,12 @@ export struct CropEditorDialog {
       const buf: ArrayBuffer = await packer.packing(workPm,
         { format: 'image/png', quality: 100 });
       workPm.release();
-      hilog.info(0x0000, CROP_TAG, '[SkinCrop] packed %{public}d bytes', buf.byteLength);
       this.writeDest(buf);
-      hilog.info(0x0000, CROP_TAG, '[SkinCrop] saved to %{public}s', this.destPath);
       this.controller?.close();
       this.onDone('file://' + this.destPath);
     } catch (e) {
       this.finished = false;
-      hilog.error(0x0000, CROP_TAG, '[SkinCrop] confirmCrop failed: %{public}s', String(e));
+      console.error('CropEditor: confirmCrop failed: ' + String(e));
       this.getUIContext().getPromptAction().showToast({ message: '裁剪失败，请重试' });
     }
   }
@@ -280,8 +265,7 @@ export struct CropEditorDialog {
       write();
     } catch (e) {
       const parent: string = this.destPath.substring(0, this.destPath.lastIndexOf('/'));
-      hilog.warn(0x0000, CROP_TAG,
-        '[SkinCrop] write failed, ensure parent then retry (%{public}s): %{public}s', parent, String(e));
+      console.warn('CropEditor: write failed, ensure parent then retry: ' + String(e));
       fs.mkdirSync(parent, true);
       write();
     }
