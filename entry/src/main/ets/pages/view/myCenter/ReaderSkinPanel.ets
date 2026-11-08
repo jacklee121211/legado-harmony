@@ -388,10 +388,17 @@ export struct ReaderSkinPanel {
       this.ensureOn();
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const libDir: string = ctx.filesDir + '/skins/custom/lib';
+      // ⚠️ 探针（2026-11-08 第三轮）：写盘 ENOENT 实锤父目录未建 ⇒ mkdir 结果必须留痕
       try {
         fs.accessSync(libDir);
+        hilog.info(0x0000, 'testTag', '[SkinImport] libDir exists: %{public}s', libDir);
       } catch (e) {
-        fs.mkdirSync(libDir, true);
+        try {
+          fs.mkdirSync(libDir, true);
+          hilog.info(0x0000, 'testTag', '[SkinImport] libDir created: %{public}s', libDir);
+        } catch (e2) {
+          hilog.error(0x0000, 'testTag', '[SkinImport] libDir mkdir FAILED: %{public}s', String(e2));
+        }
       }
       this.openPickerUriWithRetry(uris[0]).then((fd: number): void => {
         let buf: ArrayBuffer = new ArrayBuffer(0);
