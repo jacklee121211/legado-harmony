@@ -1,6 +1,12 @@
 /**
  * ezlt —— @hmanimations/ezcustomtransition v1.3.0 的**受控 fork**（2026-10-02 vendor 进工程）。
  *
+ * ── 许可出处（Apache-2.0 §4 合规，2026-11-09 补登）────────────────────────────
+ * Licensed under the Apache License, Version 2.0.
+ * Upstream: https://ohpm.openharmony.cn/#/cn/detail/@hmanimations%2Fezcustomtransition（v1.3.0）
+ * Copyright (c) @hmanimations 及上游贡献者。Local modifications: 动画编排段
+ * （sessions/ + CustomTransition/），契约层原样。应用内许可页可见 Apache-2.0 全文链接。
+ *
  * ── 为什么要 fork ────────────────────────────────────────────────────────────
  * 官方库契约层（打断闸/手势返回/session 状态机/Navigation 注册）成熟健壮，原样保留；
  * 但其动画编排硬编码 250ms 等比缩放，无法承载本工程的视觉需求

@@ -62,9 +62,9 @@ hvigorw assembleHap --mode module -p product=default -p buildMode=release
 
 ## 开源协议与致谢
 
-- 本项目基于 [gedoor/legado](https://github.com/gedoor/legado)（**GPL-3.0**）的 HarmonyOS 社区移植版本 [yongfengnice/legado-harmony](https://github.com/yongfengnice/legado-harmony) 修改而来，感谢两位上游作者的工作
+- 本项目自 **2025-12-23** 起（首提交 `06ce28a`）基于 [gedoor/legado](https://github.com/gedoor/legado)（**GPL-3.0**）的 HarmonyOS 社区移植版本 [yongfengnice/legado-harmony](https://github.com/yongfengnice/legado-harmony) 修改而来，感谢两位上游作者的工作
 - 相对移植版本的主要修改：**移除书源 / 订阅 / RSS 等全部联网内容获取体系**，仅保留本地阅读能力，并重构了 UI
-- 本项目依 **GPL-3.0** 协议继续开源，完整许可证见 [LICENSE](LICENSE)
+- 本项目依 **GPL-3.0** 协议继续开源，完整许可证见 [LICENSE](LICENSE)；本项目自有部分版权所有 © 2025-2026 喵阅贡献者，同样按 GPL-3.0 授权
 - **AI 阅读 / 多引擎 TTS 听书**的架构与思路，借鉴了 [ssnangua/ColorTxt](https://github.com/ssnangua/ColorTxt)（**MPL-2.0**）的成熟设计：引擎分派、provider 注册表、LLM 说话人识别、配置方案等模式。
   此外，`entry/src/main/ets/tts/PauseSplicer.ets` 中**标点停顿的段落收集与词级对齐逻辑**，改写自 ColorTxt 的 `src/shared/voiceReadPunctuationPauses.ts`（上游提交 `47430f28`，2026-09-08）。
   该部分按 **MPL-2.0** 授权，并依 MPL-2.0 §3.3 **同时以 GPL-3.0** 提供（ColorTxt 未附加 Exhibit B，故不属于 "Incompatible With Secondary Licenses"；GPL-3.0 属其 §1.12 定义的 Secondary License）。

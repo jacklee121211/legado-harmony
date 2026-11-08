@@ -1,5 +1,4 @@
 import { GroupEvents, GroupChangedListener, GroupChangedPayload } from '../../../common/group/GroupEvents'
-import { it } from '@ohos/hypium'
 import { CountLabel } from '../../../common/shelf/CountLabel'
 import { Haptics } from '../../../common/utils/Haptics';
 import BookOverlay from '../../../componets/bookDetail/BookOverlay'
