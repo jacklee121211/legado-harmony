@@ -18,13 +18,14 @@ import { Haptics } from '../../../common/utils/Haptics';
 import MySetConstants from '../../../common/constants/MySetConstants';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio } from '../../../common/theme/SkinCore';
 import { SkinElemSel, SkinElemSize, SkinStore } from '../../../common/theme/SkinStore';
-import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil';
+import ImmersiveMaterialUtil, { MaterialColumnModifier } from '../../../common/utils/ImmersiveMaterialUtil';
 import UiMotion from '../../../common/utils/UiMotion';
 import { PreferencesUtil } from '@pura/harmony-utils';
 import { pickerAvatar } from '../../../common/utils/photoViewPicker';
 import { DialogHost } from '../../../common/dialog/DialogHost';
 import { NightMode } from '../../../common/utils/NightMode';
 import { CropEditorDialog } from './CropEditorDialog';
+import MarkToolButton from '../../../componets/common/MarkToolButton';
 
 /** 「阅读皮肤说明」弹窗（@CustomDialog；材质四件套由打开方 DialogHost 统一套） */
 @CustomDialog
@@ -63,6 +64,104 @@ struct SkinInfoDialog {
     .padding(20)
     .width('100%')
     .alignItems(HorizontalAlign.Center)
+  }
+}
+
+/**
+ * 素材操作弹窗（2026-11-08，用户拍板）：点按素材缩略图 → 应用 / 删除 / 取消 三项。
+ * 取代「点按应用 + 长按删除」——长按在真机上总失灵（手势与横向 Scroll 抢判定）。
+ * 结构基准：书籍长按弹窗 `BookInfoDialogs.ets`（头部预览 + MarkToolButton 网格 + 底部取消键，
+ * `MaterialColumnModifier` 材质兜底）；按钮三件套由 MarkToolButton 内部实现。
+ * 关闭路径：按钮自关 `controller?.close()` + 回调（面板侧 DialogHost.closeCurrent 记账），
+ * 遮罩/返回走 options.cancel —— 与 SkinInfoDialog 同款（真机已验证）。
+ */
+@CustomDialog
+struct SkinLibActionDialog {
+  controller?: CustomDialogController
+  /** 预览图（素材 file:// 路径） */
+  imagePath: string = ''
+  /** 素材序号（1 起，展示用） */
+  index: number = 1
+  onApply: () => void = (): void => {}
+  onDelete: () => void = (): void => {}
+  onDismiss: () => void = (): void => {}
+  /** 内容层背板（规范 §2.3）：options 给了 systemMaterial ⇒ 不画背景，材质失败回落白底 */
+  private surface: MaterialColumnModifier = new MaterialColumnModifier(Color.White, true)
+
+  build() {
+    Column() {
+      // 头部：缩略图预览 + 标题（结构基准 = 书籍长按弹窗头部行）
+      Row({ space: 12 }) {
+        Image(this.imagePath)
+          .width(56)
+          .height(56)
+          .borderRadius(8)
+          .objectFit(ImageFit.Cover)
+          .draggable(false)
+          .border({ width: 1, color: 'rgba(0,0,0,0.15)' })
+        Column({ space: 4 }) {
+          Text('素材 ' + String(this.index))
+            .fontSize(16)
+            .fontWeight(500)
+            .fontColor($r('app.color.color_black_88'))
+            .maxLines(1)
+          Text('选择要执行的操作')
+            .fontSize(12)
+            .fontColor($r('app.color.color_black_45'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+      }
+      .padding({ top: 20, left: 20, right: 20, bottom: 8 })
+
+      // 应用 / 删除（两键两列等分，与基准弹窗"列数=按钮数"同款）
+      GridRow({ columns: 2, gutter: { x: 0, y: 12 } }) {
+        GridCol() {
+          MarkToolButton({
+            icon: $r('sys.symbol.checkmark'),
+            label: '应用',
+            onTap: (): void => {
+              this.controller?.close()
+              this.onApply()
+            }
+          })
+        }
+        GridCol() {
+          MarkToolButton({
+            icon: $r('sys.symbol.trash'),
+            label: '删除',
+            onTap: (): void => {
+              this.controller?.close()
+              this.onDelete()
+            }
+          })
+        }
+      }
+      .padding({ left: 12, right: 12, top: 8 })
+
+      // 取消键（基准同款：整行文字键）
+      Column() {
+        Text('取消')
+          .fontColor(NightMode.isDarkSurface() ? 'rgba(248, 249, 250, 0.88)' : 'rgba(0, 0, 0, 0.88)')
+          .fontSize(16)
+          .fontWeight(400)
+          .lineHeight(24)
+          .textAlign(TextAlign.Center)
+      }
+      .onClick(() => {
+        Haptics.tap();
+        this.controller?.close()
+        this.onDismiss()
+      })
+      .alignItems(HorizontalAlign.Center)
+      .margin({ top: 24 })
+      .padding({ bottom: 16 })
+
+      Flex()
+    }
+    .borderRadius(20)
+    .attributeModifier(this.surface)
+    .width('100%')
   }
 }
 
@@ -537,9 +636,8 @@ export struct ReaderSkinPanel {
       { message: '素材 ' + String(idx + 1) + ' 已导入并应用，进阅读页生效' });
   }
 
-  /** 点按素材库缩略图：应用该素材（1-5 之一） */
+  /** 应用素材库缩略图（弹窗回调；MarkToolButton 已带震动，此处不再重复） */
   private applyLibItem(def: SkinGroupDef, index: number): void {
-    Haptics.tap();
     const k: string = def.keys[0];
     const lib: string[] = SkinStore.customLib(k);
     if (index < 0 || index >= lib.length) {
@@ -555,12 +653,48 @@ export struct ReaderSkinPanel {
       { message: '素材 ' + String(index + 1) + ' 已应用，进阅读页生效' });
   }
 
-  /** 长按素材库缩略图：删除并自动前移补位（删的是当前选中 ⇒ 连带清选择） */
+  /** 删除素材库缩略图（弹窗回调）：删除并自动前移补位（删的是当前选中 ⇒ 连带清选择） */
   private deleteLibItem(def: SkinGroupDef, index: number): void {
-    Haptics.tap();
     SkinStore.removeCustomLib(def.keys[0], index);
     this.getUIContext().getPromptAction().showToast(
       { message: '素材已删除，后面的已自动前移补位' });
+  }
+
+  /** 点按缩略图 → 素材操作弹窗（应用/删除/取消，2026-11-08 取代长按方案） */
+  private openLibActionDialog(def: SkinGroupDef, index: number): void {
+    Haptics.tap();
+    const lib: string[] = SkinStore.customLib(def.keys[0]);
+    if (index < 0 || index >= lib.length) {
+      return;
+    }
+    DialogHost.open(new CustomDialogController({
+      builder: SkinLibActionDialog({
+        imagePath: lib[index],
+        index: index + 1,
+        onApply: (): void => {
+          DialogHost.closeCurrent()
+          this.applyLibItem(def, index)
+        },
+        onDelete: (): void => {
+          DialogHost.closeCurrent()
+          this.deleteLibItem(def, index)
+        },
+        onDismiss: (): void => {
+          DialogHost.closeCurrent()
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        DialogHost.closeCurrent()
+      }
+    }))
   }
 
   /** 该组是否有「增宽/增高」行（用户拍板：只有 信息窗·传统 与 正文区域/框） */
@@ -775,14 +909,10 @@ export struct ReaderSkinPanel {
                   .borderRadius({ topLeft: 6, bottomRight: 8 })
               }
               .onClick(() => {
-                this.applyLibItem(def, i)
+                this.openLibActionDialog(def, i)
               })
-              .gesture(LongPressGesture({ duration: 500 })
-                .onAction(() => {
-                  this.deleteLibItem(def, i)
-                }))
             }, (p: string, i: number) => String(i) + '_' + p)
-            Text('点按应用 · 长按删除')
+            Text('点按管理素材')
               .fontSize(10)
               .fontColor(this.subTextColor())
           }
