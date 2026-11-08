@@ -66,9 +66,6 @@ export interface SkinElemSel {
   slice?: SkinSlice;
 }
 
-/** 兜底皮肤包 id（用户没选过包但总开关打开 ⇒ 用它，否则开关是死的；2026-11-06 P1.7 验证前置） */
-const SKIN_FALLBACK_PACK_ID: string = 'warm-paper-lite';
-
 /** rawfile 皮肤包清单索引（规范 §4.4：rawfile/skins/index.json 列出全部内置包 id） */
 interface SkinIndex {
   packs: string[];
@@ -181,68 +178,23 @@ export class SkinStore {
     return v;
   }
 
-  /** 切换皮肤包（id='' = 回到全默认外观）；未注册的 id 视为未启用 */
-  static setActivePackId(id: string): void {
-    if (id !== '') {
-      let found = false;
-      for (let i = 0; i < SkinStore.packs.length; i++) {
-        if (SkinStore.packs[i].id === id) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        return;
-      }
-    }
-    AppStorage.setOrCreate<string>(SKIN_ID_KEY, id);
-  }
-
-  /** 当前生效皮肤包；未启用或 id 未注册 → null（所有元素走默认外观） */
-  static activePack(): SkinPack | null {
-    const id: string = SkinStore.activePackId();
-    if (id === '') {
-      return null;
-    }
-    for (let i = 0; i < SkinStore.packs.length; i++) {
-      if (SkinStore.packs[i].id === id) {
-        return SkinStore.packs[i];
-      }
-    }
-    return null;
-  }
-
-  /**
-   * 生效皮肤包（**含兜底**，2026-11-06 P1.7 验证前置）：
-   * 显式 id → 注册表查找；id 为空或未注册 → 内置 code 兜底包（`SKIN_FALLBACK_PACK_ID`）。
-   * 语义：「主题皮肤层」开关打开但用户没选过包 ⇒ 用内置兜底包（否则开关打开也无任何渲染）。
-   * 皮肤包选择 UI 属 P3.3（ASK-USER），落地前这就是唯一的包来源。
-   */
-  static activeOrFallbackPack(): SkinPack | null {
-    const p: SkinPack | null = SkinStore.activePack();
-    if (p !== null) {
-      return p;
-    }
-    for (let i = 0; i < SkinStore.packs.length; i++) {
-      if (SkinStore.packs[i].id === SKIN_FALLBACK_PACK_ID) {
-        return SkinStore.packs[i];
-      }
-    }
-    return null;
-  }
-
   // ══════════════════════════════════════════════════════════════════════════
   // v2 按元素选择模型（2026-11-06 UI 层改版：正文区/信息窗/顶部留白/底部留白各自独立）
   // ══════════════════════════════════════════════════════════════════════════
 
-  /** 全部元素选择（每次从 AppStorage 解析；表很小，不做缓存） */
+  /** 全部元素选择（每次从 AppStorage 解析；表很小，不做缓存；损坏数据兜底为空表不抛出） */
   static elemSels(): SkinElemSel[] {
     const raw: string | undefined = AppStorage.get<string>(SKIN_ELEM_KEY);
     if (raw === undefined || raw === null || raw === '') {
       return [];
     }
-    const arr = JSON.parse(raw) as SkinElemSel[];
-    return arr !== undefined && arr !== null ? arr : [];
+    try {
+      const arr = JSON.parse(raw) as SkinElemSel[];
+      return arr !== undefined && arr !== null ? arr : [];
+    } catch (e) {
+      console.error('SkinStore: elemSels corrupted, fallback to empty: ' + String(e));
+      return [];
+    }
   }
 
   /** 读单个元素的当前选择；无 = 该元素「无」⇒ 零渲染透出真实背景 */
@@ -319,16 +271,21 @@ export class SkinStore {
   // 持久化与选择表同款（AppStorage PersistentStorage JSON map），阅读页进场解析一次。
   // ══════════════════════════════════════════════════════════════════════════
 
-  /** 读元素图层（1~4，越界/缺失收敛到默认 1） */
+  /** 读元素图层（1~4，越界/缺失收敛到默认 1；损坏数据兜底 1） */
   static elemLayer(key: string): number {
     const raw: string | undefined = AppStorage.get<string>(SKIN_LAYER_KEY);
     if (raw === undefined || raw === null || raw === '') {
       return 1;
     }
-    const map = JSON.parse(raw) as Record<string, number>;
-    const v: number | undefined = map[key];
-    const n: number = (v === undefined || v === null) ? 1 : Math.round(v);
-    return n < 1 ? 1 : (n > 4 ? 4 : n);
+    try {
+      const map = JSON.parse(raw) as Record<string, number>;
+      const v: number | undefined = map[key];
+      const n: number = (v === undefined || v === null) ? 1 : Math.round(v);
+      return n < 1 ? 1 : (n > 4 ? 4 : n);
+    } catch (e) {
+      console.error('SkinStore: elemLayer corrupted, fallback to 1: ' + String(e));
+      return 1;
+    }
   }
 
   /** 写元素图层（越界收敛 1~4；只动本 key，不殃及其它元素） */
@@ -352,14 +309,19 @@ export class SkinStore {
   /** 上下微调的收敛上下限（vp） */
   private static readonly OFFSET_LIMIT_VP: number = 50;
 
-  /** 全表读取（渲染层进场一次；键缺失/表空 = 全 0 原位） */
+  /** 全表读取（渲染层进场一次；键缺失/表空 = 全 0 原位；损坏数据兜底空表不抛出） */
   static elemOffsetYMap(): Record<string, number> {
     const raw: string | undefined = AppStorage.get<string>(SKIN_OFFSET_KEY);
     if (raw === undefined || raw === null || raw === '') {
       return {} as Record<string, number>;
     }
-    const map = JSON.parse(raw) as Record<string, number>;
-    return map !== undefined && map !== null ? map : {} as Record<string, number>;
+    try {
+      const map = JSON.parse(raw) as Record<string, number>;
+      return map !== undefined && map !== null ? map : {} as Record<string, number>;
+    } catch (e) {
+      console.error('SkinStore: elemOffsetYMap corrupted, fallback to empty: ' + String(e));
+      return {} as Record<string, number>;
+    }
   }
 
   /** 读单元素偏移（缺失/越界收敛到 ±50 内，默认 0） */
@@ -393,8 +355,13 @@ export class SkinStore {
     if (raw === undefined || raw === null || raw === '') {
       return {} as Record<string, string[]>;
     }
-    const map = JSON.parse(raw) as Record<string, string[]>;
-    return map !== undefined && map !== null ? map : {} as Record<string, string[]>;
+    try {
+      const map = JSON.parse(raw) as Record<string, string[]>;
+      return map !== undefined && map !== null ? map : {} as Record<string, string[]>;
+    } catch (e) {
+      console.error('SkinStore: customLib corrupted, fallback to empty: ' + String(e));
+      return {} as Record<string, string[]>;
+    }
   }
 
   /** 读元素素材库（1-5 排序；缺失 = 空库） */
@@ -448,36 +415,46 @@ export class SkinStore {
   // 渲染层兜底最小高度。存 JSON map：key → {dw, dh}；0/0 = 原尺寸。
   // ══════════════════════════════════════════════════════════════════════════
 
-  /** 读元素尺寸增量（缺失 = 0/0） */
+  /** 读元素尺寸增量（缺失 = 0/0；损坏数据兜底 0/0 不抛出） */
   static elemSize(key: string): SkinElemSize {
     const raw: string | undefined = AppStorage.get<string>(SKIN_SIZE_KEY);
     const out: SkinElemSize = { dw: 0, dh: 0 };
     if (raw === undefined || raw === null || raw === '') {
       return out;
     }
-    const map = JSON.parse(raw) as Record<string, SkinElemSize>;
-    if (map === undefined || map === null) {
+    try {
+      const map = JSON.parse(raw) as Record<string, SkinElemSize>;
+      if (map === undefined || map === null) {
+        return out;
+      }
+      const v: SkinElemSize | undefined = map[key];
+      if (v === undefined || v === null) {
+        return out;
+      }
+      out.dw = typeof v.dw === 'number'
+        ? Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(v.dw))) : 0;
+      out.dh = typeof v.dh === 'number'
+        ? Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(v.dh))) : 0;
+      return out;
+    } catch (e) {
+      console.error('SkinStore: elemSize corrupted, fallback to 0/0: ' + String(e));
       return out;
     }
-    const v: SkinElemSize | undefined = map[key];
-    if (v === undefined || v === null) {
-      return out;
-    }
-    out.dw = typeof v.dw === 'number'
-      ? Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(v.dw))) : 0;
-    out.dh = typeof v.dh === 'number'
-      ? Math.max(-SKIN_SIZE_LIMIT_VP, Math.min(SKIN_SIZE_LIMIT_VP, Math.round(v.dh))) : 0;
-    return out;
   }
 
-  /** 全表读取（渲染层进场一次；消费方 ReaderPage3.skinSizeOf） */
+  /** 全表读取（渲染层进场一次；消费方 ReaderPage3.skinSizeOf；损坏数据兜底空表不抛出） */
   static elemSizeMap(): Record<string, SkinElemSize> {
     const raw: string | undefined = AppStorage.get<string>(SKIN_SIZE_KEY);
     if (raw === undefined || raw === null || raw === '') {
       return {} as Record<string, SkinElemSize>;
     }
-    const map = JSON.parse(raw) as Record<string, SkinElemSize>;
-    return map !== undefined && map !== null ? map : {} as Record<string, SkinElemSize>;
+    try {
+      const map = JSON.parse(raw) as Record<string, SkinElemSize>;
+      return map !== undefined && map !== null ? map : {} as Record<string, SkinElemSize>;
+    } catch (e) {
+      console.error('SkinStore: elemSizeMap corrupted, fallback to empty: ' + String(e));
+      return {} as Record<string, SkinElemSize>;
+    }
   }
 
   /** 写元素尺寸增量（越界收敛；只动本 key） */
@@ -506,7 +483,7 @@ export class SkinStore {
     return out;
   }
 
-  /** 按 id 直查注册表里的包（activePack 依赖当前选中 id，这里独立查） */
+  /** 按 id 直查注册表里的包（不依赖当前选中 id，独立查） */
   static activePackById(packId: string): SkinPack | null {
     for (let i = 0; i < SkinStore.packs.length; i++) {
       if (SkinStore.packs[i].id === packId) {

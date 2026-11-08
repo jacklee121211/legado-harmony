@@ -1401,7 +1401,6 @@ oAnimInitNode 配套） */
    * 开 = 按素材原始宽高比（1200:360）横向铺 N 张瓦片再裁切（比例不失真，一屏单元更少）。
    */
   @State skinTile: boolean = false
-  @State skinPackId: string = ''
   /** 解析后的皮肤槽位（null = 该元素无皮肤 ⇒ 零渲染走默认外观；进场解析一次，规范 §4.1 回落链） */
   @State skinBandTop: SkinSlot | null = null
   @State skinBandBottom: SkinSlot | null = null
@@ -5088,7 +5087,6 @@ oAnimInitNode 配套） */
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
     // 信息条跃显趴伏位置（2026-11-07，0=信息窗上方 / 1=下方；规范 §2.3 锚点公式）
     this.skinLeanPos = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number;
-    this.skinPackId = SkinStore.activePackId();
     this.resolveSkinSlots();
     this.syncInfoTicker();
     // ── 信息窗电量（2026-10-19 新增）：订阅电池变化公共事件 ──────────────────
