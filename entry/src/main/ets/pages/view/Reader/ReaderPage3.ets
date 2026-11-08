@@ -1926,8 +1926,8 @@ oAnimInitNode 配套） */
    * ⚠️ 2026-11-06 修：避让条件必须 `infoWinOn && infoWinPos === 1`。
    *    `infoWinPos` 只是"位置偏好"（Preferences 里的上/下），**信息窗关掉时它仍然有值**；
    *    旧写法只判位置 ⇒ 关态也白让出空间（框下缘凭空虚抬 ~12vp）。
-   * ⚠️ 2026-11-07 修：底板渲染矩形四边外扩 skinInfoExtra()（规范 §3.1），
-   *    框让路边界跟着外扩后的**素材上缘**走（skinInfoOuterPadVp 补偿）。
+   * ⚠️ 2026-11-08 修：底板纵向外扩作废（用户实测否决，规范 §3.1）——框让路边界
+   *    回到行带上缘（纵向无外扩）；左右仍与框对齐（skinInfoExtra 口径）。
    */
   private skinFrameBottomY(): number {
     let bottom: number = this.skinViewportHeightVp() - scrollBottomInsetVp() + this.skinFrameExtra();

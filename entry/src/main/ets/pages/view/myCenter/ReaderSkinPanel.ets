@@ -707,7 +707,7 @@ export struct ReaderSkinPanel {
     const k: string = def.keys[0];
     if (SkinStore.customLibFull(k)) {
       this.getUIContext().getPromptAction().showToast(
-        { message: '素材已满 5 张：长按缩略图删除后才能继续导入' });
+        { message: '素材已满 5 张：点按缩略图，选择删除后才能继续导入' });
       return;
     }
     pickerAvatar().then((uris: string[]) => {
@@ -785,7 +785,7 @@ export struct ReaderSkinPanel {
     const idx: number = SkinStore.addCustomLib(k, path);
     if (idx < 0) {
       this.getUIContext().getPromptAction().showToast(
-        { message: '素材已满 5 张：长按缩略图删除后才能继续导入' });
+        { message: '素材已满 5 张：点按缩略图，选择删除后才能继续导入' });
       return;
     }
     for (let i = 0; i < def.keys.length; i++) {
@@ -1165,7 +1165,7 @@ export struct ReaderSkinPanel {
       .width('100%')
       .align(Alignment.Start)
 
-      // 自定义素材库（2026-11-08）：点按应用，长按删除并自动前移补位；最多 5 张。
+      // 自定义素材库（2026-11-08）：点按缩略图弹操作窗（应用/删除/取消），最多 5 张。
       // 2026-11-08 溢出整治：横向可滑（与上方 chips 行同款），5 张缩略图在窄屏不挤爆
       if (SkinStore.customLib(def.keys[0]).length > 0) {
         Scroll() {

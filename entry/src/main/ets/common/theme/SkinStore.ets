@@ -35,7 +35,7 @@ const SKIN_LIB_KEY: string = 'readerSkinCustomLib';
 /** AppStorage/PersistentStorage 键：元素增宽增高表（2026-11-08，JSON map：key → {dw,dh} vp） */
 const SKIN_SIZE_KEY: string = 'readerSkinElemSize';
 
-/** 单元素素材库容量上限（用户拍板：最多 5 张，1-5 排序，长按删除，删除后自动前移补位） */
+/** 单元素素材库容量上限（2026-11-08 用户拍板：最多 5 张，1-5 排序，弹窗内删除，删除后自动前移补位） */
 export const SKIN_LIB_MAX: number = 5;
 
 /** 增宽/增高单项收敛上下限（vp） */
@@ -383,8 +383,8 @@ export class SkinStore {
 
   // ══════════════════════════════════════════════════════════════════════════
   // 自定义素材库（2026-11-08 用户拍板）：每元素最多 SKIN_LIB_MAX 张（1-5 排序），
-  // 点按缩略图 = 应用该素材（写 elemSel.customPath）；长按 = 删除并**自动前移补位**；
-  // 库满后再导入被拦截（UI 层提示先长按删除）。删除的是当前选中素材时连带清该元素选择。
+  // 点按缩略图 = 弹出操作窗（应用/删除/取消，2026-11-08 弃用长按——真机失灵）；
+  // 库满后再导入被拦截（UI 层提示先删除）。删除的是当前选中素材时连带清该元素选择。
   // 存的是裁剪器落盘后的沙箱 file:// 路径（已按元素比例裁好）。
   // ══════════════════════════════════════════════════════════════════════════
 
@@ -409,7 +409,7 @@ export class SkinStore {
     return SkinStore.customLib(key).length >= SKIN_LIB_MAX;
   }
 
-  /** 追加素材（已满返回 false 不写；成功返回其在库中的序号 0 起） */
+  /** 追加素材（已满返回 -1 不写；成功返回其在库中的序号 0 起） */
   static addCustomLib(key: string, path: string): number {
     const map: Record<string, string[]> = SkinStore.libMap();
     const arr: string[] = SkinStore.customLib(key);
@@ -495,7 +495,8 @@ export class SkinStore {
     AppStorage.setOrCreate<string>(SKIN_SIZE_KEY, JSON.stringify(map));
   }
 
-  /** 选择 UI 可见的包（内置兜底包 visible=false 不列出；2026-11-06） */  static visiblePacks(): SkinPack[] {
+  /** 选择 UI 可见的包（内置兜底包 visible=false 不列出；2026-11-06） */
+  static visiblePacks(): SkinPack[] {
     const out: SkinPack[] = [];
     for (let i = 0; i < SkinStore.packs.length; i++) {
       if (SkinStore.packs[i].visible !== false) {
