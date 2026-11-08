@@ -184,8 +184,11 @@ export class FileHandler {
       //   上一版正是它拿到 undefined 导致种子静默失败（真机日志 09-27 08:31 新装无书）。
       const ctx = AppUtil.getContext() as common.UIAbilityContext;
       const dstPath = ctx.filesDir + '/默认协议.txt';
-      // ⚠️ accessSync 在文件**不存在时抛异常**而非返回 false（ReaderFontLib 同款教训）
-      //   —— 首启时目标文件必不存在，裸调必抛。
+      // 语义定案（2026-11-09 真机探针）：accessSync 对不存在的路径**返回 false、不抛异常**
+      //   （SDK `@ohos.file.fs.d.ts:131` 签名 `: boolean`；hilog [AccessProbe] 实证）。
+      //   ⚠️ 历史教训修正：09-27 的"种子静默失败"根因是旧代码在异步链里拿到 undefined
+      //   的上下文（见 :184 注释），不是 accessSync 抛异常——旧注释口徘认定有误，已按
+      //   真机探针更正；try/catch 保留为无害双保险。
       let dstExists: boolean = false;
       try {
         dstExists = fs.accessSync(dstPath);

@@ -57,7 +57,12 @@ function errMsg(e: Object): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** 目录不存在则递归创建（`accessSync` 在不存在时**抛异常**，必须 try —— 见 FileHandler 同款注释） */
+/**
+ * 目录不存在则递归创建。
+ * 语义定案（2026-11-09 真机探针）：`accessSync` 对不存在的路径**返回 false、不抛异常**
+ * （SDK `@ohos.file.fs.d.ts:131` 签名 `: boolean`；hilog [AccessProbe] 实证
+ * `RETURNED false (no throw)`）⇒ 直接读返回值判断即可；try/catch 为无害双保险。
+ */
 function ensureDir(dir: string): void {
   let exists: boolean = false
   try {

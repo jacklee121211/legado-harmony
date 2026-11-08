@@ -22,11 +22,12 @@
 | [yongfengnice/legado-harmony](https://github.com/yongfengnice/legado-harmony) | — | **直接上游**（HarmonyOS 移植基座） | GPL-3.0 | — （同许可） |
 | [ssnangua/ColorTxt](https://github.com/ssnangua/ColorTxt) | — | **部分代码衍生**（`entry/src/main/ets/tts/PauseSplicer.ets` 中标点停顿的段落收集/词级对齐逻辑改写自其 `src/shared/voiceReadPunctuationPauses.ts`；其余听书实现为自研） | **MPL-2.0**（**未附加 Exhibit B**） | ✅ 兼容 —— 见下方说明 |
 | [@hmanimations/ezcustomtransition](https://ohpm.openharmony.cn/#/cn/detail/@hmanimations%2Fezcustomtransition) | 1.3.0 | 一镜到底转场（`entry/src/main/ets/common/ezlt/`，**受控 fork**，契约层保留原样、仅改编排段） | **Apache-2.0**（ohpm 官方 `license` 字段原文） | ✅ |
-| [@ohos/axios](https://gitcode.com/openharmony-sig/ohos_axios) | 2.2.0 | 三方 HTTP 客户端 | MIT（`"license": "MIT"`） | ✅ |
-| [dayjs](https://github.com/iamkun/dayjs) | 1.11.7 | 日期时间处理 | MIT（`"license": "MIT"`） | ✅ |
 | [@pura/harmony-utils](https://gitee.com/tongyuyan/harmony-utils) | 1.3.2 | HarmonyOS 工具集（PreferencesUtil 等） | **Apache-2.0**（`"license":"Apache-2.0"`） | ✅ |
 | [@ohos/hypium](https://gitee.com/openharmony/testfwk_arkxtest) | 1.0.17 | 单元测试框架（**仅测试期**，不进发行包） | Apache-2.0（`"license":"Apache-2.0"`） | ✅ |
 | @ohos/hamock | 1.0.0 | 测试 mock（**仅测试期**，不进发行包） | Apache-2.0（LICENSE 文件原文） | ✅ |
+
+> 2026-11-09：`@ohos/axios` 与 `dayjs` 两行已移除——全工程零 import（夜间合规核查实锤），
+> 依赖也从根 `oh-package.json5` 移除，应用内许可页（LicensePage）同步。
 
 ### 1.1 ColorTxt（MPL-2.0）的合规说明 —— 2026-10-25 更正
 
@@ -170,8 +171,11 @@ Share Kit、IAP Kit、NetworkKit 等）：随 HarmonyOS 系统提供，不属于
 | **GPL-3.0** | 本项目整体（含基于 Legado 的上游代码与全部自研代码） | https://www.gnu.org/licenses/gpl-3.0.html |
 | **MPL-2.0** | `PauseSplicer.ets` 中源自 ColorTxt 的部分（并依 §3.3 同时以 GPL-3.0 提供） | https://www.mozilla.org/MPL/2.0/ |
 | **Apache-2.0** | `@pura/harmony-utils`、`@hmanimations/ezcustomtransition`、测试框架，及部分文件保留的华为版权头 | https://www.apache.org/licenses/LICENSE-2.0 |
-| **MIT** | `@ohos/axios`、`dayjs` | https://opensource.org/license/mit |
 
+> 第三方作者头登记（2026-11-09 补）：`common/utils/DbUtil.ets`、`database/types/ColumnInfo.ets`
+> 文件头保留第三方作者标注（`@author LinXun`，源自上游移植版 legado-harmony），
+> 按 GPL-3.0 §5(b) 原样保留、随本项目整体授权。
+>
 > 仓库根 `LICENSE` 为 GPL-3.0 全文，随源码分发；上述链接用于**已安装应用内**的查看入口。
 
 ---

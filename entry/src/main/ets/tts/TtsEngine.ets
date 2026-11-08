@@ -4132,7 +4132,7 @@ export class TtsEngine {
    * 把歌词等一起刷新掉。
    */
   private static sessionAssetId(): string {
-    return 'legado_tts_' + TtsEngine.bookTitle + '_' + TtsEngine.curSpineIndex;
+    return 'miaoyue_tts_' + TtsEngine.bookTitle + '_' + TtsEngine.curSpineIndex;
   }
 
   /**
@@ -4162,9 +4162,9 @@ export class TtsEngine {
       return;
     }
     try {
-      const session = await avSessionKit.createAVSession(TtsEngine.context, 'legado_tts', 'audio');
+      const session = await avSessionKit.createAVSession(TtsEngine.context, 'miaoyue_tts', 'audio');
       // 首次 metadata：assetId 用**书级**（此刻还没有章号）；封面若已解好就一起带上
-      await session.setAVMetadata(TtsEngine.sessionMeta('legado_tts_' + TtsEngine.bookTitle,
+      await session.setAVMetadata(TtsEngine.sessionMeta('miaoyue_tts_' + TtsEngine.bookTitle,
         '开源阅读 · 朗读', '', false));
       session.on('play', () => {
         TtsEngine.resume();

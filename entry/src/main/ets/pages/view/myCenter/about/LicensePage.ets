@@ -8,10 +8,9 @@ import { NightMode, ShelfColors } from '../../../../common/utils/NightMode'
 import { ThemeStorageKey } from '../../../../common/constants/Theme'
 import { ThemeItem } from '../../../../common/model/Theme'
 
-// ── 开源许可（2026-10-06 按仓库元数据逐条复核；2026-10-25 更正 ColorTxt 条款 + 增加跳转）──
+// ── 开源许可（2026-10-06 按仓库元数据逐条复核；2026-10-25 更正 ColorTxt 条款 + 增加跳转；
+//    2026-11-09 移除 axios/dayjs——全工程零 import，声明与使用口径一致）──
 // 事实源：各依赖 `oh_modules` 内 oh-package.json5 的 **license 字段原文**，不是凭印象：
-//   @ohos/axios 2.2.0        → "license": "MIT"
-//   dayjs 1.11.7             → "license": "MIT"
 //   @pura/harmony-utils 1.3.2→ "license":"Apache-2.0"   ⚠️ 旧版本页误写 MIT，已修
 //   @ohos/hypium 1.0.17      → "license":"Apache-2.0"
 //   @ohos/hamock 1.0.0       → Apache License, Version 2.0（LICENSE 文件原文）
@@ -71,18 +70,6 @@ const LICENSES: LicenseEntry[] = [
     desc: '鸿蒙一镜到底转场库（v1.3.0）。本项目以受控 fork 方式引入 `common/ezlt/`：契约层（打断闸/手势返回/session 状态机）保留原样，仅改编排段。',
     license: 'Apache-2.0',
     url: 'https://ohpm.openharmony.cn/#/cn/detail/@hmanimations%2Fezcustomtransition',
-  },
-  {
-    name: '@ohos/axios',
-    desc: 'OpenHarmony 三方 HTTP 客户端库',
-    license: 'MIT',
-    url: 'https://gitcode.com/openharmony-sig/ohos_axios',
-  },
-  {
-    name: 'dayjs',
-    desc: '轻量日期时间处理库',
-    license: 'MIT',
-    url: 'https://github.com/iamkun/dayjs',
   },
   {
     name: '@pura/harmony-utils',
@@ -176,11 +163,6 @@ const LICENSE_TEXTS: LicenseTextLink[] = [
     name: 'Apache-2.0',
     scope: '@pura/harmony-utils、@hmanimations/ezcustomtransition、测试框架，及部分文件保留的华为版权头',
     url: 'https://www.apache.org/licenses/LICENSE-2.0',
-  },
-  {
-    name: 'MIT',
-    scope: '@ohos/axios、dayjs',
-    url: 'https://opensource.org/license/mit',
   },
 ]
 
