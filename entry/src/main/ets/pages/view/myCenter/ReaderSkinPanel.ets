@@ -9,7 +9,8 @@
  * · 「预设方案」= 一键四元素整套换装（方便测试），与按元素选择并存，元素选择覆盖方案。
  * 弹窗/按钮全部按 `docs/标准-弹窗与按钮统一规范.md`（@CustomDialog + DialogHost + 材质四件套
  * + Haptics.tap）。持久化：SkinStore 按元素选择表（`readerSkinElemSel`，PersistentStorage）；
- * 总开关与设置页暗门组同一键（`SET_READER_SKIN_ON`）。阅读页进场读一次（不热切）。
+ * 总开关 `SET_READER_SKIN_ON` 为本面板唯一入口（2026-11-08 正式化，暗门组重复开关已删）。
+ * 阅读页进场读一次（不热切）。
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -26,6 +27,8 @@ import { DialogHost } from '../../../common/dialog/DialogHost';
 import { NightMode } from '../../../common/utils/NightMode';
 import { CropEditorDialog } from './CropEditorDialog';
 import MarkToolButton from '../../../componets/common/MarkToolButton';
+import { Books } from '../../../database/entities/Books';
+import { ReaderEntry } from '../../../common/reader/ReaderEntry';
 
 /** 「阅读皮肤说明」弹窗（@CustomDialog；材质四件套由打开方 DialogHost 统一套） */
 @CustomDialog
@@ -46,7 +49,8 @@ struct SkinInfoDialog {
 
       Text('· 整页背景永远跟随阅读器现有的背景设置，元素不会与它冲突；\n'
         + '· 改完进阅读页生效（阅读中途不热切）；\n'
-        + '· 总开关也在 我的-设置-听书引擎（进阶） 里，两边是同一个开关。')
+        + '· 总开关就在本面板顶部，关闭 = 完全恢复原版外观；\n'
+        + '· 想看真实效果，点「预览效果」用示例书打开真实阅读页。')
         .fontSize(13)
         .lineHeight(21)
         .alignSelf(ItemAlign.Start)
@@ -165,6 +169,89 @@ struct SkinLibActionDialog {
   }
 }
 
+/**
+ * 元素规格说明弹窗（2026-11-08 用户拍板）：每组标题旁的说明叹号点进来。
+ * 内容 = 该元素的推荐画布/规格 + 可直接复制给生图 AI 的提示词模板（只给方法不给例子）。
+ * 内容含 Scroll ⇒ 按 §2.4 options 给固定高 400、根节点 height('100%')。
+ */
+@CustomDialog
+struct SkinElementSpecDialog {
+  controller?: CustomDialogController
+  title: string = ''
+  specText: string = ''
+  promptText: string = ''
+
+  build() {
+    Column({ space: 12 }) {
+      Text(this.title)
+        .fontSize(16)
+        .fontWeight(500)
+        .fontColor($r('app.color.color_black_88'))
+
+      Scroll() {
+        Column({ space: 10 }) {
+          Text('规格与方法')
+            .fontSize(13)
+            .fontWeight(500)
+            .fontColor($r('app.color.color_black_88'))
+          Text(this.specText)
+            .fontSize(12)
+            .lineHeight(19)
+            .fontColor($r('app.color.color_black_65'))
+            .copyOption(CopyOptions.InApp)
+            .width('100%')
+
+          Text('发给生图 AI 的提示词模板（把方括号替换成你的内容）')
+            .fontSize(13)
+            .fontWeight(500)
+            .fontColor($r('app.color.color_black_88'))
+          Text(this.promptText)
+            .fontSize(12)
+            .lineHeight(19)
+            .fontColor($r('app.color.color_black_65'))
+            .copyOption(CopyOptions.InApp)
+            .backgroundColor('rgba(0,0,0,0.05)')
+            .borderRadius(8)
+            .padding(10)
+            .width('100%')
+
+          Text('提示：长按文字可复制。深色模式不单独出图也行——系统会沿用同一张素材；想要专属深色档，把同构图线稿换成浅暖灰(#E2D6C4)、透明度再压低一档即可。')
+            .fontSize(11)
+            .lineHeight(17)
+            .fontColor($r('app.color.color_black_45'))
+            .width('100%')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      }
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .layoutWeight(1)
+
+      Button('知道了')
+        .fontSize(14)
+        .width('100%')
+        .height(40)
+        .onClick(() => {
+          Haptics.tap();
+          this.controller?.close();
+        })
+    }
+    .padding(20)
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Center)
+  }
+}
+
+/** 元素规格说明数据（规格方法 + 生图提示词模板；只给方法不给例子，防侵权） */
+interface SkinSpec {
+  title: string;
+  spec: string;
+  prompt: string;
+}
+
 /** 元素组定义（面板按组渲染；keys[0] 是该组的"选择存储键"，信息窗一组写两个键） */
 interface SkinGroupDef {
   title: string;
@@ -243,7 +330,7 @@ struct OffsetStepper {
 
 @Component
 export struct ReaderSkinPanel {
-  /** 总开关（与设置页暗门组同一 Preferences 键） */
+  /** 总开关（本面板唯一入口；暗门组重复开关已于 2026-11-08 正式化时删除） */
   @State skinOn: boolean = false
   /**
    * 设置页的「阅读器信息窗」主开关（MySetConstants.SET_INFO_WIN，2026-11-07 走统一总线）。
@@ -261,9 +348,8 @@ export struct ReaderSkinPanel {
    */
   @State skinLeanPos: number = 0
   /**
-   * 留白带「等比平铺」开关（2026-11-06 A/B，与设置页暗门组同一 Preferences 键）。
-   * 关（默认）= 素材整图拉进带区（现状）；开 = 按原比例横向平铺（不变形、一屏单元更少）。
-   * 放在这里是为了**试用时不用去解锁暗门组**；两处读写同一个键，改一边即同步。
+   * 留白带「等比平铺」开关（2026-11-06 A/B；2026-11-08 起本面板唯一入口）。
+   * 关（默认）= 素材整图拉进带区；开 = 按原比例横向平铺（不变形、一屏单元更少）。
    */
   @State skinTile: boolean = false
   /** 按元素选择表（原始 JSON；@StorageProp 驱动重渲染，选中态读 SkinStore.elemSel） */
@@ -368,6 +454,92 @@ export struct ReaderSkinPanel {
   /** 是否跃显组（唯一单键的信息窗组，带趴伏位置切换） */
   private isLeanDef(def: SkinGroupDef): boolean {
     return def.keys[0] === SkinElementKey.INFOBAR_LEAN;
+  }
+
+  /** 元素规格（2026-11-08 用户拍板）：画布口径 + 生图提示词模板（只给方法，不给例子） */
+  private specOf(def: SkinGroupDef): SkinSpec {
+    const k: string = def.keys[0];
+    if (k === SkinElementKey.TEXT_FRAME) {
+      return {
+        title: '正文区域 · 规格说明',
+        spec: '用途：套在正文四周的装饰边框（半透明，叠在真实背景上）。\n'
+          + '画布：竖版，宽高比 3:4（推荐 1200×1600），透明底 PNG。\n'
+          + '构图：只画最外缘一圈边框带，总厚约占画布宽的 3%——最外一条圆角细主线，'
+          + '向内一条装饰纹样带，再一条内细线；四角可放角花或角点；画面正中心必须完全透明。\n'
+          + '约束：图案占画布 4~6%，禁止实心色块；渲染时四边自动外扩约 16vp（盖住机型差异），'
+          + '横竖屏、折叠屏通用，无需按机型出图。',
+        prompt: '竖版装饰边框，比例3:4，透明背景，单色[墨色]半透明线稿。'
+          + '构图：最外层一圈圆角细主线，向内一条约占画布宽3%的[纹样]装饰带，再一条内细线，'
+          + '四角放[角花或角点]。画面正中心完全透明，不要任何内容。禁止实心色块。'
+      };
+    }
+    if (k === SkinElementKey.INFOBAR_BG_TOP || k === SkinElementKey.INFOBAR_BG_BOTTOM) {
+      return {
+        title: '信息窗 · 传统（包裹） · 规格说明',
+        spec: '用途：套住信息窗（时间/电量/页码那一行）的花边底板。\n'
+          + '画布：超长细条，宽高比约 1200:56，透明底 PNG。\n'
+          + '构图：一条圆角描边外框（圆角约为条高的一半），框内放一条占高约 60% 的纹样带，'
+          + '其余透明；禁止实心胶囊色块；图案占画布 18~23%。\n'
+          + '约束：渲染时左右自动外扩约 16vp（与阅读区框对齐），高度锁定为行高；'
+          + '九宫格自动保护圆角，只需保证构图居中对称。',
+        prompt: '超长细条圆角信息框，比例约21:1，透明背景，单色[墨色]半透明线稿。'
+          + '构图：一条圆角描边外框（圆角约为条高的一半），框内放一条占高约60%的[纹样]细带，'
+          + '其余透明。禁止实心胶囊色块。'
+      };
+    }
+    if (k === SkinElementKey.INFOBAR_LEAN) {
+      return {
+        title: '信息窗 · 跃显（趴伏） · 规格说明',
+        spec: '用途：不包裹信息窗的趴伏小贴纸——素材底缘贴住信息窗边缘，'
+          + '看起来像趴在信息窗上打盹的小家伙（可选趴在上方或下方）。\n'
+          + '画布：横版，宽高比 5:1（推荐 1200×240），透明底 PNG。\n'
+          + '构图：趴伏主体贴住画面底缘、头部微微抬起；无框、无描边、无背景、无影子；'
+          + '简洁扁平线稿风。导入时自动按 5:1 中心裁剪，主体请放低、放满。',
+        prompt: '趴伏小[主体]贴纸，比例5:1，透明背景，扁平简洁线稿风格，[配色]。'
+          + '身体贴住画面底缘，头部微微抬起，像趴在桌沿上打盹。无背景、无框、无影子。'
+      };
+    }
+    if (k === SkinElementKey.BAND_TOP || k === SkinElementKey.BAND_BOTTOM) {
+      return {
+        title: (k === SkinElementKey.BAND_TOP ? '顶部留白' : '底部留白') + ' · 规格说明',
+        spec: '用途：阅读页顶部/底部的装饰纹样带（全宽，叠在真实背景上）。\n'
+          + '画布：横版长条，宽高比 10:3（推荐 1200×360），透明底 PNG。\n'
+          + '构图：横向连续的小单元纹样，单元宽不超过画布的 1/10，纵向均匀分布；'
+          + '顶部带纹样重心偏下缘、底部带偏上缘（贴正文一侧）；图案占画布 3~7%。\n'
+          + '约束：渲染时整条拉伸进实际带区（不同机型高度不同），禁止贯穿画布的横线、'
+          + '禁止实心色块、禁止大正圆/正方等会被压扁的独立图形；可在面板开启「等比平铺」避免形变。',
+        prompt: '横版长条装饰纹样，比例10:3，透明背景，单色[墨色]半透明线稿。'
+          + '内容：[纹样]横向连续排列，单个单元宽度不超过画布宽度的十分之一，纵向均匀分布。'
+          + '[顶带：纹样重心偏下缘。]/[底带：纹样重心偏上缘。]'
+          + '无实心色块、无贯穿画布的横线、无大正圆或正方形。'
+      };
+    }
+    const empty: SkinSpec = { title: '规格说明', spec: '', prompt: '' };
+    return empty;
+  }
+
+  /** 点开元素规格说明弹窗（每组标题旁的说明叹号） */
+  private openElementSpecDialog(def: SkinGroupDef): void {
+    const spec: SkinSpec = this.specOf(def);
+    DialogHost.open(new CustomDialogController({
+      builder: SkinElementSpecDialog({
+        title: spec.title,
+        specText: spec.spec,
+        promptText: spec.prompt
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      height: 400,
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        DialogHost.closeCurrent()
+      }
+    }))
   }
 
   /** 跃显位置切换（Preferences 落盘；渲染层阅读页进场读一次） */
@@ -636,6 +808,94 @@ export struct ReaderSkinPanel {
       { message: '素材 ' + String(idx + 1) + ' 已导入并应用，进阅读页生效' });
   }
 
+  /** 预览专用书名（位置记忆 Preferences 键后缀；书不入书架，不常态化） */
+  private static readonly PREVIEW_BOOK_NAME: string = '皮肤预览·示例书';
+
+  /**
+   * 预览效果（2026-11-08 正式化）：把示例文本写成沙箱 txt，**复用真实阅读器打开**——
+   * 皮肤层/留白带避让/翻页方式/信息窗全为真渲染，零复制零分叉（ReaderEntry.open 一口入）。
+   * 每次进入：重写示例内容 + 清位置记忆 ⇒ 永远从第一页开始，无任何常态化留存。
+   */
+  private openSkinPreview(): void {
+    Haptics.tap();
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const dir: string = ctx.filesDir + '/skin_preview';
+    try {
+      fs.accessSync(dir);
+    } catch (e) {
+      fs.mkdirSync(dir, true);
+    }
+    const txtPath: string = dir + '/sample.txt';
+    const content: string = this.buildSampleBookText();
+    const fd: number = fs.openSync(txtPath,
+      fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC).fd;
+    try {
+      fs.writeSync(fd, content);
+    } finally {
+      fs.closeSync(fd);
+    }
+    // 清位置记忆（ReaderPage3 进场按 `BookCurrentData_<书名>` 恢复进度）⇒ 每次从第一页开始
+    PreferencesUtil.deleteSync('BookCurrentData_' + ReaderSkinPanel.PREVIEW_BOOK_NAME);
+    const book = new Books();
+    book.bookUrl = txtPath;
+    book.bookName = ReaderSkinPanel.PREVIEW_BOOK_NAME;
+    book.author = '示例文本';
+    book.bookGroup = 3;
+    const ok: boolean = ReaderEntry.open(this.getUIContext(), book);
+    if (!ok) {
+      this.getUIContext().getPromptAction().showToast({ message: '预览打开失败，请重试' });
+    }
+  }
+
+  /**
+   * 示例书文本（原创中性散文，无任何版权角色/文本）：三章 × 八段，约三千字 ⇒ 数页可翻。
+   * 每次进入按时间轮转段落顺序 ⇒ 内容随进入刷新。
+   */
+  private buildSampleBookText(): string {
+    const ch1: string[] = [
+      '清晨的光沿着山谷的脊线一点一点往下漫，先是照亮了最高处的那棵松，然后是半坡的灌木，最后才落到溪水边那片被夜露打湿的草地上。',
+      '溪水不急，绕过几块圆润的青石，在低洼处积成一汪浅潭。潭底的沙被水流梳理出一道道细密的纹路，阳光穿过水面投下来，像另一层会晃动的网。',
+      '鸟鸣从林子的深处传出来，一声接一声，彼此并不相扰。偶尔有风经过，树冠轻轻点头，把积攒了一夜的露水抖落下来，砸在厚厚的落叶上，几乎没有声音。',
+      '一只灰色的野兔从灌木底下钻出来，在溪边停下，前爪立起，耳朵转动着听了很久，才低头饮水。水面漾开一圈一圈细小的波纹，慢慢推向岸边。',
+      '远处的山脊上还挂着些许残雾，被阳光一点一点收走。雾散开的地方，露出更远的山，颜色一层比一层淡，最远的那一层几乎与天色融为一体。',
+      '草地边缘立着一座旧木屋，屋檐下挂着一串风干的草药，随着风轻轻摆动。门前的石阶被岁月磨得温润，缝隙里钻出几株细小的草。',
+      '这就是山谷里最寻常的一个清晨。没有故事发生，也没有故事结束，只有光、水、风和草木，各自按着各自的节奏，把一天慢慢铺展开来。',
+      '太阳升高了一些，雾彻底散了。山谷亮堂起来，连影子都变得短促而清晰。新的一天从这里开始，安静得像一页刚翻开的书。'
+    ];
+    const ch2: string[] = [
+      '夜是从山谷的底部升起来的。太阳落下去不久，阴影便顺着山坡往上爬，先是吞掉了溪水，再吞掉半坡的灌木，最后只剩下最高的那道山脊，还亮着最后一抹橙色。',
+      '木屋的窗子里亮起一盏灯。灯光不亮，昏黄的一小团，把窗纸照得像一枚温暖的月亮。在无边的夜色里，这一点光显得格外固执。',
+      '灯下坐着一个人，手里摊开一本旧书。书页已经发脆，边角卷了起来，扉页上有一行褪色的钢笔字。他读得很慢，读到喜欢的句子，就用指甲在页边轻轻掐一道痕。',
+      '灯芯偶尔爆出一朵小小的灯花，把书页上的字照亮一瞬。夜风从门缝里挤进来，灯光伏低了一下，又慢慢站直。影子在墙上晃了晃，像另一个也在读书的人。',
+      '山谷的夜并不安静。溪水一直在说，风一直在走，远处偶尔传来一两声夜鸟的啼叫，短促而清脆，像谁在黑暗里轻轻叩门。',
+      '读累了，他合上书，把灯芯捻小了一些。屋子暗下来，反而觉得夜更亮了——从窗缝里望出去，星星一颗一颗地钉在天上，密得像另一座山谷。',
+      '他想起白天那只溪边饮水的野兔，想起被露水压弯的草叶。这些东西此刻都藏进同一片夜里，与他共享着同一场黑暗，同一些星星。',
+      '灯油将尽的时候，他吹熄了灯。黑暗漫上来，却并不吓人。他在黑暗里躺下，听着溪水，慢慢睡着了。明天，山谷还会照旧醒来。'
+    ];
+    const ch3: string[] = [
+      '书是最便宜的远行。一页纸翻开，就能离开自己的屋子，走到几百年前的渡口，或者几千里外的雪山，而不必向任何人辞行。',
+      '有人用一生走一条河，把两岸的灯火写进书里；有人足不出户，却在纸上修起一座又一座城。山河被笔尖驯服，装订成册，排在架上，安静得像一队待命的士兵。',
+      '读到好句子的时候，人会不自觉地停下来，把那一句在心里再走一遍。好的句子像好走的山路，一步一步都不费膝盖，却能把人送到很高的地方去。',
+      '纸上的山河也会褪色。有些书读了很多遍，字还是那些字，山河却换了一副面貌——不是书变了，是读的人走过了自己的路，再回头时，眼睛里多了别的东西。',
+      '所以旧书值得重读。同一本书记下的山河，年轻时读是风景，中年读是往来，再往后读，读到的多半是自己。',
+      '灯下的夜，山谷的晨，溪边的野兔与天上的星——都被收进这一册薄薄的纸里。读书的人与写书的人隔着漫长的岁月互不相识，却在同一行文字上碰了杯。',
+      '合上书，窗外仍是那座山谷。纸上走过的千万里，最后都要回到自己的屋檐下。可是有什么东西不一样了——像溪水绕过青石，再回来时，已经带着上游的花香。',
+      '这便是阅读的全部秘密：它许诺的从来不是远方，而是另一种注视自己生活的方式。山河在纸上，也在窗外，而读者在中间，把两边轻轻缝合。'
+    ];
+    // 按进入时刻轮转章序（0/1/2）⇒ 内容随进入刷新
+    const rot: number = Math.floor(Date.now() / 60000) % 3;
+    const blocks: string[][] = [ch1, ch2, ch3];
+    const out: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const b: string[] = blocks[(rot + i) % 3];
+      out.push('第' + ['一', '二', '三'][i] + '章 ' + ['山谷的清晨', '长夜与灯', '纸上的山河'][(rot + i) % 3]);
+      for (let p = 0; p < b.length; p++) {
+        out.push('　　' + b[p]);
+      }
+    }
+    return out.join('\n');
+  }
+
   /** 应用素材库缩略图（弹窗回调；MarkToolButton 已带震动，此处不再重复） */
   private applyLibItem(def: SkinGroupDef, index: number): void {
     const k: string = def.keys[0];
@@ -851,6 +1111,14 @@ export struct ReaderSkinPanel {
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.textColor())
+        // 元素规格说明叹号（2026-11-08 用户拍板）：点开画布规格 + 可复制的生图提示词模板
+        SymbolGlyph($r('sys.symbol.info_circle'))
+          .fontSize(14)
+          .fontColor([this.subTextColor()])
+          .onClick(() => {
+            Haptics.tap();
+            this.openElementSpecDialog(def)
+          })
         Blank()
         Text(this.selLabel(def.keys))
           .fontSize(11)
@@ -1033,7 +1301,7 @@ export struct ReaderSkinPanel {
   build() {
     Scroll() {
       Column({ space: 16 }) {
-        // ── 总开关行（与设置页暗门组同一键；关 = 全部元素零渲染 = 改动前外观）────────
+        // ── 总开关行（本面板唯一入口；关 = 全部元素零渲染 = 改动前外观）────────────
         Row() {
           Column({ space: 3 }) {
             Text('启用阅读皮肤')
@@ -1059,7 +1327,7 @@ export struct ReaderSkinPanel {
         .borderRadius(12)
         .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
 
-        // ── 留白带等比平铺（2026-11-06 A/B，与设置页暗门组同一个键）──────────────
+        // ── 留白带等比平铺（A/B 开关，本面板唯一入口）────────────────────────────
         Row() {
           Column({ space: 3 }) {
             Text('留白带等比平铺')
@@ -1118,6 +1386,29 @@ export struct ReaderSkinPanel {
         .width('100%')
         .align(Alignment.Start)
 
+        // ── 预览效果（2026-11-08 正式化）：示例书打开**真实阅读器** ──────────────
+        // 复用 ReaderPage3 全量渲染（皮肤层/避让/翻页方式全真实），示例内容每次进入
+        // 重新生成（写临时 txt + 清位置记忆），无常态化入口，只有本按钮一个门。
+        Button() {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.eye'))
+              .fontSize(18)
+              .fontColor([NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF'])
+            Text('预览效果（示例书 · 真实阅读器）')
+              .fontSize(14)
+              .fontWeight(500)
+              .fontColor(NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF')
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .height(44)
+        .borderRadius(12)
+        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.9)' : 'rgba(0,0,0,0.8)')
+        .onClick(() => {
+          this.openSkinPreview()
+        })
+
         // ── 四元素独立选择 ──────────────────────────────────────────────────────
         Text('按元素选择（可混搭，也可导入本机图片）')
           .fontSize(13)
@@ -1138,11 +1429,13 @@ export struct ReaderSkinPanel {
           def.title + '_' + this.selsRaw
           + (this.isInfoDef(def) ? '_' + String(this.infoWinOn) : '')
           + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : '')
-          // 2026-11-08 统一规范：key 全量拼观察串（layerOf/offsetOf/sizeOf 渲染读观察态，
-          // SkinStore 静态读只在写入口侧）——任一表写盘 ⇒ key 变 ⇒ 卡片确定性重建
+          // 2026-11-08 统一规范：key 拼**会驱动 UI 的**观察串（选择/图层/素材库）——
+          // 任一表写盘 ⇒ key 变 ⇒ 卡片确定性重建。
+          // ⚠️ offsetsRaw/sizesRaw **故意不进 key**（修输入框失焦）：这两张表只被
+          // OffsetStepper（自持文本状态）消费，页面上没有第二处显示；进 key = 每敲
+          // 一个字整卡重建 ⇒ 输入框丢焦点。与 layersRaw 孤儿变量教训互为两面：
+          // 需要驱动 UI 的表才进 key；自持组件消费的表禁止进 key（统一规范 §3.1）。
           + '_L' + this.layersRaw
-          + '_O' + this.offsetsRaw
-          + '_S' + this.sizesRaw
           + '_Lib' + this.libsRaw)
       }
       .width('100%')
