@@ -9,7 +9,8 @@
  * · 「预设方案」= 一键四元素整套换装（方便测试），与按元素选择并存，元素选择覆盖方案。
  * 弹窗/按钮全部按 `docs/标准-弹窗与按钮统一规范.md`（@CustomDialog + DialogHost + 材质四件套
  * + Haptics.tap）。持久化：SkinStore 按元素选择表（`readerSkinElemSel`，PersistentStorage）；
- * 总开关 `SET_READER_SKIN_ON` 为本面板唯一入口（2026-11-08 正式化，暗门组重复开关已删）。
+ * 总开关 `SET_READER_SKIN_ON` 自动管理（2026-11-08 正式化：选择任意元素即开、
+ * 「默认外观」即关；原手动开关与默认外观功能重叠已移除，面板为唯一入口）。
  * 阅读页进场读一次（不热切）。
  */
 import { common } from '@kit.AbilityKit';
@@ -49,7 +50,7 @@ struct SkinInfoDialog {
 
       Text('· 整页背景永远跟随阅读器现有的背景设置，元素不会与它冲突；\n'
         + '· 改完进阅读页生效（阅读中途不热切）；\n'
-        + '· 总开关就在本面板顶部，关闭 = 完全恢复原版外观；\n'
+        + '· 选「默认外观」= 一键完全恢复原版外观；\n'
         + '· 想看真实效果，点「预览效果」用示例书打开真实阅读页。')
         .fontSize(13)
         .lineHeight(21)
@@ -235,7 +236,10 @@ struct SkinElementSpecDialog {
         .height(40)
         .onClick(() => {
           Haptics.tap();
-          this.controller?.close();
+          // ⚠️ 走宿主唯一出口关（2026-11-08 修「知道了点不动」）：DialogHost 持有当前
+          //    controller 记账，closeCurrent 从创建方一侧关——比组件内 self-controller
+          //    可靠（§4.4 地雷：部分场景 self-close 无效）。
+          DialogHost.closeCurrent();
         })
     }
     .padding(20)
@@ -330,8 +334,6 @@ struct OffsetStepper {
 
 @Component
 export struct ReaderSkinPanel {
-  /** 总开关（本面板唯一入口；暗门组重复开关已于 2026-11-08 正式化时删除） */
-  @State skinOn: boolean = false
   /**
    * 设置页的「阅读器信息窗」主开关（MySetConstants.SET_INFO_WIN，2026-11-07 走统一总线）。
    * 关 = 信息窗整体不存在（内容+传统底板+跃显都不画，ReaderPage3.resolveSkinSlots 已门禁），
@@ -429,7 +431,6 @@ export struct ReaderSkinPanel {
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0
 
   aboutToAppear(): void {
-    this.skinOn = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_ON, false) as boolean;
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
     // infoWinOn 不在这里读：它是 @StorageProp 订阅（总线范式，见字段注释）
     this.skinLeanPos = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number;
@@ -596,14 +597,12 @@ export struct ReaderSkinPanel {
   }
 
   /**
-   * 任意选择动作前确保总开关打开（用户拍板的开关语义：关=完全恢复原版，开=出现皮肤；
-   * 选择了元素却没开开关 = 无效操作，自动代开）。
+   * 任意选择动作前确保总开关打开（2026-11-08 起总开关为**自动管理**：
+   * 用户拍板「启用阅读皮肤」开关与「默认外观」功能重叠 ⇒ 开关 UI 移除——
+   * 选择了任何元素 = 自动开；「默认外观」= 自动关。键与阅读页门禁逻辑不变。
    */
   private ensureOn(): void {
-    if (!this.skinOn) {
-      this.skinOn = true;
-      PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, true);
-    }
+    PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, true);
   }
 
   /** 对一组键写同一个选择（预制） */
@@ -720,18 +719,9 @@ export struct ReaderSkinPanel {
       this.ensureOn();
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const libDir: string = ctx.filesDir + '/skins/custom/lib';
-      // ⚠️ 探针（2026-11-08 第三轮）：写盘 ENOENT 实锤父目录未建 ⇒ mkdir 结果必须留痕
-      try {
-        fs.accessSync(libDir);
-        hilog.info(0x0000, 'testTag', '[SkinImport] libDir exists: %{public}s', libDir);
-      } catch (e) {
-        try {
-          fs.mkdirSync(libDir, true);
-          hilog.info(0x0000, 'testTag', '[SkinImport] libDir created: %{public}s', libDir);
-        } catch (e2) {
-          hilog.error(0x0000, 'testTag', '[SkinImport] libDir mkdir FAILED: %{public}s', String(e2));
-        }
-      }
+      // 2026-11-08 修：accessSync 返回 boolean 不抛异常（SDK d.ts:131）⇒ 旧守卫永不建目录
+      // ⇒ 裁剪器写盘第一次必 ENOENT。改统一 ensureDir（mkdirSync recursion，吞 EEXIST）。
+      this.ensureDir(libDir);
       this.openPickerUriWithRetry(uris[0]).then((fd: number): void => {
         let buf: ArrayBuffer = new ArrayBuffer(0);
         try {
@@ -818,32 +808,34 @@ export struct ReaderSkinPanel {
    */
   private openSkinPreview(): void {
     Haptics.tap();
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const dir: string = ctx.filesDir + '/skin_preview';
     try {
-      fs.accessSync(dir);
+      // ⚠️ 整段包 try/catch（2026-11-08 崩溃修复）：任何 fs 异常逃出回调 = JS_ERROR 杀进程
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const dir: string = ctx.filesDir + '/skin_preview';
+      this.ensureDir(dir);
+      const txtPath: string = dir + '/sample.txt';
+      const content: string = this.buildSampleBookText();
+      const fd: number = fs.openSync(txtPath,
+        fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC).fd;
+      try {
+        fs.writeSync(fd, content);
+      } finally {
+        fs.closeSync(fd);
+      }
+      // 清位置记忆（ReaderPage3 进场按 `BookCurrentData_<书名>` 恢复进度）⇒ 每次从第一页开始
+      PreferencesUtil.deleteSync('BookCurrentData_' + ReaderSkinPanel.PREVIEW_BOOK_NAME);
+      const book = new Books();
+      book.bookUrl = txtPath;
+      book.bookName = ReaderSkinPanel.PREVIEW_BOOK_NAME;
+      book.author = '示例文本';
+      book.bookGroup = 3;
+      const ok: boolean = ReaderEntry.open(this.getUIContext(), book);
+      if (!ok) {
+        this.getUIContext().getPromptAction().showToast({ message: '预览打开失败，请重试' });
+      }
     } catch (e) {
-      fs.mkdirSync(dir, true);
-    }
-    const txtPath: string = dir + '/sample.txt';
-    const content: string = this.buildSampleBookText();
-    const fd: number = fs.openSync(txtPath,
-      fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC).fd;
-    try {
-      fs.writeSync(fd, content);
-    } finally {
-      fs.closeSync(fd);
-    }
-    // 清位置记忆（ReaderPage3 进场按 `BookCurrentData_<书名>` 恢复进度）⇒ 每次从第一页开始
-    PreferencesUtil.deleteSync('BookCurrentData_' + ReaderSkinPanel.PREVIEW_BOOK_NAME);
-    const book = new Books();
-    book.bookUrl = txtPath;
-    book.bookName = ReaderSkinPanel.PREVIEW_BOOK_NAME;
-    book.author = '示例文本';
-    book.bookGroup = 3;
-    const ok: boolean = ReaderEntry.open(this.getUIContext(), book);
-    if (!ok) {
-      this.getUIContext().getPromptAction().showToast({ message: '预览打开失败，请重试' });
+      hilog.error(0x0000, 'testTag', '[SkinPreview] failed: %{public}s', String(e));
+      this.getUIContext().getPromptAction().showToast({ message: '预览准备失败，请重试' });
     }
   }
 
@@ -920,6 +912,24 @@ export struct ReaderSkinPanel {
       { message: '素材已删除，后面的已自动前移补位' });
   }
 
+  /**
+   * 建目录（2026-11-08 崩溃修复后的统一入口）。
+   * ⚠️ 为什么不用 accessSync 判存在：SDK `@ohos.file.fs.d.ts:131`
+   * `declare function accessSync(path: string): boolean;` —— **不抛异常、返回 boolean**，
+   * 「try accessSync + catch mkdir」守卫在目录不存在时永远不进 catch ⇒ mkdir 从不执行
+   * （本轮预览崩溃 + 上轮 crop 写盘 ENOENT 的共同根因）。⇒ 一律直接 mkdirSync(recursion)
+   * 并吞掉 EEXIST；真机已证 `mkdirSync(parent, true)` 递归建目录有效（写盘自愈路径）。
+   */
+  private ensureDir(path: string): void {
+    try {
+      fs.mkdirSync(path, true);
+      hilog.info(0x0000, 'testTag', '[SkinDir] ensured: %{public}s', path);
+    } catch (e) {
+      // 已存在（EEXIST）视为成功；其它错误也交给后续 open 的自愈/提示，不在回调里炸进程
+      hilog.warn(0x0000, 'testTag', '[SkinDir] mkdir ignored: %{public}s (%{public}s)', path, String(e));
+    }
+  }
+
   /** 点按缩略图 → 素材操作弹窗（应用/删除/取消，2026-11-08 取代长按方案） */
   private openLibActionDialog(def: SkinGroupDef, index: number): void {
     Haptics.tap();
@@ -973,13 +983,19 @@ export struct ReaderSkinPanel {
     SkinStore.setElemSize(def.keys[0], this.sizeDwOf(def.keys[0]), dh);
   }
 
-  /** 一键整套方案：全部四组来自同一个包；'' = 清空四组（默认外观） */
+  /** 一键整套方案：全部四组来自同一个包；'' = 清空四组并关总开关（= 完全恢复原版外观） */
   private applyWholePack(packId: string): void {
     Haptics.tap();
+    if (packId === '') {
+      // 默认外观 = 清空选择 + 关总开关（原「启用阅读皮肤」开关语义并入此处）
+      SkinStore.applyPresetPack('');
+      PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, false);
+      this.getUIContext().getPromptAction().showToast({ message: '已恢复默认外观' });
+      return;
+    }
     this.ensureOn();
     SkinStore.applyPresetPack(packId);
-    const tip: string = packId === '' ? '已恢复默认外观' : '整套方案已应用，进阅读页生效';
-    this.getUIContext().getPromptAction().showToast({ message: tip });
+    this.getUIContext().getPromptAction().showToast({ message: '整套方案已应用，进阅读页生效' });
   }
 
   private openInfo(): void {
@@ -1301,32 +1317,6 @@ export struct ReaderSkinPanel {
   build() {
     Scroll() {
       Column({ space: 16 }) {
-        // ── 总开关行（本面板唯一入口；关 = 全部元素零渲染 = 改动前外观）────────────
-        Row() {
-          Column({ space: 3 }) {
-            Text('启用阅读皮肤')
-              .fontSize(15)
-              .fontColor(this.textColor())
-            Text('关闭 = 完全恢复原版外观（所有皮肤元素不渲染）；任意选择会自动打开')
-              .fontSize(11)
-              .fontColor(this.subTextColor())
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-
-          Toggle({ type: ToggleType.Switch, isOn: this.skinOn })
-            .selectedColor('rgba(0,0,0,0.55)')
-            .onChange((on: boolean) => {
-              Haptics.tap();
-              this.skinOn = on;
-              PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, on);
-            })
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(12)
-        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
-
         // ── 留白带等比平铺（A/B 开关，本面板唯一入口）────────────────────────────
         Row() {
           Column({ space: 3 }) {
