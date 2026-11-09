@@ -94,6 +94,12 @@ export struct PrivacyLockManagerDialog {
     this.resetStage = 0;
     this.padResetTick++;
     this.stage = s;
+    // 未设置口令（首次进域时选了「暂不设置」）⇒ 没有"当前密码"可验，直接设置新码。
+    if (!PrivacyLock.isEnabled() && (s === LockStage.RESET_OLD || s === LockStage.SWITCH_TYPE)) {
+      this.pendingType = s === LockStage.SWITCH_TYPE ? this.nextType : 'pin';
+      this.fromSwitch = s === LockStage.SWITCH_TYPE;
+      this.stage = LockStage.RESET_NEW;
+    }
   }
 
   /** 校验通过后进入「设置新码」；重置=沿用原类型，换方式=目标类型 */
