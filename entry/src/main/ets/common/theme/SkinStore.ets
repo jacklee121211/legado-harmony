@@ -15,7 +15,10 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlice, SkinSlot,
-  findDarkSlot, findSlot, SKIN_FORMAT_VERSION } from './SkinCore';
+  findDarkSlot, findSlot, SKIN_FORMAT_VERSION,
+  SKIN_BORDER_STYLE_SOLID, SKIN_BORDER_STYLE_DASHED,
+  SKIN_BORDER_WIDTH_MIN_VP, SKIN_BORDER_WIDTH_MAX_VP,
+  SKIN_BORDER_RADIUS_MIN_VP, SKIN_BORDER_RADIUS_MAX_VP } from './SkinCore';
 
 /** AppStorage/PersistentStorage 键：当前皮肤包 id（v2 起仅作兼容保留，渲染不再消费） */
 const SKIN_ID_KEY: string = 'readerSkinPackId';
@@ -35,19 +38,51 @@ const SKIN_LIB_KEY: string = 'readerSkinCustomLib';
 /** AppStorage/PersistentStorage 键：元素增宽增高表（2026-11-08，JSON map：key → {dw,dh} vp） */
 const SKIN_SIZE_KEY: string = 'readerSkinElemSize';
 
+/** AppStorage/PersistentStorage 键：元素横向位置表（2026-11-10，JSON map：key → 0~100%，跃显专用） */
+const SKIN_POSX_KEY: string = 'readerSkinElemPosX';
+
+/** AppStorage/PersistentStorage 键：信息窗·边框配置表（2026-11-10，JSON map：key → 配置对象） */
+const SKIN_BORDER_KEY: string = 'readerSkinElemBorder';
+
 /** 单元素素材库容量上限（2026-11-08 用户拍板：最多 5 张，1-5 排序，弹窗内删除，删除后自动前移补位） */
 export const SKIN_LIB_MAX: number = 5;
 
 /** 增宽/增高单项收敛上下限（vp） */
 export const SKIN_SIZE_LIMIT_VP: number = 50;
 
-/** 元素尺寸增量（信息窗·传统 / 阅读区框专用，2026-11-08）：对称增减，0 = 原尺寸 */
+/** 元素尺寸增量（信息窗·传统 / 阅读区框 / 信息窗·边框 / 上下留白带，2026-11-08 拍板、2026-11-10 扩围） */
 export interface SkinElemSize {
-  /** 增宽（vp，正=变宽） */
+  /** 增宽（vp，正=变宽；对称增减中心不动，留白带超屏对称外扩） */
   dw: number;
-  /** 增高（vp，正=变高） */
+  /** 增高（vp，正=变高；框/信息窗中心不动，留白带向正文方向生长） */
   dh: number;
 }
+
+/**
+ * 信息窗·边框配置（2026-11-10 用户拍板）：code 通道线框，与传统底板/跃显相互独立可同开。
+ * 边框是**配置型**元素（无素材选择）⇒「开启」必须显式（on），默认关 = 老用户零变化。
+ */
+export interface SkinElemBorder {
+  /** 是否启用（false = 不渲染） */
+  on: boolean;
+  /** 线型：0 = 实线 / 1 = 虚线（SkinCore.SKIN_BORDER_STYLE_*） */
+  style: number;
+  /** 线粗（vp，1~10） */
+  widthVp: number;
+  /** 线色（#AARRGGBB，含不透明度；取色弹窗产出） */
+  color: string;
+  /** 圆角（vp，0~50） */
+  radiusVp: number;
+}
+
+/** 信息窗·边框默认配置（on = false ⇒ 不渲染；颜色 = 半透明暖灰，面板取色可随时改） */
+export const SKIN_BORDER_DEFAULT: SkinElemBorder = {
+  on: false,
+  style: SKIN_BORDER_STYLE_SOLID,
+  widthVp: 2,
+  color: '#80B0AFA8',
+  radiusVp: 0
+};
 
 /**
  * 单元素皮肤选择（2026-11-06 v2 按元素模型：正文区/信息窗/顶部留白/底部留白各自独立）。
@@ -86,6 +121,8 @@ export class SkinStore {
     PersistentStorage.persistProp<string>(SKIN_OFFSET_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_LIB_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_SIZE_KEY, '{}');
+    PersistentStorage.persistProp<string>(SKIN_POSX_KEY, '{}');
+    PersistentStorage.persistProp<string>(SKIN_BORDER_KEY, '{}');
     SkinStore.registerBuiltin(SkinStore.builtinCodePack());
     if (context !== undefined && context !== null) {
       SkinStore.appContext = context;
@@ -410,9 +447,11 @@ export class SkinStore {
   }
 
   // ══════════════════════════════════════════════════════════════════════════
-  // 元素增宽/增高（2026-11-08 用户拍板）：信息窗·传统 与 阅读区框专用 ——
-  // 导入的图片想高矮胖瘦自己调节。对称增减（中心不动），±SKIN_SIZE_LIMIT_VP，
-  // 渲染层兜底最小高度。存 JSON map：key → {dw, dh}；0/0 = 原尺寸。
+  // 元素增宽/增高（2026-11-08 拍板；2026-11-10 扩围）：信息窗·传统 / 阅读区框 /
+  // 信息窗·边框 / 上下留白带 —— 导入的图片想高矮胖瘦自己调节。
+  // 框/信息窗/边框对称增减（中心不动），留白带增高向正文方向生长（顶带顶缘不动、
+  // 底带底缘不动）、增宽超屏对称外扩；±SKIN_SIZE_LIMIT_VP，渲染层兜底最小高度。
+  // 存 JSON map：key → {dw, dh}；0/0 = 原尺寸。
   // ══════════════════════════════════════════════════════════════════════════
 
   /** 读元素尺寸增量（缺失 = 0/0；损坏数据兜底 0/0 不抛出） */
@@ -470,6 +509,113 @@ export class SkinStore {
     };
     map[key] = size;
     AppStorage.setOrCreate<string>(SKIN_SIZE_KEY, JSON.stringify(map));
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 元素横向位置（2026-11-10 用户拍板）：跃显方形改版配套 —— 信息条内的相对位置
+  // 百分比（0 = 条左缘 / 100 = 条右缘，默认 50 居中）。存 JSON map：key → number。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 全表读取（渲染层进场一次；损坏数据兜底空表不抛出） */
+  static elemPosXMap(): Record<string, number> {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_POSX_KEY);
+    if (raw === undefined || raw === null || raw === '') {
+      return {} as Record<string, number>;
+    }
+    try {
+      const map = JSON.parse(raw) as Record<string, number>;
+      return map !== undefined && map !== null ? map : {} as Record<string, number>;
+    } catch (e) {
+      console.error('SkinStore: elemPosXMap corrupted, fallback to empty: ' + String(e));
+      return {} as Record<string, number>;
+    }
+  }
+
+  /** 读单元素横向位置（缺失收敛默认 50 = 居中） */
+  static elemPosX(key: string): number {
+    const map: Record<string, number> = SkinStore.elemPosXMap();
+    const v: number | undefined = map[key];
+    if (v === undefined || v === null) {
+      return 50;
+    }
+    return Math.max(0, Math.min(100, Math.round(v)));
+  }
+
+  /** 写单元素横向位置（收敛 0~100；只动本 key） */
+  static setElemPosX(key: string, pct: number): void {
+    const map: Record<string, number> = SkinStore.elemPosXMap();
+    map[key] = Math.max(0, Math.min(100, Math.round(pct)));
+    AppStorage.setOrCreate<string>(SKIN_POSX_KEY, JSON.stringify(map));
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 信息窗·边框配置（2026-11-10 用户拍板）：code 通道线框（线型/线粗/线色/圆角），
+  // 配置型元素（无素材选择），启用 = 显式开关。存 JSON map：key → SkinElemBorder。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 读元素边框配置（缺失/损坏 = 默认值兜底，不抛出） */
+  static elemBorder(key: string): SkinElemBorder {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_BORDER_KEY);
+    const out: SkinElemBorder = {
+      on: SKIN_BORDER_DEFAULT.on,
+      style: SKIN_BORDER_DEFAULT.style,
+      widthVp: SKIN_BORDER_DEFAULT.widthVp,
+      color: SKIN_BORDER_DEFAULT.color,
+      radiusVp: SKIN_BORDER_DEFAULT.radiusVp
+    };
+    if (raw === undefined || raw === null || raw === '') {
+      return out;
+    }
+    try {
+      const map = JSON.parse(raw) as Record<string, SkinElemBorder>;
+      if (map === undefined || map === null) {
+        return out;
+      }
+      const v: SkinElemBorder | undefined = map[key];
+      if (v === undefined || v === null) {
+        return out;
+      }
+      out.on = v.on === true;
+      out.style = v.style === SKIN_BORDER_STYLE_DASHED
+        ? SKIN_BORDER_STYLE_DASHED : SKIN_BORDER_STYLE_SOLID;
+      out.widthVp = typeof v.widthVp === 'number'
+        ? Math.max(SKIN_BORDER_WIDTH_MIN_VP, Math.min(SKIN_BORDER_WIDTH_MAX_VP, Math.round(v.widthVp)))
+        : SKIN_BORDER_DEFAULT.widthVp;
+      out.color = typeof v.color === 'string' && v.color.length > 0
+        ? v.color : SKIN_BORDER_DEFAULT.color;
+      out.radiusVp = typeof v.radiusVp === 'number'
+        ? Math.max(SKIN_BORDER_RADIUS_MIN_VP, Math.min(SKIN_BORDER_RADIUS_MAX_VP, Math.round(v.radiusVp)))
+        : SKIN_BORDER_DEFAULT.radiusVp;
+      return out;
+    } catch (e) {
+      console.error('SkinStore: elemBorder corrupted, fallback to default: ' + String(e));
+      return out;
+    }
+  }
+
+  /** 写元素边框配置（各字段收敛限值；只动本 key） */
+  static setElemBorder(key: string, cfg: SkinElemBorder): void {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_BORDER_KEY);
+    let map = {} as Record<string, SkinElemBorder>;
+    if (raw !== undefined && raw !== null && raw !== '') {
+      try {
+        map = JSON.parse(raw) as Record<string, SkinElemBorder>;
+      } catch (e) {
+        map = {} as Record<string, SkinElemBorder>;
+      }
+    }
+    const out: SkinElemBorder = {
+      on: cfg.on === true,
+      style: cfg.style === SKIN_BORDER_STYLE_DASHED
+        ? SKIN_BORDER_STYLE_DASHED : SKIN_BORDER_STYLE_SOLID,
+      widthVp: Math.max(SKIN_BORDER_WIDTH_MIN_VP,
+        Math.min(SKIN_BORDER_WIDTH_MAX_VP, Math.round(cfg.widthVp))),
+      color: cfg.color,
+      radiusVp: Math.max(SKIN_BORDER_RADIUS_MIN_VP,
+        Math.min(SKIN_BORDER_RADIUS_MAX_VP, Math.round(cfg.radiusVp)))
+    };
+    map[key] = out;
+    AppStorage.setOrCreate<string>(SKIN_BORDER_KEY, JSON.stringify(map));
   }
 
   /** 选择 UI 可见的包（内置兜底包 visible=false 不列出；2026-11-06） */

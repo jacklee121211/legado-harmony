@@ -45,6 +45,14 @@ export class SkinElementKey {
    * 单键不分上下：素材不翻转，位置由 `setReaderSkinLeanPos` 锚点决定；与传统可同时开启（无缝拼接）。
    */
   static readonly INFOBAR_LEAN: string = 'reader.infobar.lean';
+  /**
+   * 信息窗·边框（2026-11-10 用户拍板，规范 §3.1）：线框式装饰层，**code 通道专用**
+   * （无素材选择）——虚线/实线、线粗（1~10vp）、线色（#AARRGGBB 含不透明度）、
+   * 圆角（0~50vp）整份存 `readerSkinElemBorder` 表（SkinStore）；增宽/增高/上下微调/
+   * 图层复用既有三表（key 独立）。与传统底板（包裹素材）、跃显（趴伏图标）相互独立，
+   * 可同开可单开；渲染矩形与传统底板同基准（正文区宽 + 左右外扩）。
+   */
+  static readonly INFOBAR_BORDER: string = 'reader.infobar.border';
   // ── 以下图标类 key：P3 启用（symbol-ttf / svg 通道） ──────────────────────
   /** 主页页签图标：shelf / theme / settings / mine */
   static readonly DOCK_ICON_SHELF: string = 'dock.icon.shelf';
@@ -144,20 +152,36 @@ export const SKIN_FRAME_INSET_EXTRA_VP_DEFAULT: number = 16;
 export const SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT: number = 16;
 
 /**
- * 跃显贴纸渲染高 / 宽比（2026-11-08）：= 240/1200（§4.3 画布规格）。
- * 渲染高 = 元素宽 × 本值**固定**；用户导入的任意比例图片按 ImageFit.Cover
- * 中心裁剪成 5:1（SDK enums.d.ts Cover：等比缩放到盖满边界再裁掉超出），不再自适应高度。
+ * 跃显方形图标边长（vp，2026-11-10 用户拍板改版）：5:1 整条形态作废（旧形态下图标必须
+ * 画在画布两端才能出现在信息条左/右，素材库缩略图也只能看到条的中段）——
+ * 渲染为**正方形**（边长本值固定），图标大小靠裁剪器框选松紧控制（框得紧 = 内容大）；
+ * 横向位置由 `readerSkinElemPosX`（0~100%）滑条控制，纵向锚点不变（规范 §2.3）。
  */
-export const SKIN_LEAN_HEIGHT_RATIO: number = 240 / 1200;
+export const SKIN_LEAN_ICON_SIDE_VP: number = 48;
 
 /**
- * 同层固定优先序（2026-11-08 用户拍板）：数组序 = 顶层优先序（越靠前越在上层）。
+ * 信息窗·边框（2026-11-10）：code 通道线框的线型枚举。
+ * 0 = 实线（BorderStyle.Solid）/ 1 = 虚线（BorderStyle.Dashed）；
+ * 虚线工程先例：`CalibOverlay.ets`（`border style: BorderStyle.Dashed`）。
+ */
+export const SKIN_BORDER_STYLE_SOLID: number = 0;
+export const SKIN_BORDER_STYLE_DASHED: number = 1;
+/** 信息窗·边框：线粗收敛范围（vp） */
+export const SKIN_BORDER_WIDTH_MIN_VP: number = 1;
+export const SKIN_BORDER_WIDTH_MAX_VP: number = 10;
+/** 信息窗·边框：圆角收敛范围（vp） */
+export const SKIN_BORDER_RADIUS_MIN_VP: number = 0;
+export const SKIN_BORDER_RADIUS_MAX_VP: number = 50;
+
+/**
+ * 同层固定优先序（2026-11-08 用户拍板；2026-11-10 增边框）：数组序 = 顶层优先序（越靠前越在上层）。
  * 优先级规则：信息窗与绝对显示区域皮肤最高、上下留白第二 —— 图层号相同时按本序断 tie：
- * 跃显 > 信息窗·传统 > 阅读区框 > 顶部留白 > 底部留白。
+ * 跃显 > 信息窗·边框 > 信息窗·传统 > 阅读区框 > 顶部留白 > 底部留白。
+ * 边框画在传统底板之上：两者同开时线框叠在包裹素材外缘，互相都不被盖住。
  * 图层号（1~4，SkinStore.elemLayer）优先于本序；本序只决断同号并列（ReaderPage3 排序消费）。
  */
 export const SKIN_TIE_ORDER: string[] = [
-  SkinElementKey.INFOBAR_LEAN, SkinElementKey.INFOBAR_BG_TOP,
+  SkinElementKey.INFOBAR_LEAN, SkinElementKey.INFOBAR_BORDER, SkinElementKey.INFOBAR_BG_TOP,
   SkinElementKey.TEXT_FRAME, SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM
 ];
 
@@ -178,7 +202,7 @@ export function skinElemCropRatio(key: string): number {
     return 1200 / 56;    // ≈21.43（画布 1200×56，细长条）
   }
   if (key === SkinElementKey.INFOBAR_LEAN) {
-    return 1200 / 240;   // 5.0（画布 1200×240，趴伏贴纸）
+    return 1;            // 方形（2026-11-10 改版，画布 480×480，跃显图标）
   }
   return 0;
 }

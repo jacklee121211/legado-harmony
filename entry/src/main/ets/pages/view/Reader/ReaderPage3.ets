@@ -87,9 +87,10 @@ import { ReadTimeRecorder } from '../../../common/utils/ReadTimeRecorder';
 import { NightMode } from '../../../common/utils/NightMode';
 // ── 主题皮肤系统（2026-11-06，P1.4）───────────────────────────────────────────
 // SkinCore：元素 key/槽位结构；SkinStore：皮肤包解析与回落（规范 docs/主题皮肤系统-设计规范与交接）
-import { SkinElemSize, SkinStore } from '../../../common/theme/SkinStore';
+import { SkinElemBorder, SkinElemSize, SkinStore } from '../../../common/theme/SkinStore';
 import { SkinAssetType, SkinElementKey, SkinSlot, SkinPack, SKIN_FRAME_INSET_EXTRA_VP_DEFAULT,
-  SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT, SKIN_LEAN_HEIGHT_RATIO, SKIN_TIE_ORDER } from '../../../common/theme/SkinCore';
+  SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT, SKIN_LEAN_ICON_SIDE_VP, SKIN_TIE_ORDER,
+  SKIN_BORDER_STYLE_DASHED } from '../../../common/theme/SkinCore';
 import { TtsControlPanel } from '../../../components/tts/TtsControlPanel';
 // ── 自定义背景色（2026-09-25 新增）─────────────────────────────────────────────
 // `ReaderCustomBg`：色彩数学 + 按书/全局持久化（文件头有"背景色是渲染还是图片"的取证）；
@@ -1428,6 +1429,14 @@ oAnimInitNode 配套） */
   /** 跃显趴伏位置（`SET_READER_SKIN_LEAN_POS`）：0 = 信息窗上方（默认） / 1 = 下方；进场读一次 */
   @State skinLeanPos: number = 0
   /**
+   * 信息窗·边框配置（2026-11-10 用户拍板，`reader.infobar.border`，规范 §3.1）：
+   * code 通道线框（虚线/实线 + 线粗 + 颜色 + 圆角），**配置型元素**（无素材选择）——
+   * on=false 不渲染；与传统底板/跃显相互独立可同开。进场读一次（不热切）。
+   */
+  private skinInfoBorder: SkinElemBorder | null = null
+  /** 元素横向位置表（2026-11-10 跃显方形改版配套，`readerSkinElemPosX`：key → 0~100%） */
+  private skinPosXMap: Record<string, number> = {}
+  /**
    * 皮肤元素渲染序（2026-11-08 图层排布，resolveSkinSlots 进场排序一次）：
    * 数组序 = Stack 渲染先后（后渲染者在上）。图层号 1~4（1 最顶）+ 同层固定优先序断 tie。
    * 阅读中途不热切 ⇒ 普通字段即可（无 @State 必要）。
@@ -1896,6 +1905,7 @@ oAnimInitNode 配套） */
     this.skinInfoBgTop = null;
     this.skinInfoBgBottom = null;
     this.skinInfoLean = null;
+    this.skinInfoBorder = null;
     if (!this.skinOn) {
       return;
     }
@@ -1914,13 +1924,19 @@ oAnimInitNode 配套） */
       this.skinInfoBgTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_TOP), dark);
       this.skinInfoBgBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_BOTTOM), dark);
       this.skinInfoLean = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_LEAN), dark);
+      // 信息窗·边框（2026-11-10）：配置型元素，读整份配置（on=false ⇒ 渲染层跳过）；
+      // 与传统/跃显同受 infoWinOn 门禁（设置关 = 信息窗整体不存在）。
+      this.skinInfoBorder = SkinStore.elemBorder(SkinElementKey.INFOBAR_BORDER);
     }
-    // 图层排布（2026-11-08）：进场把五元素按图层号+同层优先序排好渲染序（SkinLayers 消费）
+    // 图层排布（2026-11-08 拍板；2026-11-10 增边框共六元素）：进场按图层号+同层优先序
+    // 排好渲染序（SkinLayers 消费）
     this.skinZOrderElems = this.computeSkinZOrder();
     // 上下微调（2026-11-08）：进场读一次偏移表（skinOffY 消费，0 = 原位）
     this.skinOffsetMap = SkinStore.elemOffsetYMap();
     // 增宽/增高（2026-11-08）：进场读一次尺寸表（skinSizeOf 消费，信息窗/框专用）
     this.skinSizeMap = SkinStore.elemSizeMap();
+    // 横向位置（2026-11-10 跃显方形改版）：进场读一次表（skinLeanPosX 消费，0~100%）
+    this.skinPosXMap = SkinStore.elemPosXMap();
   }
 
   /** 阅读区框的四周冗余（vp）：槽位给了用槽位，否则取规范默认 16（≥15.1 实测偏差 + 余量） */
@@ -2018,18 +2034,34 @@ oAnimInitNode 配套） */
     return slot?.insetExtraVp ?? SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT;
   }
 
-  // ═══ 信息条跃显贴纸锚点与尺寸（2026-11-08 修订，规范 §2.3）════════════════
-  // 上方形态：素材底缘 = 行带顶缘；下方形态：素材顶缘 = 行带底缘。
-  // 纵向无外扩 ⇒ 传统底板外缘 = 行带缘，同时开启时天然无缝拼接（无需补偿）。
+  // ═══ 信息条跃显图标锚点与尺寸（2026-11-10 方形改版，规范 §2.3）════════════
+  // 上方形态：图标底缘 = 行带顶缘；下方形态：图标顶缘 = 行带底缘。
+  // 纵向无外扩 ⇒ 传统底板外缘 = 行带缘，同时开启时天然拼接（无需补偿）。
+  // 横向：不再是"与底板同宽的整条"，而是正方形图标 + 位置百分比（readerSkinElemPosX）。
 
-  /** 跃显渲染宽（vp）：与传统底板同宽（左右外扩口径，对齐阅读区框） */
+  /** 信息条带区宽（vp）：与传统底板同宽（左右外扩口径，对齐阅读区框）——位置百分比的基准 */
   private skinLeanW(): number {
     return this.debugAreaWidthVp() + 2 * this.skinInfoExtra();
   }
 
-  /** 跃显渲染高（vp）：宽 × SKIN_LEAN_HEIGHT_RATIO 固定（1200×240 规格，Cover 裁剪） */
-  private skinLeanH(): number {
-    return this.skinLeanW() * SKIN_LEAN_HEIGHT_RATIO;
+  /** 跃显方形边长（vp，2026-11-10）：SKIN_LEAN_ICON_SIDE_VP 固定，图标大小靠裁剪器框选控制 */
+  private skinLeanSide(): number {
+    return SKIN_LEAN_ICON_SIDE_VP;
+  }
+
+  /** 跃显横向位置（0~100%，缺省 50 = 居中；`readerSkinElemPosX` 表进场读一次） */
+  private skinLeanPosX(): number {
+    const v: number | undefined = this.skinPosXMap[SkinElementKey.INFOBAR_LEAN];
+    if (v === undefined || v === null) {
+      return 50;
+    }
+    return Math.max(0, Math.min(100, Math.round(v)));
+  }
+
+  /** 跃显图标 x（vp）：条左缘 + (条宽 − 边长) × 横向位置% */
+  private skinLeanX(): number {
+    const barLeft: number = this.debugAreaLeftVp() - this.skinInfoExtra();
+    return barLeft + (this.skinLeanW() - this.skinLeanSide()) * this.skinLeanPosX() / 100;
   }
 
   /** 跃显（上方形态）锚点 y = 素材底缘落点 */
@@ -2085,7 +2117,7 @@ oAnimInitNode 配套） */
   private computeSkinZOrder(): string[] {
     const reps: string[] = [
       SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM, SkinElementKey.TEXT_FRAME,
-      SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_LEAN
+      SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BORDER, SkinElementKey.INFOBAR_LEAN
     ];
     const out: string[] = reps.slice();
     out.sort((a: string, b: string): number => {
@@ -2127,23 +2159,49 @@ oAnimInitNode 配套） */
   }
 
   /** 平铺模式下本带要铺几张瓦片（返回索引数组给 ForEach；Tile 数量 +1 保证右缘无缝） */
-  private bandTileIdx(zoneH: number): number[] {
+  private bandTileIdx(zoneH: number, zoneW: number): number[] {
     const out: number[] = [];
     const tileW: number = zoneH * this.SKIN_BAND_ASPECT;
     if (tileW <= 0) {
       return out;
     }
-    const n: number = Math.ceil(this.skinViewportWidthVp() / tileW) + 1;
+    const n: number = Math.ceil(zoneW / tileW) + 1;
     for (let i = 0; i < n; i++) {
       out.push(i);
     }
     return out;
   }
 
+  // ── 留白带增宽/增高（2026-11-10 扩围，readerSkinElemSize 表消费）────────────
+  // dw 对称（超屏外扩，dw=0 与旧「全宽」逐像素一致）；dh **向正文方向生长**——
+  // 顶带顶缘不动向下长、底带底缘不动向上长（可见增量最大，区别于框/信息窗的中心对称）。
+  // 增高不参与避让（压到正文属用户显式选择，上下关系由图层定——与上下微调同口径）。
+
+  /** 留白带渲染宽（vp）：视口 + dw */
+  private bandRectW(key: string): number {
+    return Math.max(2, this.skinViewportWidthVp() + this.skinSizeOf(key).dw);
+  }
+
+  /** 留白带渲染 x（vp）：对称外扩（dw 一半左移；dw=0 = 0） */
+  private bandRectX(key: string): number {
+    return -this.skinSizeOf(key).dw / 2;
+  }
+
+  /** 留白带渲染高（vp）：避让安全区 + dh（向正文方向生长），兜底 2vp */
+  private bandRectH(key: string, zoneH: number): number {
+    return Math.max(2, zoneH + this.skinSizeOf(key).dh);
+  }
+
+  /** 留白带渲染 y（vp）：顶带顶缘不动；底带底缘不动（y = zoneY − dh）。均含上下微调 */
+  private bandRectY(key: string, zoneY: number, isTop: boolean): number {
+    const dh: number = this.skinSizeOf(key).dh;
+    return zoneY + this.skinOffY(key) - (isTop ? 0 : dh);
+  }
+
   /**
-   * 皮肤层总装（2026-11-08 图层排布重构）：五元素按 `skinZOrderElems`（进场排序一次）
-   * 顺序渲染进 Stack —— **后渲染者在上** ⇒ 排序 = 图层号降序（1 最顶 → 最后渲染），
-   * 同号并列按 SKIN_TIE_ORDER 降序（跃显 > 信息窗·传统 > 框 > 留白带）。
+   * 皮肤层总装（2026-11-08 图层排布重构；2026-11-10 增边框共六元素）：按 `skinZOrderElems`
+   * （进场排序一次）顺序渲染进 Stack —— **后渲染者在上** ⇒ 排序 = 图层号降序（1 最顶 → 最后渲染），
+   * 同号并列按 SKIN_TIE_ORDER 降序（跃显 > 信息窗·边框 > 信息窗·传统 > 框 > 留白带）。
    * 全部 HitTestMode.None 不挡触摸；回退：`SET_READER_SKIN_ON` 关 ⇒ skinOn=false ⇒ 零渲染。
    */
   @Builder
@@ -2156,6 +2214,8 @@ oAnimInitNode 配套） */
           this.SkinBandBottomLayer()
         } else if (k === SkinElementKey.TEXT_FRAME) {
           this.SkinFrameLayer()
+        } else if (k === SkinElementKey.INFOBAR_BORDER) {
+          this.SkinInfoBorderLayer()
         } else if (k === SkinElementKey.INFOBAR_LEAN) {
           this.SkinLeanLayer()
         } else {
@@ -2168,21 +2228,20 @@ oAnimInitNode 配套） */
     .hitTestBehavior(HitTestMode.None)
   }
 
-  /** ② 顶部留白带（动态安全区：避让信息窗与绝对显示区，<12vp 不渲染；y 含上下微调） */
+  /** ② 顶部留白带（动态安全区：避让信息窗与绝对显示区，<12vp 不渲染；y 含微调+增高） */
   @Builder
   SkinBandTopLayer() {
     if (this.skinBandTop !== null && this.bandTopH() > 0) {
-      this.SkinBand(this.skinBandTop, true,
-        this.skinOffY(SkinElementKey.BAND_TOP), this.bandTopH())
+      this.SkinBand(this.skinBandTop, SkinElementKey.BAND_TOP, true, 0, this.bandTopH())
     }
   }
 
-  /** ② 底部留白带（镜像；y 含上下微调） */
+  /** ② 底部留白带（镜像；y 含微调+增高） */
   @Builder
   SkinBandBottomLayer() {
     if (this.skinBandBottom !== null && this.bandBottomH() > 0) {
-      this.SkinBand(this.skinBandBottom, false,
-        this.bandBottomY() + this.skinOffY(SkinElementKey.BAND_BOTTOM), this.bandBottomH())
+      this.SkinBand(this.skinBandBottom, SkinElementKey.BAND_BOTTOM, false,
+        this.bandBottomY(), this.bandBottomH())
     }
   }
 
@@ -2257,49 +2316,83 @@ oAnimInitNode 配套） */
   }
 
   /**
-   * ⑤.6 信息窗跃显贴纸（2026-11-08 修订）：不包裹信息窗的趴伏素材，位置由 skinLeanPos
-   * （0=上方/1=下方）决定；**渲染高 = 宽 × SKIN_LEAN_HEIGHT_RATIO 固定**（画布 1200×240
-   * 规格），用户导入图按 Cover 中心裁剪成 5:1（不再自适应高度）。纵向无外扩 ⇒
-   * 锚点即行带外缘，与传统同时开启时天然无缝拼接。只收 IMAGE 通道（贴纸语义）。
+   * ⑤.3 信息窗·边框（2026-11-10 用户拍板）：code 通道线框（虚线/实线 + 线粗 + 颜色 + 圆角），
+   * **配置型元素**（无素材选择，on=false 不渲染）。渲染矩形与传统底板同基准
+   * （左右外扩 skinInfoExtra()），增宽/增高/上下微调复用既有表（key = INFOBAR_BORDER，
+   * 与传统互不干扰）。与传统/跃显同层并列时的 z 序由 SKIN_TIE_ORDER 断 tie
+   * （边框 > 传统：线框叠在包裹素材外缘，两者同开互相都不被盖住）。
    */
   @Builder
-  SkinLeanLayer() {
-    if (this.skinInfoLean !== null) {
-      if (this.skinLeanPos === 1) {
-        // 趴在下方：素材顶缘贴行带/底板底缘（y 含上下微调）
-        this.SkinLean(this.skinInfoLean, this.skinLeanW(), this.skinLeanH(),
-          this.leanBottomAnchorY() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
-      } else {
-        // 趴在上方：素材底缘贴行带/底板顶缘（y = 锚点 − 渲染高 + 微调，可 <0 ⇒ 顶部出屏裁掉）
-        this.SkinLean(this.skinInfoLean, this.skinLeanW(), this.skinLeanH(),
-          this.leanTopAnchorY() - this.skinLeanH() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
-      }
-    }
-  }
-
-  @Builder
-  SkinLean(slot: SkinSlot | null, w: number, h: number, y: number) {
-    if (slot !== null && slot.type === SkinAssetType.IMAGE
-      && slot.resolvedPath !== undefined && slot.resolvedPath !== '') {
-      Image(this.skinSrc(slot))
-        .width(w)
-        .height(h)
-        .objectFit(this.skinImgFit(slot))
-        .position({ x: this.debugAreaLeftVp() - this.skinInfoExtra(), y: y })
+  SkinInfoBorderLayer() {
+    if (this.skinInfoBorder !== null && this.skinInfoBorder.on) {
+      Column()
+        .width(this.infoRectW(SkinElementKey.INFOBAR_BORDER))
+        .height(this.infoRectH(SkinElementKey.INFOBAR_BORDER))
+        .border({
+          width: this.skinInfoBorder.widthVp,
+          color: this.skinInfoBorder.color,
+          style: this.skinInfoBorder.style === SKIN_BORDER_STYLE_DASHED
+            ? BorderStyle.Dashed : BorderStyle.Solid
+        })
+        .borderRadius(this.skinInfoBorder.radiusVp)
+        .position({
+          x: this.infoRectX(SkinElementKey.INFOBAR_BORDER),
+          y: this.infoWinPos === 0
+            ? this.infoRectYTop(SkinElementKey.INFOBAR_BORDER)
+            : this.infoRectYBottom(SkinElementKey.INFOBAR_BORDER)
+        })
+        .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
         .hitTestBehavior(HitTestMode.None)
     }
   }
 
   /**
-   * 留白带（②）：全宽矩形，渲染进调用方算好的动态安全区（zoneY/zoneH）。
-   * CODE = color→colorEnd 纵向渐变（无 colorEnd = 纯色）；IMAGE = 素材图（整体拉伸）。
+   * ⑤.6 信息窗跃显图标（2026-11-10 方形改版）：不包裹信息窗的趴伏素材，纵向位置由
+   * skinLeanPos（0=上方/1=下方）决定（锚点 = 行带外缘，与传统同开时天然拼接）；
+   * **渲染为正方形**（边长 SKIN_LEAN_ICON_SIDE_VP 固定，图标大小靠裁剪器框选松紧控制），
+   * 横向位置 = `readerSkinElemPosX`（0=条左缘 / 100=条右缘，默认 50 居中）。
+   * 只收 IMAGE 通道（图标语义）。
    */
   @Builder
-  SkinBand(slot: SkinSlot | null, isTop: boolean, zoneY: number, zoneH: number) {
+  SkinLeanLayer() {
+    if (this.skinInfoLean !== null) {
+      if (this.skinLeanPos === 1) {
+        // 趴在下方：图标顶缘贴行带/底板底缘（y 含上下微调）
+        this.SkinLean(this.skinInfoLean, this.skinLeanSide(),
+          this.leanBottomAnchorY() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
+      } else {
+        // 趴在上方：图标底缘贴行带/底板顶缘（y = 锚点 − 边长 + 微调，可 <0 ⇒ 顶部出屏裁掉）
+        this.SkinLean(this.skinInfoLean, this.skinLeanSide(),
+          this.leanTopAnchorY() - this.skinLeanSide() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
+      }
+    }
+  }
+
+  @Builder
+  SkinLean(slot: SkinSlot | null, side: number, y: number) {
+    if (slot !== null && slot.type === SkinAssetType.IMAGE
+      && slot.resolvedPath !== undefined && slot.resolvedPath !== '') {
+      Image(this.skinSrc(slot))
+        .width(side)
+        .height(side)
+        .objectFit(this.skinImgFit(slot))
+        .position({ x: this.skinLeanX(), y: y })
+        .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  /**
+   * 留白带（②）：矩形，渲染进调用方算好的动态安全区（zoneY/zoneH）。
+   * 增宽/增高（2026-11-10 扩围）走 bandRect*（dw 对称外扩、dh 向正文生长，dw=dh=0 与
+   * 旧「全宽原样」逐像素一致）。CODE = color→colorEnd 纵向渐变（无 colorEnd = 纯色）；
+   * IMAGE = 素材图（整体拉伸或等比平铺）。
+   */
+  @Builder
+  SkinBand(slot: SkinSlot | null, key: string, isTop: boolean, zoneY: number, zoneH: number) {
     if (slot !== null && slot.type === SkinAssetType.CODE) {
       Column()
-        .width('100%')
-        .height(zoneH)
+        .width(this.bandRectW(key))
+        .height(this.bandRectH(key, zoneH))
         .linearGradient({
           angle: 180,
           colors: [
@@ -2307,7 +2400,7 @@ oAnimInitNode 配套） */
             [slot.colorEnd ?? slot.color ?? Color.Transparent, 1]
           ]
         })
-        .position({ x: 0, y: zoneY })
+        .position({ x: this.bandRectX(key), y: this.bandRectY(key, zoneY, isTop) })
         .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
         .hitTestBehavior(HitTestMode.None)
     }
@@ -2316,22 +2409,23 @@ oAnimInitNode 配套） */
         // 等比平铺：瓦片宽 = 带高 × 1200/360（素材原比例），横向排满由 Row 裁切。
         // 全部 HitTestMode.None（与 SkinImage 同口径，不挡翻页/点按）。
         Row() {
-          ForEach(this.bandTileIdx(zoneH), (idx: number) => {
+          ForEach(this.bandTileIdx(this.bandRectH(key, zoneH), this.bandRectW(key)), (idx: number) => {
             Image(this.skinSrc(slot))
-              .width(zoneH * this.SKIN_BAND_ASPECT)
-              .height(zoneH)
+              .width(this.bandRectH(key, zoneH) * this.SKIN_BAND_ASPECT)
+              .height(this.bandRectH(key, zoneH))
               .objectFit(ImageFit.Fill)
               .draggable(false)
           }, (idx: number) => 'tile_' + idx)
         }
-        .width('100%')
-        .height(zoneH)
+        .width(this.bandRectW(key))
+        .height(this.bandRectH(key, zoneH))
         .clip(true)
-        .position({ x: 0, y: zoneY })
+        .position({ x: this.bandRectX(key), y: this.bandRectY(key, zoneY, isTop) })
         .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
         .hitTestBehavior(HitTestMode.None)
       } else {
-        this.SkinImage(slot, '100%', zoneH, 0, zoneY)
+        this.SkinImage(slot, this.bandRectW(key), this.bandRectH(key, zoneH),
+          this.bandRectX(key), this.bandRectY(key, zoneY, isTop))
       }
     }
   }
