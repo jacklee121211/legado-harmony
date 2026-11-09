@@ -2020,23 +2020,34 @@ export struct ReaderSkinPanel {
     })
   }
 
-  /** 预览面包屑胶囊（结构 = 旧预览按钮的配色，缩成悬浮胶囊；示例书打开真实阅读器） */
+  /**
+   * 预览面包屑胶囊（悬浮右下角；示例书打开真实阅读器）。
+   * ⚠️⚠️ **`.overlay()` 的 builder 根节点必须给显式宽高**（工程留档两处：
+   * `readStatistics.ets:151` / `ShareGuideTip.ets:88`）——不给尺寸会被 overlay
+   * 撑到整屏大、且吃掉全部命中测试（2026-11-12 真机反馈「覆盖了大部分屏幕」即此坑）。
+   * ⇒ 显式 72×34 + `clip(true)` + `HitTestMode.Transparent`（AgentEntryFab.ets:141-167
+   *   同款三件套：裁剪到声明尺寸 + 不阻塞兄弟/祖先命中，点胶囊外仍可滚动面板）。
+   */
   @Builder
   previewFab() {
-    Row({ space: 6 }) {
+    Row({ space: 5 }) {
       SymbolGlyph($r('sys.symbol.eye'))
-        .fontSize(16)
+        .fontSize(14)
         .fontColor([NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF'])
       Text('预览')
         .fontSize(13)
         .fontWeight(500)
         .fontColor(NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF')
     }
+    .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-    .borderRadius(22)
+    .width(72)
+    .height(34)
+    .borderRadius(17)
     .backgroundColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.92)' : 'rgba(0,0,0,0.8)')
-    .shadow({ radius: 12, color: 'rgba(0,0,0,0.25)', offsetY: 3 })
+    .shadow({ radius: 10, color: 'rgba(0,0,0,0.25)', offsetY: 3 })
+    .clip(true)
+    .hitTestBehavior(HitTestMode.Transparent)
     .onClick(() => {
       Haptics.tap();
       this.openSkinPreview()
