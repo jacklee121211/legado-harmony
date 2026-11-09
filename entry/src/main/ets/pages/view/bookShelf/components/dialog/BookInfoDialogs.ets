@@ -10,6 +10,7 @@ import booksUtil from '../../../../../common/utils/booksUtils'
 // 2026-10-12：「移动至」打开前预取分组，避免弹窗首帧空白
 import bookGroupUtils from '../../../../../common/utils/bookGroupUtils'
 import { BookGroups } from '../../../../../database/entities/BookGroups'
+import { GroupStore } from '../../../../../common/group/GroupStore'
 import booksDao from '../../../../../database/dao/BooksDao'
 import BookSelectGroupDialog from './BookSelectGroupDialog'
 // 2026-10-25：`AddToBookListDialog`（加入书单弹窗）已随书单功能删除
@@ -200,11 +201,15 @@ export default struct BookInfoDialogs{
     //      ⇒ 标签「隐藏」+ 动作「恢复」+ toast 假成功。现在 hide=0 时**不提供**
     //      恢复键（避免假动作），只留置顶/删除/分享。
     const hideNow: boolean = !!this.bookData.hide;
+    // 若书所在分组在隐藏子树里，单本 setHide(false) 不会让它回到正常书架；
+    // 这种情况不提供「恢复显示」假动作（正确入口是恢复分组）。
+    const gid: number = this.bookData.bookGroup ?? -1;
+    const groupHidden: boolean = gid > 0 && GroupStore.hiddenIds().indexOf(gid) >= 0;
     if (this.isPrivacyMode) {
       this.buttonListInfo = [
         new buttonList(1, this.bookData.isTop ? '取消置顶' : '置顶', $r('sys.symbol.pin'))
       ];
-      if (hideNow) {
+      if (hideNow && !groupHidden) {
         this.buttonListInfo.push(
           new buttonList(7, '恢复显示', $r('sys.symbol.eye')));
       }

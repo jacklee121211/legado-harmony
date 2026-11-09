@@ -1504,6 +1504,13 @@ export default struct BookManagePage {
       bumpSelectionVersion()
       return
     }
+    if (PrivacyStore.isOn() && this.bookTypeNumber >= 5) {
+      await this.getGroupList();
+      await this.getBookList();
+      this.dataCheckList()
+      bumpSelectionVersion()
+      return
+    }
     switch (this.bookTypeNumber){
       case 1:
         await this.getGroupList();
@@ -1712,7 +1719,13 @@ export default struct BookManagePage {
       for (const bid of bookIds) {
         const hit: Books | undefined = this.bookList.find(
           (b: Books): boolean => (b.id ?? -1) === bid)
-        if (hit !== undefined && !!hit.hide) {
+        if (hit === undefined || !hit.hide) {
+          continue
+        }
+        const gid: number = hit.bookGroup ?? -1
+        const groupHidden: boolean = gid > 0 && GroupStore.hiddenIds().indexOf(gid) >= 0
+        // 分组隐藏的书，setHide(false) 不会让它回到正常书架 ⇒ 视为跳过，提示恢复分组
+        if (!groupHidden) {
           directHideIds.push(bid)
         }
       }
@@ -1831,6 +1844,15 @@ export default struct BookManagePage {
   async refreshData(): Promise<void> {
    if (PrivacyStore.isOn() && this.bookTypeNumber <= 2) {
      // 隐私根：隐藏分组树 + 隐私书列表，两套数据都要重查
+     await this.getGroupList();
+     await this.getBookList();
+     this.dataMoveCheckList(false)
+     this.dataCheckList()
+     ShelfRefresh.structure()
+     return
+   }
+   if (PrivacyStore.isOn() && this.bookTypeNumber >= 5) {
+     // 隐私域子分组：本组隐藏子分组 + 本组隐私书（双数据源）
      await this.getGroupList();
      await this.getBookList();
      this.dataMoveCheckList(false)
