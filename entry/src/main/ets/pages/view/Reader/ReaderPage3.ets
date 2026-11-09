@@ -5143,6 +5143,17 @@ oAnimInitNode 配套） */
         memPos !== null ? 'MEMORY' : 'LOCAL', sp, dp, this.bookData.bookName);
       this.startPlay(this.bookData.bookUrl ?? '', sp, dp);
     }
+    // ── 接续参数**一次性消费**（2026-11-09 修「颜色/落点被重放」）──────────────
+    // 事故机理：`temp` 就是 `this.initParam`（`:492` 注释：普通字段接住、**不做深拷贝**，
+    //   保持对象引用）⇒ 它就是 `Index` push 时那个 `ReaderRouteParam` 对象，而**全仓没有
+    //   任何地方清空 `continue*`**。于是只要本页重建（折叠展开 / 窗口重建 —— 真机日志
+    //   实证 `aboutToAppear` 会再跑一次，见上方 `:5133` 与 `ContinueBridge` 代际注释），
+    //   源端的日/夜、字色、主题色、以及接续落点就会**再套一遍** ⇒ 用户在本机改过的外观
+    //   被无声顶回去（本工程另一分支 `a7dddfc` V9.4.0 就同一现象定过案，那里是整体停用；
+    //   这里选更精确的"消费即失效"，正常接续仍照常生效）。
+    // 为什么落在这一行：上面三段（自绘首帧落点 `:4992` / 排版字段 `:4907-4958` /
+    //   分页 `startPlay :5107-5131`）已把 `continue*` **全部读完**，此后它只剩重放副作用。
+    this.consumeContinueParams(temp);
     // ── 应用接续（2026-10-24）：本页进入 ⇒ 向系统声明"可接续" ─────────────────
     // 官方 `setMissionContinueState(ACTIVE)`：非此页时系统不显示接续入口。
     // 2026-11-06 改走**带代际的会话对**：折叠重建时旧页的 aboutToDisappear 晚于
@@ -11264,6 +11275,45 @@ oAnimInitNode 配套） */
       scrollSpine: this.scrollSpine,
       scrollNode: this.scrollNode
     };
+  }
+
+  /**
+   * 接续参数**一次性消费**（2026-11-09）：把 `continue*` 从路由参数对象上抹掉。
+   *
+   * 依据：`temp`（`:4800`）与 `this.initParam`（`:492`）是**同一个对象引用**，
+   * 且 `Index.appRoutes()` 用的是 `pushPath({param})` 存下来的那个对象 ⇒ 在这里写入
+   * 等于把"栈里那份参数"改掉，后续重建拿到的是**已消费**版本。
+   *
+   * 三条收益（都是可观测的）：
+   * ① 重建不再重放源端外观（日/夜、字色、主题色、背景图）与接续落点；
+   * ② `continueFlipMode` 不会每次重建都覆写一遍 `ReaderMode_<书名>`（那是持久位）；
+   * ③ 日志只剩一条 `consumeContinueParams: cleared`，可用来区分"首次接续 / 重建"。
+   *
+   * 回退方式：删掉本方法的调用点（`aboutToAppear` 里那一行 `this.consumeContinueParams(temp)`）
+   * 即退回 2026-11-09 之前的行为；本方法无其它调用方，留着也无副作用。
+   */
+  private consumeContinueParams(p: ReaderRouteParam): void {
+    if (p === undefined || p === null) {
+      return;
+    }
+    // 判据用"核心两字段都在"：真正的接续 payload 一定同时带 spine 与 nightMode
+    // （Index 侧逐字段赋值，缺省也会写成 0/false），非接续进入两者都是 undefined。
+    if (p.continueSpine === undefined && p.continueNightMode === undefined) {
+      return;
+    }
+    p.continueSpine = undefined;
+    p.continueDomPos = undefined;
+    p.continueNode = undefined;
+    p.continueChar = undefined;
+    p.continueFontName = undefined;
+    p.continueFontPath = undefined;
+    p.continueFontWeight = undefined;
+    p.continueFontColor = undefined;
+    p.continueThemeColor = undefined;
+    p.continueThemeBgImg = undefined;
+    p.continueNightMode = undefined;
+    p.continueFlipMode = undefined;
+    hilog.info(0x0000, 'ContinueIdx', 'consumeContinueParams: continue* cleared (one-shot)');
   }
 
   /**
