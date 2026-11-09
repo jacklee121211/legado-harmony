@@ -27,6 +27,9 @@ import UiMotion, { runJellyClick } from '../../../common/utils/UiMotion'
 import { Haptics } from '../../../common/utils/Haptics'
 import { PrivacyLock } from '../../../common/privacy/PrivacyLock'
 import { PrivacyUnlockDialog } from './components/dialog/PrivacyUnlockDialog'
+import { PrivacyLockManagerDialog } from './components/dialog/PrivacyLockManagerDialog'
+import { PrivacyExitConfirmDialog } from './components/dialog/PrivacyExitConfirmDialog'
+import { PrivacyStore } from '../../../common/privacy/PrivacyStore'
 import { importableExts } from '../../../common/format/FormatFlags'
 // ── 个性化插件屏（2026-10-10 新增）───────────────────────────────────────────
 // 2026-11-02 第 26 轮（B⑤）：按 id 现查书籍（移动至需要"此刻"所在分组，不能依赖快照）
@@ -163,8 +166,23 @@ export default struct IndexShelf {
     return this.bookTypeNumber === 1 || this.bookTypeNumber >= 5
   }
 
-  /** 当前实际渲染的「更多」菜单项（分组管理只在分组状态下出现） */
+  /**
+   * 当前实际渲染的「更多」菜单项（分组管理只在分组状态下出现）。
+   *
+   * 隐私态（2026-11-09 P3，设计 §4）：完全独立的一份菜单 ——
+   *   · 书籍导入消失（隐私域不做导入，设计拍板）；
+   *   · 批量管理保留（跟随隐私域：只勾隐私域内书籍，WHERE 域口径自动生效）；
+   *   · 新增「密码管理」与「退出隐私模式」。
+   * 正常态：既有逻辑（分组管理只在分组态出现）+ 隐私模式入口。
+   */
   private visibleMoreList(): IconTitleVo[] {
+    if (PrivacyStore.isOn()) {
+      return [
+        new IconTitleVo(undefined, '批量管理', $r('sys.symbol.list_checkmark')),
+        new IconTitleVo(undefined, '密码管理', $r('sys.symbol.lock')),
+        new IconTitleVo(undefined, '退出隐私模式', $r('sys.symbol.eye'))
+      ]
+    }
     if (this.inGroupState()) {
       return this.moreList
     }
@@ -752,6 +770,10 @@ export default struct IndexShelf {
       default:
         if (title === PrivacyLock.title() || title === IndexShelf.DEFAULT_PRIVACY_TITLE) {
           this.enterPrivacyMode()
+        } else if (title === '密码管理') {
+          this.openPrivacyLockManager()
+        } else if (title === '退出隐私模式') {
+          this.confirmExitPrivacy()
         }
         break
     }
@@ -776,6 +798,69 @@ export default struct IndexShelf {
         }
       }),
       autoCancel: false,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        controller.close()
+      }
+    })
+    controller.open()
+  }
+
+  /**
+   * 密码管理弹窗（2026-11-09 P3）：隐私态更多弹窗「密码管理」。
+   * 成功修改 ⇒ closeCurrent + toast；打开即 new 新 controller（参数不动态更新）。
+   */
+  private openPrivacyLockManager(): void {
+    const surface = new MaterialColumnModifier(NightMode.isDarkSurface() ? '#2C2C2E' : Color.White, true);
+    const controller = new CustomDialogController({
+      builder: PrivacyLockManagerDialog({
+        surface: surface,
+        onChanged: (msg: string): void => {
+          controller.close()
+          showMessage(msg)
+        },
+        onCancel: (): void => {
+          controller.close()
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        controller.close()
+      }
+    })
+    controller.open()
+  }
+
+  /** 退出隐私模式（更多弹窗通道①；确认弹窗后回正常域） */
+  private confirmExitPrivacy(): void {
+    const surface = new MaterialColumnModifier(NightMode.isDarkSurface() ? '#2C2C2E' : Color.White, true);
+    const controller = new CustomDialogController({
+      builder: PrivacyExitConfirmDialog({
+        surface: surface,
+        onConfirm: (): void => {
+          controller.close()
+          PrivacyStore.setMode(false)
+          ShelfRefresh.books()
+          showMessage('已退出隐私模式')
+        },
+        onCancel: (): void => {
+          controller.close()
+        }
+      }),
+      autoCancel: true,
       alignment: DialogAlignment.Center,
       width: '80%',
       cornerRadius: 20,

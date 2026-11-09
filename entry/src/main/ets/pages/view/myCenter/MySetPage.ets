@@ -31,6 +31,7 @@ import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil'
 // ── 宫格列数（2026-10-23 多端适配新增）：手机以外设备可手动调整「一行显示几本」
 import ShelfPrefs from '../../../common/utils/ShelfPrefs'
 import { TestAccountDialog } from '../../../componets/myCenter/TestAccountDialog'
+import commonInputDialog from '../../../componets/common/commonInputDialog'
 // ── 字号阶梯（2026-10-06 统一标准，见 FontConstants「语义阶梯」段；本页文字只取这四档）──
 import FontConstants from '../../../common/constants/FontConstants'
 // ── 按键翻页（2026-10-07 新增；2026-10-19 智控键翻页入口删除，只剩音量键）：订阅调度见 utils/ReaderKeyTurn.ets ──
@@ -284,6 +285,15 @@ export default struct MySetPage{
     // 「信息」组同样要重建一次：构造时 `setGroupList` 里挂的是空的 `infoSetList`，
     // 不重建这一组就整块不渲染（2026-10-19 新增）
     this.rebuildInfoList()
+    // 「自定义按钮名称」组（2026-11-09 隐私模式 P3）：构造时挂的是 `privacySetList` 本体
+    //   （非空数组，无需重建），但 rightText 回填要在 Preferences 读后进行。
+    this.privacyTitleText =
+      PreferencesUtil.getSync('privacyTitle', '隐私模式') as string
+    for (const r of this.privacySetList) {
+      if (r.storageName === 'privacyTitle') {
+        r.rightText = this.privacyTitleText
+      }
+    }
     // 音量键翻页（2026-10-19 迁入「功能」组第一行）：回填行状态
     const volRow: SetList | null = this.findSetRow(MySetConstants.SET_KEY_VOL)
     if (volRow !== null) { volRow.toggleStatus = this.setKeyVolTurn }
@@ -495,6 +505,20 @@ export default struct MySetPage{
     // ⇒ 开关行、`SET_HEADER_MERGED` 常量、`headerMergedOn` 状态、switch 分支全部移除；
     //   书架顶栏固定为**分离式**（两段独立胶囊 + 中间留空隙）。
   ]
+
+  /**
+   * 「自定义按钮名称」组基础表（2026-11-09 隐私模式 P3，设计 §5）。
+   * 一行「隐私模式」：hideControl=true 只显示 rightText 当前名，点击弹输入框修改
+   * （`privacyTitle` 落盘 + AppStorage `privacyTitle` 广播，书架更多弹窗/隐私 chip 实时刷新）。
+   * ⚠️ 行名与 FindSetRow：本行登记进 findSetRow 查询的三张基础表之外，走独立回填（见 aboutToAppear）。
+   */
+  @State privacyTitleText: string = '隐私模式'
+  @State privacySetList: SetList[] = [
+    new SetList(false, '隐私模式', false, this.privacyTitleText,
+      '点击修改书架「更多」弹窗与隐私模式页签显示的名称', 'privacyTitle'),
+  ]
+  /** commonInputDialog 的 @Link 输入（隐私模式名称修改弹窗用） */
+  @State privacyTitleInput: string = ''
 
   /** 「信息」组**当前渲染**的行（子项随主开关显隐；由 rebuildInfoList() 重建） */
   @State infoSetList: SetList[] = []
@@ -737,6 +761,10 @@ export default struct MySetPage{
   @State setGroupList: SetGroupList[] = [
     new SetGroupList('功能',this.otherSetList),
     new SetGroupList('信息',this.infoSetList),
+    // ── 隐私模式（2026-11-09 P3，设计 docs/隐私模式-立项设计 §5）────────────────
+    // 组内一行「隐私模式」：hideControl 只显示 rightText 当前名，点击弹输入框修改。
+    // 格式完全参考「信息窗」组（标题行 + 子分组），infoWinPos 行同款 hideControl 样本。
+    new SetGroupList('自定义按钮名称',this.privacySetList),
     new SetGroupList('布局',this.layoutSetList),
     new SetGroupList('震动反馈',this.hapticSetList)
   ]
@@ -850,8 +878,55 @@ export default struct MySetPage{
     }
   }
 
-  private openTestAccountDialog(): void {
-    // 2026-11-04（P4b 批 C-3）：宿主化 —— 不再自持 controller 字段；
+  /**
+   * 隐私模式名称修改弹窗（2026-11-09 P3，设计 §5）：复用 commonInputDialog
+   * （title/textValue/confirm 工程通用件，TestAccountDialog 同款 DialogHost 打开）。
+   * 确认 = 落盘 `privacyTitle` + AppStorage `privacyTitle` 广播（书架 chip/更多弹窗实时刷）。
+   */
+  private openPrivacyTitleDialog(): void {
+    this.privacyTitleInput = this.privacyTitleText;
+    DialogHost.open(new CustomDialogController({
+      builder: commonInputDialog({
+        title: '隐私模式名称',
+        placeholder: '请输入名称',
+        textValue: this.privacyTitleInput,
+        maxLength: 12,
+        cancel: (): void => {
+          DialogHost.closeCurrent()
+        },
+        confirm: (): void => {
+          const t: string = this.privacyTitleInput.trim();
+          if (t === '') {
+            this.getUIContext().getPromptAction().showToast({ message: '名称不能为空' });
+            return;
+          }
+          this.privacyTitleText = t;
+          PreferencesUtil.putSync('privacyTitle', t);
+          AppStorage.setOrCreate('privacyTitle', t);
+          for (const r of this.privacySetList) {
+            if (r.storageName === 'privacyTitle') {
+              r.rightText = t;
+            }
+          }
+          this.getUIContext().getPromptAction().showToast({ message: '已修改，书架立即生效' });
+          DialogHost.closeCurrent();
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        DialogHost.closeCurrent()
+      }
+    }))
+  }
+
+  private openTestAccountDialog(): void {    // 2026-11-04（P4b 批 C-3）：宿主化 —— 不再自持 controller 字段；
     //   三个回调里的 `this.testAccountDialog?.close() + 置 null` 统一换成 `DialogHost.closeCurrent()`。
     DialogHost.open(new CustomDialogController({
       builder: TestAccountDialog({
@@ -1448,6 +1523,12 @@ export default struct MySetPage{
     // 全局震动方案（2026-09-25）：每个设置项点击都给一次反馈。
     // 顺序说明：先 tap 再翻转 —— 关闭震动反馈时还能感受到"最后一下"。
     Haptics.tap();
+    // ── 隐私模式名称（2026-11-09 P3，设计 §5）：点击弹输入框修改 ───────────────
+    if (value === 'privacyTitle') {
+      this.privacyTitleInput = this.privacyTitleText;
+      this.openPrivacyTitleDialog();
+      return;
+    }
     switch (value){
       // ── 关于我们（2026-10-13 新增）─────────────────────────────────────────
       // 从「我的」页迁来的入口（用户要求放设置页最底部）。行是 showArrow 型（非开关），

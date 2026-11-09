@@ -16,6 +16,8 @@ import { NightMode } from '../../common/utils/NightMode'
 import { ThemeItem } from '../../common/model/Theme'
 import { ThemeStorageKey } from '../../common/constants/Theme'
 import ShelfPrefs from '../../common/utils/ShelfPrefs'
+import { PrivacyStore } from '../../common/privacy/PrivacyStore'
+import { PrivacyLock } from '../../common/privacy/PrivacyLock'
 // 顶栏分段控件（2026-10-20：官方 SegmentButton 封装，带沉浸光感材质）
 import { GlassSegment } from '../common/GlassSegment'
 // 2026-11-02 第 25 轮（P3 弹窗收口）：所有弹窗打开统一走唯一出口 DialogHost
@@ -439,6 +441,12 @@ export default struct groupTypeComponent {
    *   只展示在分组里面」⇒ 自定义分组不参与本数组。
    */
   private chipLabels(): string[] {
+    // ── 隐私域（2026-11-09 P2/P3，设计 docs/隐私模式-立项设计 §4）──────────────
+    // 隐私模式下整条 chip 变单项：显示隐私标题（用户可自定义）。数据口径已在
+    // BooksDao.buildWhereClause 按 PrivacyStore.isOn() 切换，这里只管标题。
+    if (PrivacyStore.isOn()) {
+      return [PrivacyLock.title()];
+    }
     const order: number[] = ShelfPrefs.getChipOrder()
     const out: string[] = []
     for (const semantic of order) {

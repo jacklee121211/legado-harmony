@@ -23,6 +23,8 @@ import BooksDao from '../../../../../database/dao/BooksDao'
 import { BookGroups } from '../../../../../database/entities/BookGroups'
 import ImmersiveMaterialUtil, { MaterialColumnModifier } from '../../../../../common/utils/ImmersiveMaterialUtil'
 import { NightMode, ShelfColors } from '../../../../../common/utils/NightMode'
+import { PrivacyLock } from '../../../../../common/privacy/PrivacyLock'
+import { PrivacyUnlockDialog } from './PrivacyUnlockDialog'
 import UiMotion from '../../../../../common/utils/UiMotion'
 import { GroupTree } from '../../../../../common/group/GroupTree'
 import { FilteredTree } from '../../../../../common/group/FilteredTree'
@@ -1103,6 +1105,32 @@ export default struct BookSelectGroupDialog{
           option3Text: '删除',
           cancelText: '取消',
           onOption1: (): void => {
+            // 2026-11-09 隐私模式 P2/P3：已设口令 ⇒ 恢复显示前先验证（设计 §4 分组管理拦截）。
+            // 未设口令直接放行（向后兼容）；验证复用 PrivacyUnlockDialog（onClose = 通过并已进域）。
+            if (PrivacyLock.isEnabled()) {
+              const surface = new MaterialColumnModifier(
+                NightMode.isDarkSurface() ? '#2C2C2E' : Color.White, true);
+              const verifyCtl = new CustomDialogController({
+                builder: PrivacyUnlockDialog({
+                  surface: surface,
+                  onClose: (): void => {
+                    verifyCtl.close()
+                    this.doRestoreShow(gid, gname)
+                  }
+                }),
+                autoCancel: false,
+                alignment: DialogAlignment.Center,
+                width: '80%',
+                cornerRadius: 20,
+                customStyle: false,
+                systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+                cancel: (): void => {
+                  verifyCtl.close()
+                }
+              })
+              DialogHost.openNested(verifyCtl)
+              return
+            }
             this.doRestoreShow(gid, gname)
           },
           onOption2: (): void => {

@@ -59,27 +59,17 @@ export default struct BookInfoDialogs{
   onBookRenamed: ((newName: string) => void) | null = null
   /** 「重命名」入口的 Q 弹缩放（规范 §1.2 三件套，每个按钮独立状态） */
   @State renameScale: number = 1
+  /**
+   * 当前是否处于隐私域（2026-11-09 P3，设计 docs/隐私模式-立项设计 §4）。
+   * @StorageProp 订阅总线键（PrivacyStore.setMode 单点写）——域内弹窗重建时按钮数组
+   * 随 `rebuildButtons()` 差异化：隐藏↔恢复互换、去掉「移动至」（归属操作只属正常域）。
+   */
+  @StorageProp('privacyModeOn') isPrivacyMode: boolean = false
   // ⚠️ 第 1 项（置顶）的 title 只是**兜底初值** —— build() 里会按 bookData.isTop 实时覆盖
   // （数组初始化器只在组件创建时执行一次，不能依赖它联动，依据见 build() 内注释）。
   // v3.20：图标 symbol 化（SDK 符号表核实）+ 新增「分享」（华为分享，单本直达对方喵阅）
-  @State buttonListInfo:buttonList[] = [
-    new buttonList(1,this.bookData.isTop?'取消置顶':'置顶',$r('sys.symbol.pin')),
-    new buttonList(2,'移动至',$r('sys.symbol.folder')),
-    // ── 2026-10-19：移除「加入书单」入口（用户需求第 3 条）─────────────────────
-    // 用户原话：「删除单本书籍长按弹窗的加入书单入口」。
-    // 「删除所有书单入口…只针对入口，具体功能暂时不引用了，屏蔽入口。」
-    // ⇒ 只从菜单里去掉这一项；`openAddToBookList()` / `AddToBookListDialog` 组件
-    //   与 `worksListsDao` 全部保留，零功能删除。
-    // 想恢复入口：把 `new buttonList(3,'加入书单',$r('sys.symbol.book'))` 插回本数组
-    //   第 3 位即可（`buttonClick` 的 case 3 分支仍然完好）。
-    //   注意该项的 id 是 3，其它项 id 不变 ⇒ 恢复不会影响置顶/移动/删除/分享的绑定。
-    // ── 2026-11-09：新增「隐藏」（隐私模式 P1，设计 docs/隐私模式-立项设计 §4）─────
-    // 位置：删除**前面**（用户拍板：一行从四个按钮变五个）；id=7（3 已被历史书单占用）。
-    // 隐私模式下本弹窗由调用方控制（见 `isPrivacyMode`），本数组在 aboutToAppear 重建。
-    new buttonList(7,'隐藏',$r('sys.symbol.eye_slash')),
-    new buttonList(4,'删除',$r('sys.symbol.trash')),
-    new buttonList(6,'分享',$r('sys.symbol.share'))
-  ]
+  // 2026-11-09：数组改为 aboutToAppear 里 rebuildButtons() 按域生成（隐私态差异）。
+  @State buttonListInfo:buttonList[] = []
   // （2026-10-01 已删除 `@Consume('booksDataSource')` 死字段：它只被从未被调用的
   //  getIndexByIsTopFalse() 引用，且在弹窗 close→open 复用重建时 @Provide 解析失败，
   //  真机 BusinessError 140112 三连闪退（2.md 18:22:50 / 18:22:59 / 18:23:41）。
@@ -201,6 +191,28 @@ export default struct BookInfoDialogs{
   // ⚠️ 能力闸门与注册/注销全部在 bridge 内部（逐设备 API 门槛见其文件头）；
   //    不支持的设备上这里只是空转，不会抛、不会提示 —— 静默降级。
   aboutToAppear(): void {
+    // ── 按钮数组按域重建（2026-11-09 P3，设计 §4）──────────────────────────────
+    // 正常域 5 键：置顶/移动至/隐藏/删除/分享（隐藏 = eye_slash，删除前）；
+    // 隐私域 4 键：置顶/恢复显示/删除/分享（隐藏↔恢复互换、去移动至——归属操作只属正常域）。
+    // id 语义不变：1 置顶 / 2 移动至 / 4 删除 / 6 分享 / 7 隐藏·恢复（含 bookData.hide 现值）。
+    const hideNow: boolean = this.bookData.hide ?? false;
+    if (this.isPrivacyMode) {
+      this.buttonListInfo = [
+        new buttonList(1, this.bookData.isTop ? '取消置顶' : '置顶', $r('sys.symbol.pin')),
+        new buttonList(7, hideNow ? '恢复显示' : '隐藏', hideNow ? $r('sys.symbol.eye') : $r('sys.symbol.eye_slash')),
+        new buttonList(4, '删除', $r('sys.symbol.trash')),
+        new buttonList(6, '分享', $r('sys.symbol.share'))
+      ];
+    } else {
+      this.buttonListInfo = [
+        new buttonList(1, this.bookData.isTop ? '取消置顶' : '置顶', $r('sys.symbol.pin')),
+        new buttonList(2, '移动至', $r('sys.symbol.folder')),
+        new buttonList(7, '隐藏', $r('sys.symbol.eye_slash')),
+        new buttonList(4, '删除', $r('sys.symbol.trash')),
+        new buttonList(6, '分享', $r('sys.symbol.share'))
+      ];
+    }
+
     const ctx: common.UIAbilityContext =
       this.getUIContext().getHostContext() as common.UIAbilityContext
     BookShareBridge.get().acquire(OWNER_BOOK_INFO, ctx).then((): void => {
@@ -433,10 +445,14 @@ export default struct BookInfoDialogs{
         break;
       case 4 :
         this.openChildDialog(this.bookDelDialog); break;
-      // ── 2026-11-09：隐私模式 P1「隐藏」（设计 docs/隐私模式-立项设计 §4）─────────
-      // 确认弹窗（与删除同款 confirmDialogExample）→ BooksMutation.setHide → 刷新广播。
-      // 隐藏后本书从正常域消失，弹窗链整条关闭（与删除同语义，不恢复父弹窗——对象已不可见）。
+      // ── 2026-11-09：隐私模式 P1/P3 id=7（设计 docs/隐私模式-立项设计 §4）──────────
+      // 正常域：确认弹窗 → 隐藏（本书从正常域消失，弹窗链整条关闭——对象已不可见）。
+      // 隐私域：按钮显示「恢复显示」→ 直接 setHide(false) + 刷新（对称操作，无需确认），
+      //   弹窗链整条关闭（恢复后本书离开隐私域列表，@Prop 快照作废——同类口径）。
       case 7 :
+        if (this.isPrivacyMode) {
+          this.restoreFromPrivacy(); break;
+        }
         this.openChildDialog(this.bookHideDialog); break;
       case 6 :
         this.shareSingle(); break;
@@ -527,6 +543,18 @@ export default struct BookInfoDialogs{
   hideBook() {
     this.doHideBook()
     this.cancel()
+  }
+
+  /** 隐私域「恢复显示」（2026-11-09 P3）：setHide(false) → 刷新 → 整链关闭 */
+  async restoreFromPrivacy() {
+    if (this.bookData.id) {
+      BooksMutation.setHide(this.bookData.id, false)
+    }
+    setTimeout((): void => {
+      ShelfRefresh.books()
+      this.controller?.close()
+    }, 200)
+    showMessage('已恢复到正常书架')
   }
 
   async doHideBook() {

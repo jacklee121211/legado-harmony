@@ -35,6 +35,8 @@ import { resolveCoverSource, resolveBookCover } from '../../../../common/utils/C
 // P4-U1（2026-11-02）：分组+书籍同域滚动的双轨开关
 // 2026-11-02 第 25 轮（P3 弹窗收口）：所有弹窗打开统一走唯一出口 DialogHost
 import { DialogHost } from '../../../../common/dialog/DialogHost'
+import { PrivacyStore } from '../../../../common/privacy/PrivacyStore'
+import { PrivacyExitConfirmDialog } from './dialog/PrivacyExitConfirmDialog'
 import { ShelfRefresh } from '../../../../common/shelf/ShelfRefresh';
 import { groupCardKeyOf } from '../../../../common/group/GroupCardKey';
 
@@ -126,6 +128,36 @@ export default struct BookContentRefresh {
       offset: { dx: 0, dy: -10 },
       customStyle: false,
       cornerRadius: 20,
+      cancel: (): void => {
+        DialogHost.closeCurrent()
+      }
+    }))
+  }
+
+  /**
+   * 退出隐私模式确认（2026-11-09 P3，退出双通道②的确认框）。
+   * 用通用输入弹窗件 commonInputDialog 太重；这里直接 DialogHost 打开一个
+   * 双按钮确认卡（结构对齐隐私解锁层/素材操作窗的轻确认样式）。
+   */
+  private confirmExitPrivacy(): void {
+    DialogHost.open(new CustomDialogController({
+      builder: PrivacyExitConfirmDialog({
+        onConfirm: (): void => {
+          DialogHost.closeCurrent()
+          PrivacyStore.setMode(false)
+          ShelfRefresh.books()
+          showMessage('已退出隐私模式')
+        },
+        onCancel: (): void => {
+          DialogHost.closeCurrent()
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
       cancel: (): void => {
         DialogHost.closeCurrent()
       }
@@ -802,6 +834,32 @@ export default struct BookContentRefresh {
         .width('100%')
         .justifyContent(FlexAlign.Start)
         .padding({ left: 20 })
+        .margin({ bottom: ImmersiveMaterialUtil.dockContentEndOffset(this.bottomRectHeight) })
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+      // ── 2026-11-09：隐私域「退出隐私模式」面包屑（P3，设计 §4 退出双通道②）──────
+      // 贴右下（Stack BottomEnd）；点击弹确认框 ⇒ PrivacyStore.setMode(false) 回正常域。
+      if (PrivacyStore.isOn()) {
+        Row() {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.eye'))
+              .fontSize(16)
+              .fontColor([NightMode.isDarkSurface() ? 'rgba(248,249,250,0.88)' : '#FFFFFF'])
+            Text('退出隐私模式')
+              .fontSize(13)
+              .fontColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.88)' : '#FFFFFF')
+          }
+          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+          .borderRadius(18)
+          .backgroundColor(this.theme.mainColor)
+          .onClick(() => {
+            Haptics.tap();
+            this.confirmExitPrivacy()
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .padding({ right: 20 })
         .margin({ bottom: ImmersiveMaterialUtil.dockContentEndOffset(this.bottomRectHeight) })
         .hitTestBehavior(HitTestMode.Transparent)
       }
