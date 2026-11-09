@@ -31,7 +31,9 @@ export class GroupMutation {
    */
   static async setVisible(groupId: number, show: boolean): Promise<void> {
     await bookGroupUtils.updateGroupShow(groupId, show)
-    await GroupMutation.afterChange([groupId], [], false)
+    // 2026-11-10：显示/隐藏改变**哪些书可见** ⇒ 必须同时 refreshBooks。
+    // 旧实现只 refreshGroups，隐藏分组后「全部/最近」仍留着该组的书，要手动刷新才消失。
+    await GroupMutation.afterChange([groupId], [], false, true)
   }
 
   /**
@@ -50,7 +52,7 @@ export class GroupMutation {
     for (const gid of groupIds) {
       await bookGroupUtils.updateGroupShow(gid, show)
     }
-    await GroupMutation.afterChange(groupIds, [], false)
+    await GroupMutation.afterChange(groupIds, [], false, true)
   }
 
   /**
@@ -355,12 +357,17 @@ export class GroupMutation {
    * @param changedGroupIds 受影响分组（空数组 = 结构变更，订阅方按"全量"处理）
    * @param changedBookIds  受影响书籍
    * @param structural      是否结构变更（增删/移动整棵子树）
+   * @param refreshBooks    非结构变更是否也要刷新书籍；默认沿用"有 changedBookIds / 结构变更"，
+   *                        分组显示状态改变时由调用方显式传 true（书可见性跟着变）
    */
   private static async afterChange(changedGroupIds: number[], changedBookIds: number[],
-    structural: boolean): Promise<void> {
+    structural: boolean, refreshBooks?: boolean): Promise<void> {
     await GroupStore.refresh()
     // 2026-11-03（Ⅱ-2）：隐藏集合已并入真源 `GroupStore.apply()`，这里不再二次写入
-    GroupEvents.emit(structural ? [] : changedGroupIds, changedBookIds)
+    GroupEvents.emit(structural ? [] : changedGroupIds, changedBookIds,
+      refreshBooks === undefined
+        ? (structural || changedGroupIds.length === 0 || changedBookIds.length > 0)
+        : refreshBooks)
     // S6：结构变更后选中集立即失效（由订阅方清空；这里只保证事件里标记为"全量"）
   }
 

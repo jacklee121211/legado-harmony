@@ -1150,24 +1150,22 @@ export default struct FolderInfoDialog{
   //隐藏分组
   // 2026-11-03（Ⅱ-4）：去掉 500ms 延时 —— 写入口 await 完成后立即刷新+关窗
   async hideGroup(){
-    this.itemData.show = this.itemData.show ? false : true
-    if (this.itemData.groupId) {
-      // 2026-11-03（Ⅱ-3）：双轨开关已删 —— 隐藏固定走唯一写入口
-        // 2026-11-02 架构收敛 P2-1：走唯一写入口（刷新真源 + 单次事件）；
-        //   旧信号仍保留在 setTimeout 里，供双轨期未迁移的组件消费。
-      try {
-        await GroupMutation.setVisible(this.itemData.groupId, this.itemData.show)
-      } catch (e) {
-        const err = e as Error
-        console.error(`[GRP-MUTATION] setVisible failed: ${err.message}`)
-      }
+    const nextShow: boolean = !this.itemData.show
+    if (!this.itemData.groupId) {
+      return
     }
-      ShelfRefresh.groups()
-      // 2026-11-02：**必须同时广播书籍刷新** —— 隐藏/恢复会改变"哪些书可见"，
-      //   只刷分组列表的话「全部/最近」还留着该组的书（真机：隐藏 1 后猛龙过江仍在第一位）。
-      ShelfRefresh.books()
-      this.cancel()
-      showMessage(this.itemData.show ? '已恢复显示' : '隐藏成功')
+    try {
+      // 2026-11-10：唯一写入口 setVisible 现在同时发 refreshGroups + refreshBooks
+      // （显示/隐藏会改变哪些书可见）⇒ 不再在这里重复 ShelfRefresh，避免双事件。
+      await GroupMutation.setVisible(this.itemData.groupId, nextShow)
+    } catch (e) {
+      console.error(`[GRP-MUTATION] setVisible failed: ${JSON.stringify(e)}`)
+      showMessage('操作失败')
+      return
+    }
+    this.itemData.show = nextShow
+    this.cancel()
+    showMessage(nextShow ? '已恢复显示' : '隐藏成功')
   }
 
   coverDialog: CustomDialogController | null = new CustomDialogController({
