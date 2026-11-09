@@ -363,13 +363,18 @@ export struct PrivacyUnlockDialog {
                 this.finishSecond(this.pinInput);
               }
             })
-          this.actionButton(this.stage === UnlockStage.SETUP_FIRST ? '下一步' : '确认设置', (): void => {
-            if (this.stage === UnlockStage.SETUP_FIRST) {
+          // ⚠️ 两个分支分开写：@Builder 的**参数是值传递**，把
+          // `stage === FIRST ? '下一步' : '确认设置'` 作为参数传给同一个 actionButton 时，
+          // 真机第二遍仍显示「下一步」（2026-11-10 验收实拍）。分支切换会重建 Builder 节点。
+          if (this.stage === UnlockStage.SETUP_FIRST) {
+            this.actionButton('下一步', (): void => {
               this.finishFirst(this.pinInput);
-            } else {
+            })
+          } else {
+            this.actionButton('确认设置', (): void => {
               this.finishSecond(this.pinInput);
-            }
-          })
+            })
+          }
         }
       }
 

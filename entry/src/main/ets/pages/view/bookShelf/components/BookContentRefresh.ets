@@ -883,8 +883,11 @@ export default struct BookContentRefresh {
         .hitTestBehavior(HitTestMode.Transparent)
       }
       // ── 2026-11-09：隐私域「退出隐私模式」面包屑（P3，设计 §4 退出双通道②）──────
-      // 贴右下（Stack BottomEnd）；点击弹确认框 ⇒ PrivacyStore.setMode(false) 回正常域。
-      if (this.privacyModeOn) {
+      // 贴右下（Stack BottomEnd）；点击弹确认框 ⇒ PrivacyMode.exit() 回正常域。
+      // 2026-11-10 真机验收修：只在隐私**根**显示。子分组里已有「隐私模式/2」路径面包屑
+      // 占同一位置，两者叠在一起会互相盖住（实拍 `10-hidden-group.png` 只剩退出文案）。
+      // 子分组退出走更多弹窗的「退出隐私模式」；返回根后本面包屑重新出现。
+      if (this.privacyModeOn && this.bookTypeNumber <= 2) {
         Row() {
           Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.eye'))
