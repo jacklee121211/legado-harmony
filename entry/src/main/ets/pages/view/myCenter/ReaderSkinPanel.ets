@@ -902,6 +902,11 @@ export struct ReaderSkinPanel {
     SkinStore.setElemBorder(def.keys[0], {
       on: on, style: c.style, widthVp: c.widthVp, color: c.color, radiusVp: c.radiusVp
     });
+    // 2026-11-12 自纠：开边框也要自动开皮肤总开关——否则"从未用过皮肤的用户"开了边框
+    // 进书零效果（resolveSkinSlots 对 !skinOn 直接 return），与其他选择动作口径一致
+    if (on) {
+      this.ensureOn();
+    }
     this.getUIContext().getPromptAction().showToast(
       { message: on ? '边框已开启，进阅读页生效' : '边框已关闭，进阅读页生效' });
   }
@@ -1293,6 +1298,9 @@ export struct ReaderSkinPanel {
     if (index < 0 || index >= lib.length) {
       return;
     }
+    // 2026-11-12 自纠：素材库「应用」也要自动开皮肤总开关（导入流程 importCustom 有
+    // ensureOn，但从库重应用这条路漏了 ⇒ 皮肤关时应用素材进书零效果），口径对齐
+    this.ensureOn();
     for (let i = 0; i < def.keys.length; i++) {
       const sel: SkinElemSel = {
         key: def.keys[i], type: SkinAssetType.IMAGE, customPath: lib[index]
