@@ -2451,10 +2451,13 @@ oAnimInitNode 配套） */
   SkinLean(slot: SkinSlot | null, w: number, h: number, y: number) {
     if (slot !== null && slot.type === SkinAssetType.IMAGE
       && slot.resolvedPath !== undefined && slot.resolvedPath !== '') {
-      Image(this.skinSrc(slot))
+      // ⚠️ 渲染源必须优先用**裁边后的内容 PixelMap**（skinLeanPm）——渲染框已按内容比例
+      // 算好，若仍装原始文件（含透明边），Cover 后内容缩在框中央、底缘悬空，内容归一失效
+      // （2026-11-12 自纠：上一版只改了框没改图）。pm 未就绪回落原图 Cover（旧方形口径）。
+      Image(this.skinLeanPm !== null ? this.skinLeanPm : this.skinSrc(slot))
         .width(w)
         .height(h)
-        .objectFit(this.skinImgFit(slot))
+        .objectFit(this.skinLeanPm !== null ? ImageFit.Contain : this.skinImgFit(slot))
         .position({ x: this.skinLeanX(), y: y })
         .hitTestBehavior(HitTestMode.None)
     }
