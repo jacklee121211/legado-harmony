@@ -41,6 +41,9 @@ const SKIN_SIZE_KEY: string = 'readerSkinElemSize';
 /** AppStorage/PersistentStorage 键：元素横向位置表（2026-11-10，JSON map：key → 0~100%，跃显专用） */
 const SKIN_POSX_KEY: string = 'readerSkinElemPosX';
 
+/** AppStorage/PersistentStorage 键：元素大小百分比表（2026-11-12，JSON map：key → −100~100，跃显专用；0 = 标准） */
+const SKIN_SCALE_KEY: string = 'readerSkinElemScale';
+
 /** AppStorage/PersistentStorage 键：信息窗·边框配置表（2026-11-10，JSON map：key → 配置对象） */
 const SKIN_BORDER_KEY: string = 'readerSkinElemBorder';
 
@@ -122,6 +125,7 @@ export class SkinStore {
     PersistentStorage.persistProp<string>(SKIN_LIB_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_SIZE_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_POSX_KEY, '{}');
+    PersistentStorage.persistProp<string>(SKIN_SCALE_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_BORDER_KEY, '{}');
     SkinStore.registerBuiltin(SkinStore.builtinCodePack());
     if (context !== undefined && context !== null) {
@@ -546,6 +550,44 @@ export class SkinStore {
     const map: Record<string, number> = SkinStore.elemPosXMap();
     map[key] = Math.max(0, Math.min(100, Math.round(pct)));
     AppStorage.setOrCreate<string>(SKIN_POSX_KEY, JSON.stringify(map));
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 元素大小百分比（2026-11-12 用户拍板）：跃显内容归一后的叠乘缩放 ——
+  // −100~100，0 = 标准（内容最长边 = SKIN_LEAN_ICON_SIDE_VP），两端 = 50%~150%。
+  // 存 JSON map：key → number；换算 scale = 1 + pct / 200（渲染层消费）。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 全表读取（渲染层进场一次；损坏数据兜底空表不抛出） */
+  static elemScaleMap(): Record<string, number> {
+    const raw: string | undefined = AppStorage.get<string>(SKIN_SCALE_KEY);
+    if (raw === undefined || raw === null || raw === '') {
+      return {} as Record<string, number>;
+    }
+    try {
+      const map = JSON.parse(raw) as Record<string, number>;
+      return map !== undefined && map !== null ? map : {} as Record<string, number>;
+    } catch (e) {
+      console.error('SkinStore: elemScaleMap corrupted, fallback to empty: ' + String(e));
+      return {} as Record<string, number>;
+    }
+  }
+
+  /** 读单元素大小百分比（−100~100，缺失收敛默认 0 = 标准） */
+  static elemScale(key: string): number {
+    const map: Record<string, number> = SkinStore.elemScaleMap();
+    const v: number | undefined = map[key];
+    if (v === undefined || v === null) {
+      return 0;
+    }
+    return Math.max(-100, Math.min(100, Math.round(v)));
+  }
+
+  /** 写单元素大小百分比（收敛 −100~100；只动本 key） */
+  static setElemScale(key: string, pct: number): void {
+    const map: Record<string, number> = SkinStore.elemScaleMap();
+    map[key] = Math.max(-100, Math.min(100, Math.round(pct)));
+    AppStorage.setOrCreate<string>(SKIN_SCALE_KEY, JSON.stringify(map));
   }
 
   // ══════════════════════════════════════════════════════════════════════════

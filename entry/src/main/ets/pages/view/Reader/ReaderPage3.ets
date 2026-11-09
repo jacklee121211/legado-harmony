@@ -91,6 +91,8 @@ import { SkinElemBorder, SkinElemSize, SkinStore } from '../../../common/theme/S
 import { SkinAssetType, SkinElementKey, SkinSlot, SkinPack, SKIN_FRAME_INSET_EXTRA_VP_DEFAULT,
   SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT, SKIN_LEAN_ICON_SIDE_VP, SKIN_TIE_ORDER,
   SKIN_BORDER_STYLE_DASHED } from '../../../common/theme/SkinCore';
+import { skinContentPixelMap } from '../../../common/theme/SkinMedia';
+import { image } from '@kit.ImageKit';
 import { TtsControlPanel } from '../../../components/tts/TtsControlPanel';
 // ── 自定义背景色（2026-09-25 新增）─────────────────────────────────────────────
 // `ReaderCustomBg`：色彩数学 + 按书/全局持久化（文件头有"背景色是渲染还是图片"的取证）；
@@ -1436,6 +1438,13 @@ oAnimInitNode 配套） */
   private skinInfoBorder: SkinElemBorder | null = null
   /** 元素横向位置表（2026-11-10 跃显方形改版配套，`readerSkinElemPosX`：key → 0~100%） */
   private skinPosXMap: Record<string, number> = {}
+  /** 元素大小百分比表（2026-11-12 跃显内容归一配套，`readerSkinElemScale`：key → −100~100，0=标准） */
+  private skinScaleMap: Record<string, number> = {}
+  /**
+   * 跃显内容 PixelMap（2026-11-12 内容归一）：透明边已裁（SkinMedia.skinContentPixelMap，
+   * 与素材库缩略图同一实现）；异步装载，null = 未就绪 ⇒ 走方形 Cover 回落（与旧口径一致）。
+   */
+  @State skinLeanPm: image.PixelMap | null = null
   /**
    * 皮肤元素渲染序（2026-11-08 图层排布，resolveSkinSlots 进场排序一次）：
    * 数组序 = Stack 渲染先后（后渲染者在上）。图层号 1~4（1 最顶）+ 同层固定优先序断 tie。
@@ -1937,6 +1946,24 @@ oAnimInitNode 配套） */
     this.skinSizeMap = SkinStore.elemSizeMap();
     // 横向位置（2026-11-10 跃显方形改版）：进场读一次表（skinLeanPosX 消费，0~100%）
     this.skinPosXMap = SkinStore.elemPosXMap();
+    // 大小百分比（2026-11-12 跃显内容归一）：进场读一次表（skinLeanScalePct 消费，−100~100）
+    this.skinScaleMap = SkinStore.elemScaleMap();
+    // 跃显内容 PixelMap 异步装载（透明边裁掉 → 内容最长边归一，见 skinLeanRenderW/H）
+    this.loadLeanContent();
+  }
+
+  /** 装载跃显内容 PixelMap（file:// 自定义素材；预制包 rawfile 走方形 Cover 回落，留 null） */
+  private loadLeanContent(): void {
+    const p: string = this.skinInfoLean?.resolvedPath ?? '';
+    if (!p.startsWith('file://')) {
+      this.skinLeanPm = null;
+      return;
+    }
+    skinContentPixelMap(p, 256).then((pm: image.PixelMap): void => {
+      this.skinLeanPm = pm;
+    }).catch((_e: Object): void => {
+      this.skinLeanPm = null;
+    });
   }
 
   /** 阅读区框的四周冗余（vp）：槽位给了用槽位，否则取规范默认 16（≥15.1 实测偏差 + 余量） */
@@ -2034,17 +2061,21 @@ oAnimInitNode 配套） */
     return slot?.insetExtraVp ?? SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT;
   }
 
-  // ═══ 信息条跃显图标锚点与尺寸（2026-11-10 方形改版，规范 §2.3）════════════
-  // 上方形态：图标底缘 = 行带顶缘；下方形态：图标顶缘 = 行带底缘。
+  // ═══ 信息条跃显图标锚点与尺寸（2026-11-10 方形改版；2026-11-12 内容归一，规范 §2.3）═══
+  // 上方形态：内容底缘 = 行带顶缘；下方形态：内容顶缘 = 行带底缘。
   // 纵向无外扩 ⇒ 传统底板外缘 = 行带缘，同时开启时天然拼接（无需补偿）。
-  // 横向：不再是"与底板同宽的整条"，而是正方形图标 + 位置百分比（readerSkinElemPosX）。
+  // 大小判定 = **内容归一**（2026-11-12 用户拍板）：渲染前按内容边界检测裁掉透明边
+  // （SkinMedia.skinContentPixelMap，与素材库缩略图同一实现），**内容最长边归一到
+  // SKIN_LEAN_ICON_SIDE_VP（48vp）**——透明边不占尺寸 ⇒ 内容永远贴住信息窗，
+  // 渲染框宽高按内容实际比例（横图呈横条、方图呈方形，不做 1:1 强裁）；
+  // 「大小」滑条（readerSkinElemScale，0=标准，两端 50%~150%）叠乘。
 
   /** 信息条带区宽（vp）：与传统底板同宽（左右外扩口径，对齐阅读区框）——位置百分比的基准 */
   private skinLeanW(): number {
     return this.debugAreaWidthVp() + 2 * this.skinInfoExtra();
   }
 
-  /** 跃显方形边长（vp，2026-11-10）：SKIN_LEAN_ICON_SIDE_VP 固定，图标大小靠裁剪器框选控制 */
+  /** 跃显内容归一基准边长（vp）：内容最长边 = SKIN_LEAN_ICON_SIDE_VP × 大小滑条缩放 */
   private skinLeanSide(): number {
     return SKIN_LEAN_ICON_SIDE_VP;
   }
@@ -2058,10 +2089,58 @@ oAnimInitNode 配套） */
     return Math.max(0, Math.min(100, Math.round(v)));
   }
 
-  /** 跃显图标 x（vp）：条左缘 + (条宽 − 边长) × 横向位置% */
+  /** 跃显大小百分比（−100~100，缺省 0 = 标准；`readerSkinElemScale` 表进场读一次） */
+  private skinLeanScalePct(): number {
+    const v: number | undefined = this.skinScaleMap[SkinElementKey.INFOBAR_LEAN];
+    if (v === undefined || v === null) {
+      return 0;
+    }
+    return Math.max(-100, Math.min(100, Math.round(v)));
+  }
+
+  /** 跃显叠乘缩放（0 = ×1 标准；两端 = ×0.5 ~ ×1.5，即最大放大到 150%） */
+  private skinLeanScale(): number {
+    return 1 + this.skinLeanScalePct() / 200;
+  }
+
+  /**
+   * 跃显渲染宽（vp）：内容 PixelMap 就绪时按内容比例换算（最长边 = 基准 × 缩放）；
+   * 未就绪（异步解码中）或非 file:// 素材（预制包）回落方形（与旧口径一致）。
+   * 同步取尺寸走 `PixelMap.getImageInfoSync()`（SDK image.d.ts:4952，@since 12）。
+   */
+  private skinLeanRenderW(): number {
+    const pm: image.PixelMap | null = this.skinLeanPm;
+    const base: number = this.skinLeanSide() * this.skinLeanScale();
+    if (pm !== null) {
+      const info: image.ImageInfo = pm.getImageInfoSync();
+      const iw: number = info.size.width;
+      const ih: number = info.size.height;
+      if (iw > 0 && ih > 0) {
+        return iw >= ih ? base : base * iw / ih;
+      }
+    }
+    return base;
+  }
+
+  /** 跃显渲染高（vp）：与 skinLeanRenderW 同一套内容比例换算 */
+  private skinLeanRenderH(): number {
+    const pm: image.PixelMap | null = this.skinLeanPm;
+    const base: number = this.skinLeanSide() * this.skinLeanScale();
+    if (pm !== null) {
+      const info: image.ImageInfo = pm.getImageInfoSync();
+      const iw: number = info.size.width;
+      const ih: number = info.size.height;
+      if (iw > 0 && ih > 0) {
+        return iw >= ih ? base * ih / iw : base;
+      }
+    }
+    return base;
+  }
+
+  /** 跃显图标 x（vp）：条左缘 + (条宽 − 渲染宽) × 横向位置% */
   private skinLeanX(): number {
     const barLeft: number = this.debugAreaLeftVp() - this.skinInfoExtra();
-    return barLeft + (this.skinLeanW() - this.skinLeanSide()) * this.skinLeanPosX() / 100;
+    return barLeft + (this.skinLeanW() - this.skinLeanRenderW()) * this.skinLeanPosX() / 100;
   }
 
   /** 跃显（上方形态）锚点 y = 素材底缘落点 */
@@ -2347,34 +2426,34 @@ oAnimInitNode 配套） */
   }
 
   /**
-   * ⑤.6 信息窗跃显图标（2026-11-10 方形改版）：不包裹信息窗的趴伏素材，纵向位置由
-   * skinLeanPos（0=上方/1=下方）决定（锚点 = 行带外缘，与传统同开时天然拼接）；
-   * **渲染为正方形**（边长 SKIN_LEAN_ICON_SIDE_VP 固定，图标大小靠裁剪器框选松紧控制），
-   * 横向位置 = `readerSkinElemPosX`（0=条左缘 / 100=条右缘，默认 50 居中）。
-   * 只收 IMAGE 通道（图标语义）。
+   * ⑤.6 信息窗跃显图标（2026-11-10 方形改版；2026-11-12 内容归一）：不包裹信息窗的趴伏素材，
+   * 纵向位置由 skinLeanPos（0=上方/1=下方）决定（锚点 = 行带外缘，与传统同开时天然拼接）；
+   * **大小 = 内容归一**：渲染前裁掉透明边（skinLeanPm），内容最长边 = 48vp × 大小滑条缩放，
+   * 内容永远贴住信息窗；横向位置 = `readerSkinElemPosX`（0=条左缘 / 100=条右缘，默认 50 居中）。
+   * 内容未就绪/预制包素材回落方形 Cover。只收 IMAGE 通道（图标语义）。
    */
   @Builder
   SkinLeanLayer() {
     if (this.skinInfoLean !== null) {
       if (this.skinLeanPos === 1) {
-        // 趴在下方：图标顶缘贴行带/底板底缘（y 含上下微调）
-        this.SkinLean(this.skinInfoLean, this.skinLeanSide(),
+        // 趴在下方：内容顶缘贴行带/底板底缘（y 含上下微调）
+        this.SkinLean(this.skinInfoLean, this.skinLeanRenderW(), this.skinLeanRenderH(),
           this.leanBottomAnchorY() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
       } else {
-        // 趴在上方：图标底缘贴行带/底板顶缘（y = 锚点 − 边长 + 微调，可 <0 ⇒ 顶部出屏裁掉）
-        this.SkinLean(this.skinInfoLean, this.skinLeanSide(),
-          this.leanTopAnchorY() - this.skinLeanSide() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
+        // 趴在上方：内容底缘贴行带/底板顶缘（y = 锚点 − 渲染高 + 微调，可 <0 ⇒ 顶部出屏裁掉）
+        this.SkinLean(this.skinInfoLean, this.skinLeanRenderW(), this.skinLeanRenderH(),
+          this.leanTopAnchorY() - this.skinLeanRenderH() + this.skinOffY(SkinElementKey.INFOBAR_LEAN))
       }
     }
   }
 
   @Builder
-  SkinLean(slot: SkinSlot | null, side: number, y: number) {
+  SkinLean(slot: SkinSlot | null, w: number, h: number, y: number) {
     if (slot !== null && slot.type === SkinAssetType.IMAGE
       && slot.resolvedPath !== undefined && slot.resolvedPath !== '') {
       Image(this.skinSrc(slot))
-        .width(side)
-        .height(side)
+        .width(w)
+        .height(h)
         .objectFit(this.skinImgFit(slot))
         .position({ x: this.skinLeanX(), y: y })
         .hitTestBehavior(HitTestMode.None)
