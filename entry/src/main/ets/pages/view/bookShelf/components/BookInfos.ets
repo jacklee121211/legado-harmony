@@ -26,7 +26,6 @@ export default struct BookInfos {
   //      ② `Books` 由 @Observed 装饰（database/entities/Books.ets:10）；
   //      ③ 本组件不整体赋值 this.book、不写 this.book.* 属性；④ 非 @Entry 组件。
   @ObjectLink book: Books
-  @State delCache: boolean = false
   /** 书架书名是否显示文件拓展名（我的-设置；默认关=隐藏 .txt 等后缀） */
   @StorageLink('setExtName') showFileExt: boolean = false
   /** 数据变更广播（规范 §5.1）：改名完成后自增 ⇒ 书架列表重查重建 */

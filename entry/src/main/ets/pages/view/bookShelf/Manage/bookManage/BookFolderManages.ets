@@ -17,7 +17,6 @@ export default struct BookFolderManages {
   @Prop bookGroups:BookGroups[] = []
   @Link checkGroup:Record<number, boolean>
   @Prop EXHIBIT:string
-  @State delCache:boolean = false
   @Prop isManage:boolean = true
   /** 2026-11-01：内联模式（与书籍块同页）—— 高度自适应，不抢占剩余空间 */
   @Prop fitContent: boolean = false

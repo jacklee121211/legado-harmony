@@ -23,6 +23,7 @@
  */
 import { PreferencesUtil } from '@pura/harmony-utils';
 import CommonConstants from '../constants/CommonConstants';
+import { PrivacyStore } from '../privacy/PrivacyStore';
 
 /** 书架展示形态（列表 / 宫格） */
 export enum ExhibitMode {
@@ -65,6 +66,14 @@ export default class ShelfPrefs {
   private static readonly K_EXHIBIT: string = 'shelf_exhibit_grid';
   private static readonly K_SORT_KEY: string = 'shelf_sort_key';
   private static readonly K_SORT_DIR: string = 'shelf_sort_dir';
+  /**
+   * 隐私域独立排序键（设计 §1）：与正常书架完全隔离，进/出域不互相污染。
+   * 用 `PrivacyStore.isOn()` 在 getter/setter 内部分流 ⇒ 所有消费端
+   * （BookContent / BookFolder / BookContentRefresh / ShelfCollection / 排序面板）
+   * 无需各自判断域，单一通路。
+   */
+  private static readonly K_PRIVACY_SORT_KEY: string = 'privacy_sort_key';
+  private static readonly K_PRIVACY_SORT_DIR: string = 'privacy_sort_dir';
   /**
    * 「最近」分组的 groupId 持久化。
    * 需求第 3 条：「用户后续点击之后，都是有持久化的，避免每次进入重置」。
@@ -266,7 +275,8 @@ export default class ShelfPrefs {
       return SortKey.IMPORT_TIME;
     }
     try {
-      const v = PreferencesUtil.getSync(ShelfPrefs.K_SORT_KEY,
+      const key: string = PrivacyStore.isOn() ? ShelfPrefs.K_PRIVACY_SORT_KEY : ShelfPrefs.K_SORT_KEY;
+      const v = PreferencesUtil.getSync(key,
         SortKey.IMPORT_TIME as number, ShelfPrefs.PREF_NAME);
       const n: number = typeof v === 'number' ? v : SortKey.IMPORT_TIME;
       return (n >= 0 && n <= SortKey.FILE_SIZE) ? n as SortKey : SortKey.IMPORT_TIME;
@@ -280,7 +290,8 @@ export default class ShelfPrefs {
       return;
     }
     try {
-      PreferencesUtil.putSync(ShelfPrefs.K_SORT_KEY, key as number, ShelfPrefs.PREF_NAME);
+      const k: string = PrivacyStore.isOn() ? ShelfPrefs.K_PRIVACY_SORT_KEY : ShelfPrefs.K_SORT_KEY;
+      PreferencesUtil.putSync(k, key as number, ShelfPrefs.PREF_NAME);
     } catch (e) {
     }
   }
@@ -291,7 +302,8 @@ export default class ShelfPrefs {
       return SortDir.DESC;
     }
     try {
-      const v = PreferencesUtil.getSync(ShelfPrefs.K_SORT_DIR,
+      const key: string = PrivacyStore.isOn() ? ShelfPrefs.K_PRIVACY_SORT_DIR : ShelfPrefs.K_SORT_DIR;
+      const v = PreferencesUtil.getSync(key,
         SortDir.DESC as number, ShelfPrefs.PREF_NAME);
       const n: number = typeof v === 'number' ? v : SortDir.DESC;
       return n === SortDir.ASC ? SortDir.ASC : SortDir.DESC;
@@ -305,7 +317,8 @@ export default class ShelfPrefs {
       return;
     }
     try {
-      PreferencesUtil.putSync(ShelfPrefs.K_SORT_DIR, dir as number, ShelfPrefs.PREF_NAME);
+      const k: string = PrivacyStore.isOn() ? ShelfPrefs.K_PRIVACY_SORT_DIR : ShelfPrefs.K_SORT_DIR;
+      PreferencesUtil.putSync(k, dir as number, ShelfPrefs.PREF_NAME);
     } catch (e) {
     }
   }

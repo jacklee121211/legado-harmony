@@ -15,7 +15,6 @@ export default struct bookListManage{
   @Prop bookList:Books[]
   @Prop isManage:boolean = true
   @Link checkGroup:Record<number, boolean>
-  @State delCache:boolean = false
   /** App 级深浅色：订阅只为深浅切换时触发重绘 */
   @StorageLink(NightMode.KEY) nightOn: boolean = false
   // ── 宫格列数的两个输入源（2026-10-25 补齐）────────────────────────────────

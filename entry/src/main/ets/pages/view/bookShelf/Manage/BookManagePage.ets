@@ -1512,7 +1512,6 @@ export default struct BookManagePage {
     bumpSelectionVersion()
   }
   //删除确认弹窗
-  @State delCache:boolean = false
   // 2026-11-04（P4b 批 C-8）：原 delDialog 字段（初始化器里 new）已删 —— 改为**工厂方法**，
   //   每次打开新建实例（@CustomDialog 参数不支持动态更新，复用旧实例是历史坑）。
   private makeDelDialog(): CustomDialogController {
@@ -1524,8 +1523,7 @@ export default struct BookManagePage {
       builder: confirmDialogExample({
         title: '删除',
         content: hasGroup ? '分组及其全部书籍（含子分组）会一起删除，且不可恢复。' : '',
-        confirm: ()=> { this.manageDelete() },
-        delCache:this.delCache
+        confirm: ()=> { this.manageDelete() }
       }),
       autoCancel: true,
       alignment: DialogAlignment.Center,

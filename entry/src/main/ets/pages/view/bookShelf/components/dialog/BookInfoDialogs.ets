@@ -498,14 +498,12 @@ export default struct BookInfoDialogs{
     }
   }
 
-  @State delCache:boolean = false
   //弹窗
  bookDelDialog: CustomDialogController | null = new CustomDialogController({
     builder: confirmDialogExample({
       title: '删除',
       content: '删除后不可恢复（含阅读进度、书签与封面缓存）。',
       confirm: ()=> { this.deleteGroup() },
-      delCache:this.delCache,
       // 2026-10-12：取消路径**必须真的 close** 删除确认弹窗，否则它留在屏幕上而长按弹窗被召回
       cancel: ()=> {
         this.bookDelDialog?.close()
@@ -540,7 +538,6 @@ export default struct BookInfoDialogs{
       title: '隐藏',
       content: '隐藏后该书只会在隐私模式中可见，可在隐私模式长按恢复。',
       confirm: (): void => { this.hideBook() },
-      delCache: this.delCache,
       cancel: (): void => {
         this.bookHideDialog?.close()
         this.childDialogClosed()

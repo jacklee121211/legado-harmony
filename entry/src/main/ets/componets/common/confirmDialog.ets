@@ -24,8 +24,6 @@ export default struct confirmDialogExample {
    * 空串不渲染，旧调用点行为不变。
    */
   @Prop content:string = ''
-  @Link delCache:boolean
-  @Prop isShowCache:boolean = false
   // 主题颜色
   @StorageProp(ThemeStorageKey.THEME) theme: ThemeItem = {} as ThemeItem
 
@@ -39,19 +37,6 @@ export default struct confirmDialogExample {
           .textAlign(TextAlign.Center)
           .width('80%')
           .margin({ bottom: 10 })
-      }
-      if (this.isShowCache){
-        Row({
-          space:8
-        }){
-          Checkbox().selectedColor(this.theme.mainColor).select(this.delCache)
-            .onChange((value: boolean) => {
-              Haptics.tap();
-              this.delCache = value
-            })
-          Text('同时删除本地缓存')
-            .fontColor($r('app.color.text_secondary')).fontSize(14).fontWeight(400).lineHeight(22)
-        }
       }
       Row({space:24}) {
         Text('取消')
