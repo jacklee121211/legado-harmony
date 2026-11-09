@@ -36,7 +36,10 @@ export default struct GroupMergeDialog {
   aboutToAppear(): void {
     const arr: number[] = []
     for (let i = 0; i < this.conflicts.length; i++) {
-      arr.push(0)
+      // 2026-11-10：默认从「覆盖」改为「跳过」——覆盖会**删掉旧书行**
+      // （FolderInfoDialog.applyMergeMove: choice===0 ⇒ BooksMutation.remove(oldId)），
+      // 默认选中它等于让用户一路点「确定」就删书；跳过只把冲突书移到未分组，可逆。
+      arr.push(2)
     }
     this.choices = arr
   }

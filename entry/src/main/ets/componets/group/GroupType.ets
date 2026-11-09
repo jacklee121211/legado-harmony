@@ -16,8 +16,6 @@ import { NightMode } from '../../common/utils/NightMode'
 import { ThemeItem } from '../../common/model/Theme'
 import { ThemeStorageKey } from '../../common/constants/Theme'
 import ShelfPrefs from '../../common/utils/ShelfPrefs'
-import { PrivacyStore } from '../../common/privacy/PrivacyStore'
-import { PrivacyLock } from '../../common/privacy/PrivacyLock'
 // 顶栏分段控件（2026-10-20：官方 SegmentButton 封装，带沉浸光感材质）
 import { GlassSegment } from '../common/GlassSegment'
 // 2026-11-02 第 25 轮（P3 弹窗收口）：所有弹窗打开统一走唯一出口 DialogHost
@@ -89,11 +87,15 @@ export default struct groupTypeComponent {
   /** App 级夜间开关：只为触发重绘（取色走 `ShelfColors`），理由见 `IndexShelf` 同名字段 */
   @StorageLink(NightMode.KEY) nightOn: boolean = false
   /**
-   * 隐私域会话态订阅（2026-11-09 P3 复查补）：`chipLabels()` 读 `PrivacyStore.isOn()`，
-   * 但方法调用框架不追踪 ⇒ 必须订阅本键才能在进/出域时**立即**把 chip 切成单项标题
-   * /切回三段（同一教训：skin 面板 layersRaw 孤儿变量——"渲染只读观察态"）。
+   * 隐私域会话态订阅（2026-11-10 整改）：
+   * · 渲染：`chipLabels()` 读本字段，进/出域立即切成单项标题/恢复三段；
+   * · 选中态：域切换时 `onPrivacyChanged()` 把 `chipSel` 收敛到合法值
+   *   （旧实现只换 labels，`curIndex` 停在 1/2 ⇒ 单段控件无高亮）；
+   * · 隐私域内点击 chip 直接 return（它不是导航控件，只是域标题）。
    */
-  @StorageProp('privacyModeOn') privacyModeOn: boolean = false
+  @StorageProp('privacyModeOn') @Watch('onPrivacyChanged') privacyModeOn: boolean = false
+  /** 隐私域标题（改名后立即刷新，不再每次 build 调 Preferences） */
+  @StorageProp('privacyTitle') privacyTitle: string = '隐私模式'
   // ★ 2026-10-11：主题颜色（与 IndexShelf.ets:164 同款），给"三横"图标跟随主题色用。
   @StorageProp(ThemeStorageKey.THEME) theme: ThemeItem = {} as ThemeItem
   @Link @Watch('changeRefresh')currentIndex: number
@@ -111,7 +113,7 @@ export default struct groupTypeComponent {
    *   ⇒ 用 `@Watch` 反查分组、回写 chip 三件套（高亮 id / 分段下标 / 哨兵名），
    *     让"任何来源的 bookTypeNumber 变化"都能让 chip 跟得上（单一真源仍是 bookTypeNumber）。
    */
-  @Link bookTypeNumber:number
+  @Link @Watch('onBookTypeNumberChanged') bookTypeNumber:number
   /**
    * 「最近」虚拟 chip 状态（2026-10-19 需求第 3 条）。
    *
@@ -228,6 +230,29 @@ export default struct groupTypeComponent {
     AppStorage.setOrCreate<string>('SHELF_CURRENT_GROUP_NAME', name)
     ShelfPrefs.setCurrentChipId(hit.groupId)
     return true
+  }
+
+  /**
+   * 域切换 ⇒ chip 选中态收敛。
+   * 进域：单项控件下标 0；出域：按恢复后的 bookTypeNumber/onRecentChip 反查。
+   * （IndexShelf 的 @Watch 会先把 bookTypeNumber 恢复成进入前的值，本回调随后执行。）
+   */
+  /**
+   * `bookTypeNumber` 被外部改（返回手势 / IndexShelf 的隐私域视图归一化）⇒
+   * 回写 chip 三件套。旧注释写了"已加 @Watch"但字段上实际没有，导致
+   * 「内容变了、顶部 chip 还停旧格」的历史问题（隐私域退出恢复视图时也会命中）。
+   */
+  onBookTypeNumberChanged(): void {
+    if (this.privacyModeOn) {
+      this.chipSel = 0;
+      return;
+    }
+    this.chipHighlightId = this.onRecentChip ? RECENT_CHIP_ID : this.bookTypeNumber;
+    this.chipSel = this.chipSelectedIndex();
+  }
+
+  onPrivacyChanged(): void {
+    this.chipSel = this.chipSelectedIndex();
   }
 
   aboutToAppear(): void {
@@ -447,12 +472,12 @@ export default struct groupTypeComponent {
    *   只展示在分组里面」⇒ 自定义分组不参与本数组。
    */
   private chipLabels(): string[] {
-    // ── 隐私域（2026-11-09 P2/P3，设计 docs/隐私模式-立项设计 §4）──────────────
-    // 隐私模式下整条 chip 变单项：显示隐私标题（用户可自定义）。数据口径已在
-    // BooksDao.buildWhereClause 按 PrivacyStore.isOn() 切换，这里只管标题。
-    // 2026-11-09 复查：改读观察态字段 this.privacyModeOn（渲染只读观察态规范）。
+    // ── 隐私域（2026-11-09 P2/P3，设计 §4）────────────────────────────────
+    // 隐私模式下整条 chip 变单项：显示隐私标题（用户可自定义）。数据口径由查询域参数切换。
+    // 2026-11-10：改读 `this.privacyTitle`（@StorageProp 订阅）——旧实现调
+    // `PrivacyLock.title()` 方法，框架不追踪，改名后要等其它状态变化才刷新。
     if (this.privacyModeOn) {
-      return [PrivacyLock.title()];
+      return [this.privacyTitle];
     }
     const order: number[] = ShelfPrefs.getChipOrder()
     const out: string[] = []
@@ -498,6 +523,11 @@ export default struct groupTypeComponent {
    * （因为用户可在设置页任意排列，语义 ≠ 显示）。
    */
   private chipSelectedIndex(): number {
+    // 隐私域只有一项（域标题），下标恒 0；不要用正常域的语义下标（旧实现会停在 1/2，
+    // 单段控件拿不到合法下标 ⇒ 无选中胶囊）。
+    if (this.privacyModeOn) {
+      return 0;
+    }
     if (this.onRecentChip || this.chipHighlightId === RECENT_CHIP_ID) {
       return this.chipDisplayIndexOf(0)
     }
@@ -525,6 +555,11 @@ export default struct groupTypeComponent {
    *   2 分组 ⇒ 退出最近 + `GROUP='分组'` + `bookTypeNumber = 分组.groupId` + 持久化
    */
   private onChipClicked(displayIndex: number): void {
+    // 隐私域的单段 chip 是域标题，不是导航控件；旧实现会把它映射成语义 chip
+    // （通常是「最近」），静默改变当前视图。
+    if (this.privacyModeOn) {
+      return;
+    }
     const semantic: number = this.chipSemanticIndexAt(displayIndex)
     if (semantic < 0) {
       return

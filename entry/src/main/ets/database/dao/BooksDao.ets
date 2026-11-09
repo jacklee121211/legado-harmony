@@ -5,6 +5,7 @@ import toolsUtils from '../../common/utils/ToolsUtils';
 import AppDatabaseUtil from '../AppDatabaseUtil';
 import { Books } from '../entities/Books';
 import { BooksTypeSearchParams } from '../types/BooksType';
+import { BookScope } from '../types/BooksType';
 import { ColumnInfo, ColumnType } from '../types/ColumnInfo';
 import { PreferencesUtil } from '@pura/harmony-utils';
 import fs from '@ohos.file.fs';
@@ -290,28 +291,10 @@ class BooksDao {
     const searchKey: string = param?.searchKey ?? '';
     const type = param?.type;
     const bookGroup = param?.bookGroup;
-    const whereClause: string[] = [];
-
-    // ── 隐私模式域过滤（2026-11-09 P1，2026-11-09 复查修 bug，唯一 WHERE 来源）────
-    // 设计（docs/隐私模式-立项设计 §1）：
-    //   正常域 = hide=0 的书 AND 不在隐藏分组子树；
-    //   隐私域 = (hide=1 的书) OR (隐藏分组子树里的书)，正常书不可见。
-    // ⚠️ 实现注意：hiddenIds 的 NOT IN **只属于正常域**——隐私域分支必须整体接管
-    //    可见性（`OR` 连接的复合条件不能与 `NOT IN` 直接 AND，否则隐藏组的书
-    //    `NOT IN` 与 `IN` 同时成立 ⇒ 永远查不出——自查发现的逻辑矛盾，已修）。
-    // 每次查询现读 PrivacyStore / GroupStore（与 hiddenIds 同模式，无缓存）。
-    // 域切换由 PrivacyStore.setMode 单点驱动；本类不做任何写操作。
-    const hiddenIds: number[] = GroupStore.hiddenIds();
-    if (PrivacyStore.isOn()) {
-      // 隐私域：hide=1 OR 隐藏分组子树；隐藏分组为空集时退化为纯 hide=1
-      whereClause.push(`(hide = 1${hiddenIds.length > 0
-        ? ` OR bookGroup IN (${hiddenIds.join(',')})` : ''})`);
-    } else {
-      whereClause.push('hide = 0');
-      if (hiddenIds.length > 0) {
-        whereClause.push(`bookGroup NOT IN (${hiddenIds.join(',')})`);
-      }
-    }
+    // 可见性域（**显式参数**，默认 normal）：
+    //   旧实现每次查询现读 PrivacyStore.isOn()，导致非书架调用方（我的统计 / WiFi /
+    //   GroupMutation 回滚快照）被动切域。现在由调用点声明范围，默认正常域。
+    const whereClause: string[] = this.buildVisibilityClause(param?.scope ?? 'normal');
 
     if (type !== undefined) {
       whereClause.push(`bookType = ${type}`);
@@ -334,6 +317,50 @@ class BooksDao {
             )`);
     }
     return whereClause;
+  }
+
+  /**
+   * 可见性 SQL 片段（唯一实现，`buildWhereClause` / `queryPreviewByGroups` /
+   * 阅读统计 / WiFi 共用）。
+   *
+   * · normal  —— hide=0 AND 不在隐藏分组子树；
+   * · privacy —— (hide=1 OR 隐藏分组子树)，仅当会话确实在隐私域；否则按 normal 兜底
+   *              （fail-safe：域状态异常时宁可少显示，也不把隐私内容漏进正常域）；
+   * · all     —— 空数组（内部写操作/回滚快照/移动解散专用）。
+   */
+  private buildVisibilityClause(scope: BookScope): string[] {
+    const out: string[] = [];
+    if (scope === 'all') {
+      return out;
+    }
+    const hiddenIds: number[] = GroupStore.hiddenIds();
+    if (scope === 'privacy' && PrivacyStore.isOn()) {
+      out.push(`(hide = 1${hiddenIds.length > 0
+        ? ` OR bookGroup IN (${hiddenIds.join(',')})` : ''})`);
+      return out;
+    }
+    out.push('hide = 0');
+    if (hiddenIds.length > 0) {
+      out.push(`bookGroup NOT IN (${hiddenIds.join(',')})`);
+    }
+    return out;
+  }
+
+  /**
+   * 单本书在当前域是否可见（按 id/name 直取的非列表路径用：继续阅读、WiFi /read?id）。
+   * 语义与 `buildVisibilityClause` 一致，避免再手写一套判断。
+   */
+  isBookVisible(book: Books, scope: BookScope = 'normal'): boolean {
+    if (scope === 'all') {
+      return true;
+    }
+    const hidden: boolean = !!book.hide;
+    const gid: number = book.bookGroup ?? 0;
+    const inHiddenGroup: boolean = GroupStore.hiddenIds().indexOf(gid) >= 0;
+    if (scope === 'privacy' && PrivacyStore.isOn()) {
+      return hidden || inHiddenGroup;
+    }
+    return !hidden && !inHiddenGroup;
   }
 
   /**
@@ -370,9 +397,14 @@ class BooksDao {
    * 为什么不用 `queryBookIds`：预览要**封面**，只取 id 没用；也不能逐组查（N 次查询），
    * 分组一屏可能 20+ 个。这里一条 `WHERE bookGroup IN (...)` 查回后按组分桶。
    * 排序与书架列表同源口径（置顶优先、再按手动排序、最后 id），保证预览与点进去的顺序一致。
+   *
+   * ⚠️ 2026-11-10：`scope` 必须由调用方声明（默认 normal）——
+   *   · 预览/分享：normal/privacy（隐藏书不能出现在正常域预览里，也不能被分享出去）；
+   *   · 移动/解散/删除：all（整组搬迁必须包含隐藏书，否则会把隐藏书留在原地）；
+   *   旧实现没有可见性条件 ⇒ 正常域分组 2×2 仍画隐藏书封面、分组分享能把隐藏书带出去。
    */
   async queryPreviewByGroups(groupIds: number[], limitPerGroup: number, sortKey: number = 0,
-    sortDesc: boolean = true): Promise<Books[]> {
+    sortDesc: boolean = true, scope: BookScope = 'normal'): Promise<Books[]> {
     try {
       const ids: number[] = groupIds.filter((id: number): boolean => typeof id === 'number' && id > 0)
       if (ids.length === 0 || limitPerGroup <= 0) {
@@ -381,10 +413,15 @@ class BooksDao {
       const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
       // 2026-11-01：口径与 `buildWhereClause` 对齐 —— 「未分组」(3) 还要并入老本地书
       // （`bookGroup = 4 AND isLocalBook = 1`），否则 2×2 预览会漏书
-      let where: string = `bookGroup IN (${ids.join(',')})`
+      let groupCond: string = `bookGroup IN (${ids.join(',')})`
       if (ids.indexOf(3) >= 0) {
-        where += ` OR (bookGroup = 4 AND isLocalBook = 1)`
+        groupCond = `(${groupCond} OR (bookGroup = 4 AND isLocalBook = 1))`
       }
+      // 可见性域（默认 normal）：预览/分享必须过滤，移动/解散显式传 all。
+      const vis: string[] = this.buildVisibilityClause(scope)
+      const where: string = vis.length > 0
+        ? `(${groupCond}) AND ${vis.join(' AND ')}`
+        : groupCond
       // 2026-11-01：排序与书列表**同源**（`buildOrderByClause`）—— 否则宫格预览的顺序
       //   跟点进去看到的列表对不上（用户：「未分组的宫格显示和其内部书的排序对不上」）。
       const sql: string = `SELECT * FROM ${this.TABLE_NAME} WHERE (${where}) ORDER BY${this.buildOrderByClause(sortKey, sortDesc)}`
@@ -899,8 +936,29 @@ class BooksDao {
    *
    * @returns 最近阅读的书；无标记或表里查不到时返回 null（由调用方走兜底提示）
    */
+  /**
+   * 正常域里「最近阅读」的兜底（`durChapterTime` 排序；新阅读页不写该列时返回 null）。
+   * 只服务 `getLastReadBook()` 的隐藏书回退，不用于列表展示。
+   */
+  private async latestVisibleReadBook(): Promise<Books | null> {
+    try {
+      const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
+      const vis: string[] = this.buildVisibilityClause('normal');
+      const where: string = ['durChapterTime > 0'].concat(vis).join(' AND ');
+      const rows: Books[] = await DbUtil.querySqlForList<Books>(
+        `SELECT * FROM ${this.TABLE_NAME} WHERE ${where} ORDER BY durChapterTime DESC LIMIT 1`, column);
+      return rows.length > 0 ? rows[0] : null;
+    } catch (e) {
+      console.log('latestVisibleReadBook, Error, ', JSON.stringify(e));
+      return null;
+    }
+  }
+
   async getLastReadBook(): Promise<Books | null> {
     try {
+      // 冷启动快捷方式可能在书架首屏加载前调用本方法；隐藏分组集合未加载时
+      // normal 域只能过滤 hide=1，隐藏分组里的书会漏。ensure() 只在未加载时查一次。
+      await GroupStore.ensure();
       const name = PreferencesUtil.getSync('LastReadBookName', '') as string;
       const url = PreferencesUtil.getSync('LastReadBookUrl', '') as string;
       // ★ 诊断打点（2026-10-12）：本方法是「书架听书圆形按钮」定位目标书的唯一入口，
@@ -926,7 +984,12 @@ class BooksDao {
         books.length, books.length > 0 ? (books[0].id ?? -1) : -1,
         books.length > 0 ? (books[0].bookName ?? '') : '');
       if (books.length === 0) {
-        return null;
+        return await this.latestVisibleReadBook();
+      }
+      if (!this.isBookVisible(books[0])) {
+        // 最近读的那本已被隐藏：不能把隐藏书交给「继续阅读/外屏卡片/听书」入口，
+        // 退回最近一本正常域可见的书；没有就返回 null（调用方提示无记录）。
+        return await this.latestVisibleReadBook();
       }
       return books[0];
     } catch (e) {
@@ -941,11 +1004,11 @@ class BooksDao {
    */
   async countRead(): Promise<number> {
     try {
-      const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
-      const p = DbUtil.getPredicates(this.TABLE_NAME);
-      p.greaterThan('durChapterTime', 0);
-      const list = await DbUtil.queryForList<Books>(p, column);
-      return list.length;
+      const vis: string[] = this.buildVisibilityClause('normal');
+      const where: string = ['durChapterTime > 0'].concat(vis).join(' AND ');
+      const rows = await DbUtil.querySqlForList<CountRow>(
+        `SELECT COUNT(*) AS cnt FROM ${this.TABLE_NAME} WHERE ${where}`, COUNT_COLUMN);
+      return rows.length > 0 ? (rows[0].cnt ?? 0) : 0;
     } catch (e) {
       console.log('countRead, Error, ', JSON.stringify(e));
       return 0;
@@ -959,11 +1022,11 @@ class BooksDao {
    */
   async countFinished(): Promise<number> {
     try {
-      const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
-      const p = DbUtil.getPredicates(this.TABLE_NAME);
-      p.greaterThan('finishedTime', 0);
-      const list = await DbUtil.queryForList<Books>(p, column);
-      return list.length;
+      const vis: string[] = this.buildVisibilityClause('normal');
+      const where: string = ['finishedTime > 0'].concat(vis).join(' AND ');
+      const rows = await DbUtil.querySqlForList<CountRow>(
+        `SELECT COUNT(*) AS cnt FROM ${this.TABLE_NAME} WHERE ${where}`, COUNT_COLUMN);
+      return rows.length > 0 ? (rows[0].cnt ?? 0) : 0;
     } catch (e) {
       console.log('countFinished, Error, ', JSON.stringify(e));
       return 0;
@@ -983,9 +1046,11 @@ class BooksDao {
     try {
       const s: number = Math.floor(startMs)
       const e: number = Math.floor(endMs)
+      const vis: string[] = this.buildVisibilityClause('normal');
+      const where: string = [`finishedTime > 0`, `finishedTime >= ${s}`, `finishedTime <= ${e}`]
+        .concat(vis).join(' AND ');
       const rows = await DbUtil.querySqlForList<CountRow>(
-        `SELECT COUNT(*) AS cnt FROM ${this.TABLE_NAME} ` +
-        `WHERE finishedTime > 0 AND finishedTime >= ${s} AND finishedTime <= ${e}`,
+        `SELECT COUNT(*) AS cnt FROM ${this.TABLE_NAME} WHERE ${where}`,
         COUNT_COLUMN)
       return rows.length > 0 ? (rows[0].cnt ?? 0) : 0
     } catch (e2) {
@@ -994,28 +1059,28 @@ class BooksDao {
     }
   }
 
-  /** 「读过」列表：按最后阅读时间倒序 */
+  /** 「读过」列表：按最后阅读时间倒序（正常域可见性，隐藏书不进统计页） */
   async listRead(): Promise<Books[]> {
     try {
       const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
-      const p = DbUtil.getPredicates(this.TABLE_NAME);
-      p.greaterThan('durChapterTime', 0);
-      p.orderByDesc('durChapterTime');
-      return await DbUtil.queryForList<Books>(p, column);
+      const vis: string[] = this.buildVisibilityClause('normal');
+      const where: string = ['durChapterTime > 0'].concat(vis).join(' AND ');
+      return await DbUtil.querySqlForList<Books>(
+        `SELECT * FROM ${this.TABLE_NAME} WHERE ${where} ORDER BY durChapterTime DESC`, column);
     } catch (e) {
       console.log('listRead, Error, ', JSON.stringify(e));
       return [];
     }
   }
 
-  /** 「读完」列表：按首次读完时间倒序 */
+  /** 「读完」列表：按首次读完时间倒序（正常域可见性） */
   async listFinished(): Promise<Books[]> {
     try {
       const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
-      const p = DbUtil.getPredicates(this.TABLE_NAME);
-      p.greaterThan('finishedTime', 0);
-      p.orderByDesc('finishedTime');
-      return await DbUtil.queryForList<Books>(p, column);
+      const vis: string[] = this.buildVisibilityClause('normal');
+      const where: string = ['finishedTime > 0'].concat(vis).join(' AND ');
+      return await DbUtil.querySqlForList<Books>(
+        `SELECT * FROM ${this.TABLE_NAME} WHERE ${where} ORDER BY finishedTime DESC`, column);
     } catch (e) {
       console.log('listFinished, Error, ', JSON.stringify(e));
       return [];

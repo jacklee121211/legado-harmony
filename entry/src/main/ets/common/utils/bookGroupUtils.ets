@@ -6,6 +6,7 @@
 import BookGroupsDao from '../../database/dao/BookGroupsDao'
 import BooksDao from '../../database/dao/BooksDao'
 import { BookGroups } from '../../database/entities/BookGroups'
+import { BookScope } from '../../database/types/BooksType'
 import toolsUtils from './ToolsUtils'
 // 2026-11-02 第 26 轮（B②）：隐藏集合计算委托 GroupStore（唯一实现）
 import { GroupStore } from '../group/GroupStore'
@@ -239,16 +240,20 @@ class bookGroupUtils{
    *    `bookIds`（换封面走 updatePartialGroup）⇒ 不会被写回数据库。
    * ⚠️ 调用方必须是"要显示共N本"的地方；本方法按分组逐条查库（N 次），别放进高频路径。
    */
-  async fillRealBookIds(groups: BookGroups[], type?: number): Promise<void> {    for (const group of groups) {
-      // 只算会被渲染的卡片：隐藏分组不显示；除「未分组」外的系统单元（分组/全部/本地/书单）
-      // 不是"装书的地方"（口径见 BookFolder.build / BookFolderManages.build 的过滤条件）。
+  async fillRealBookIds(groups: BookGroups[], type?: number,
+    scope: BookScope = 'normal'): Promise<void> {
+    for (const group of groups) {
+      // 只算会被渲染的卡片：正常域跳过隐藏分组，隐私域跳过可见分组；
+      // 除「未分组」外的系统单元（分组/全部/本地/书单）不是"装书的地方"。
       //
       // ⚠️ 2026-11-03 真机基线修复：**跳过时必须清空 `bookIds`**。
       //   否则实体上留着 DB 的历史冗余列 `book_groups.bookIds`（B④ 决议仍在写它），
       //   于是"隐藏分组的书"会以陈旧值混进父级的「共N本」：
       //   实测把 `13`（内含 1 本）隐藏后，根级批量 `1` 仍显示 **共9本**（应 8）；
       //   DB `book_groups id=11 show=0 bookIds=[68]` ⇒ 正是这条陈旧列。
-      if (group.groupId === undefined || !group.show) {
+      const hiddenGroup: boolean = !group.show
+      const skipByDomain: boolean = scope === 'privacy' ? !hiddenGroup : hiddenGroup
+      if (group.groupId === undefined || skipByDomain) {
         group.bookIds = []
         continue
       }
@@ -256,7 +261,9 @@ class bookGroupUtils{
         group.bookIds = []
         continue
       }
-      group.bookIds = await BooksDao.queryBookIds({ type: type, bookGroup: group.groupId })
+      group.bookIds = await BooksDao.queryBookIds({
+        type: type, bookGroup: group.groupId, scope: scope
+      })
     }
   }
 
@@ -272,12 +279,15 @@ class bookGroupUtils{
    * ⚠️ 逐条查库（每个分组一次）；只给"要显示共N本"的弹窗/卡片用，别放进高频渲染路径。
    * ⚠️ 需要批量填充列表时用 `fillRealBookIds(groups, type)`（内部同一个查询）。
    */
-  async directBookCount(groupId: number, type?: number): Promise<number> {
+  async directBookCount(groupId: number, type?: number,
+    scope: BookScope = 'normal'): Promise<number> {
     if (groupId === undefined || groupId === null || groupId <= 0) {
       return 0
     }
     try {
-      const ids: string[] = await BooksDao.queryBookIds({ type: type, bookGroup: groupId })
+      const ids: string[] = await BooksDao.queryBookIds({
+        type: type, bookGroup: groupId, scope: scope
+      })
       return ids.length
     } catch (e) {
       console.error(`[GRP-COUNT] directBookCount failed groupId=${groupId}: ${JSON.stringify(e)}`)

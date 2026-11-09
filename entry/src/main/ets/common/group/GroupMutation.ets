@@ -196,7 +196,7 @@ export class GroupMutation {
     }
     const snapId: number[] = []
     const snapGroup: number[] = []
-    const all: Books[] = await BooksDao.search()
+    const all: Books[] = await BooksDao.search({ scope: 'all' })
     for (const b of all) {
       if (b.id !== undefined && bookIds.indexOf(b.id) >= 0) {
         snapId.push(b.id)
@@ -393,7 +393,7 @@ export class GroupMutation {
     }
     if (alive.length === 0) return
     // ── 2026-11-02 回滚快照：失败时把这些书的 bookGroup 写回原值 ─────────────
-    const allBooks: Books[] = await BooksDao.search()
+    const allBooks: Books[] = await BooksDao.search({ scope: 'all' })
     const snap: Books[] = []
     for (const b of allBooks) {
       if (b.bookGroup !== undefined && alive.indexOf(b.bookGroup) >= 0) {
@@ -469,7 +469,7 @@ export class GroupMutation {
       return
     }
     const idsPreview: number[] = mode === 'collapse' ? truthTree.subtreeIds(id) : [id]
-    const allBooks: Books[] = await BooksDao.search()
+    const allBooks: Books[] = await BooksDao.search({ scope: 'all' })
     const bookSnap: Books[] = []
     for (const b of allBooks) {
       if (b.bookGroup !== undefined && idsPreview.indexOf(b.bookGroup) >= 0) {

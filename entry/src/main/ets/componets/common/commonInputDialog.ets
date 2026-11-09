@@ -89,8 +89,8 @@ export default struct commonInputDialog {
       if (this.isShowCount && this.maxLength - this.ValueLength !== 0){
       Row(){
           Text(JSON.stringify(this.maxLength - this.ValueLength)).fontSize(10).fontWeight(600).fontColor(this.maxLength - this.ValueLength ===0?Color.Red:'')
-          Text('/').fontSize(10).fontWeight(600).fontColor(10 - this.ValueLength ===0?Color.Red:'')
-          Text(JSON.stringify(this.maxLength)).fontSize(10).fontWeight(600).fontColor(10 - this.ValueLength ===0?Color.Red:'')
+          Text('/').fontSize(10).fontWeight(600).fontColor(this.maxLength - this.ValueLength ===0?Color.Red:'')
+          Text(JSON.stringify(this.maxLength)).fontSize(10).fontWeight(600).fontColor(this.maxLength - this.ValueLength ===0?Color.Red:'')
       }.offset({x:this.ValueLength>0?-70:-40})
       }
 

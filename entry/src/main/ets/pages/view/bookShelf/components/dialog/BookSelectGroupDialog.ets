@@ -979,7 +979,9 @@ export default struct BookSelectGroupDialog{
         // 2026-11-03（Ⅱ-4）：移书已 await 提交 ⇒ 立即回调（原 500ms 延时）
         this.moveGroup()
       },
-      title:`移动分组至${this.moveTitle}`
+      // 2026-11-10：这里移动的是**书籍**（或"分组内的书"），不是分组本身；
+      // 旧标题「移动分组至X」名不副实（分组本身移动走 nodeMoveConfirm）。
+      title:`移动至「${this.moveTitle}」`
     }),
     autoCancel: true,
     alignment: DialogAlignment.Center,
@@ -1105,17 +1107,21 @@ export default struct BookSelectGroupDialog{
           option3Text: '删除',
           cancelText: '取消',
           onOption1: (): void => {
-            // 2026-11-09 隐私模式 P2/P3：已设口令 ⇒ 恢复显示前先验证（设计 §4 分组管理拦截）。
-            // 未设口令直接放行（向后兼容）；验证复用 PrivacyUnlockDialog（onClose = 通过并已进域）。
+            // 2026-11-10：验证与进域分离——本路径只做「验证后恢复分组」，
+            // 不再由解锁弹窗内部 PrivacyStore.setMode(true)（旧实现会把用户顺手带进隐私域，
+            // 且 BookContent 收不到 books 刷新 ⇒ 隐私壳 + 正常书列表的混合态）。
             if (PrivacyLock.isEnabled()) {
               const surface = new MaterialColumnModifier(
                 NightMode.isDarkSurface() ? '#2C2C2E' : Color.White, true);
               const verifyCtl = new CustomDialogController({
                 builder: PrivacyUnlockDialog({
                   surface: surface,
-                  onClose: (): void => {
+                  onVerified: (): void => {
                     verifyCtl.close()
                     this.doRestoreShow(gid, gname)
+                  },
+                  onCancel: (): void => {
+                    verifyCtl.close()
                   }
                 }),
                 autoCancel: false,
@@ -1159,7 +1165,10 @@ export default struct BookSelectGroupDialog{
       builder: ThreeActionDialog({
         title: `「${gname}」要怎么处理？`,
         rawTitle: true,
-        hintPrimary: parentHidden ? '上级分组已隐藏：要恢复显示请先在「分组管理」恢复上级分组' : '删除：分组和组内书籍一起删除',
+        // 2026-11-10：父链隐藏提示改为**追加**，不再顶掉「删除：分组和组内书籍一起删除」
+        // （旧实现用三元替换，最危险动作的说明在最需要时消失）。
+        hintPrimary: (parentHidden ? '上级分组已隐藏：要恢复显示请先在「分组管理」恢复上级分组\n' : '')
+          + '删除：分组和组内书籍一起删除',
         hintSecondary: '解散：只解散分组，书籍归还上级分组',
         primaryText: '删除',
         secondaryText: '解散',

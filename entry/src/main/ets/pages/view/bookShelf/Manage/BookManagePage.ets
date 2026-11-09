@@ -23,6 +23,7 @@ import BookSelectGroupDialog from '../components/dialog/BookSelectGroupDialog';
 import BookGroupsDao from '../../../../database/dao/BookGroupsDao';
 import { BookGroups } from '../../../../database/entities/BookGroups';
 import bookGroupUtil from '../../../../common/utils/bookGroupUtils';
+import { PrivacyStore } from '../../../../common/privacy/PrivacyStore';
 import Header from '../../../../componets/common/Header';
 // ── 2026-10-25：书单功能整体删除（用户口径「书单功能早就没了，能删就删了吧」）──────
 //   随之移除的四个 import：
@@ -148,19 +149,36 @@ export default struct BookManagePage {
       return
     }
     let allTopNumber = 0
-    // 对每个选中 id 只判断一次（② 防重复计数）
-    for (const id of this.checkListNumber) {
-      const key: number = Number(id)
+    // 2026-11-10：按**键的正负号**区分分组/书（不再按当前页面猜——隐私根/子分组页
+    //   分组与书籍同排可勾，旧判据 bookTypeNumber===1 会把分组当书，永远判成"未置顶"）。
+    for (const keyStr of Object.keys(this.checkLists)) {
+      const key: number = Number(keyStr)
+      if (!this.checkLists[key]) {
+        continue
+      }
+      const id: number = idOfKey(key)
       let hit = false
-      if (this.bookTypeNumber === 1){
-        // 分组（系统分组不参与置顶）
-        for (const item of this.bookGroups) {
-          if (item.isTop && key === item.groupId && !item.isSystem) { hit = true; break }
+      if (isGroupKey(key)) {
+        for (const item of this.allGroupsForCount) {
+          if (item.isTop && item.groupId === id && !item.isSystem) {
+            hit = true
+            break
+          }
+        }
+        if (!hit) {
+          for (const item of this.bookGroups) {
+            if (item.isTop && item.groupId === id && !item.isSystem) {
+              hit = true
+              break
+            }
+          }
         }
       } else {
-        // 书籍
         for (const item of this.bookList) {
-          if (item.isTop && key === item.id) { hit = true; break }
+          if (item.isTop && item.id === id) {
+            hit = true
+            break
+          }
         }
       }
       if (hit) {
@@ -192,7 +210,8 @@ export default struct BookManagePage {
       type:this.currentIndex,
       bookGroup: col.bookGroup,
       sortKey: col.sortKey,
-      sortDir: col.sortDir
+      sortDir: col.sortDir,
+      scope: PrivacyStore.isOn() ? 'privacy' : 'normal'
     },1,0)
     this.bookList = val
   }
@@ -203,10 +222,12 @@ export default struct BookManagePage {
   // ⚠️ 2026-10-12 十一修：本方法**本来就是 async 且 await 到底**（正确样板），
   //    本次只把调用处补上 await（旧调用处裸调 `this.getGroupList()` 同样不等待）。
   async getGroupList(): Promise<void>{
+    const privacy: boolean = PrivacyStore.isOn()
+    const scope = privacy ? 'privacy' : 'normal'
     const val: BookGroups[] = await BookGroupsDao.search({
       type: this.currentIndex
     })
-    await bookGroupUtil.fillRealBookIds(val, this.currentIndex)
+    await bookGroupUtil.fillRealBookIds(val, this.currentIndex, scope)
     // 2026-11-03：留一份**未按层级过滤**的全量（已 fill）供"子树累计"计数用
     this.allGroupsForCount = val.slice()
     // 2026-11-01：过滤"孤儿分组" —— 父级不在结果里（已删/被隐藏）时 GroupTree 会把它
@@ -227,12 +248,10 @@ export default struct BookManagePage {
         if ((g.groupId ?? -1) === pid) {
           continue
         }
-        // ⚠️ 2026-11-05（用户真机 BUG②）：**被隐藏的分组不进批量管理树**。
-        //   现象：隐藏分组仍列在这里、显示「共0本」（隐藏后组内书不再计入）。
-        //   口径：批量管理是"对可见书架做批量操作"的地方；隐藏分组要用它得先去
-        //   「分组管理」恢复（那里有 eye/eye_slash 图标，见 BookSelectGroupDialog.groupRow）。
-        //   ⚠️ `allGroupsForCount` 仍是全量（子树累计计数不能少）。
-        if (!g.show) {
+        // 2026-11-10：按域取分组——正常域只列可见分组；隐私域只列 show=false 的隐藏分组。
+        //   （旧口径"隐藏分组不进批量管理树"在隐私域反转：隐私域本来就只管理隐私内容。）
+        const skipByDomain: boolean = privacy ? g.show : !g.show
+        if (skipByDomain) {
           continue
         }
         kept.push(g)
@@ -243,8 +262,8 @@ export default struct BookManagePage {
       }
     }
     // 2026-11-01：根目录批量管理**只显示顶层自定义分组**（用户：根目录没必要显示子分组，
-    //   要在子层处理就进去处理）。子层（>=5）仍按子树过滤。
-    if (this.bookTypeNumber === 1) {
+    //   要在子层处理就进去处理）。子层（>=5）仍按子树过滤；隐私根同口径。
+    if (this.bookTypeNumber === 1 || (privacy && this.bookTypeNumber <= 2)) {
       const topOnly: BookGroups[] = []
       for (const g of val) {
         if ((g.parentId ?? 0) === 0) {
@@ -373,6 +392,13 @@ export default struct BookManagePage {
     // 2026-11-03（Ⅲ-1）：归一规则收敛到 `ShelfCollection.batchEntryGroup()`
     if (this.onRecentChip) {
       this.bookTypeNumber = ShelfCollection.batchEntryGroup(true, this.bookTypeNumber)
+      await this.getBookList()
+      this.isMoveStatus = 0
+      return
+    }
+    if (PrivacyStore.isOn() && this.bookTypeNumber <= 2) {
+      // 2026-11-10：隐私根 = 隐藏分组树 + 全部隐私书（双数据源，与书架隐私根同构）。
+      await this.getGroupList()
       await this.getBookList()
       this.isMoveStatus = 0
       return
@@ -522,7 +548,9 @@ export default struct BookManagePage {
                 this.listenCheckList()
               }
             })
-          } else if (this.bookTypeNumber >= 5 && this.bookGroups.length > 0) {
+          } else if ((this.bookTypeNumber >= 5
+            || (PrivacyStore.isOn() && this.bookTypeNumber <= 2))
+            && this.bookGroups.length > 0) {
             Column({ space: 8 }) {
               BookFolderManages({
                 checkGroup:this.checkLists,
@@ -531,10 +559,11 @@ export default struct BookManagePage {
                 allGroupsForCount:this.allGroupsForCount,
                 // 与书籍块同页 ⇒ 自适应高度（否则把书籍顶到很下面，间距显得极大）
                 fitContent: true,
-                // 本分组角标：当前所在分组 id
-                currentGroupId: this.bookTypeNumber,
-                // 点父分组时要把本组书籍一并勾上（否则级联会因书未选而把父取消）
-                allBooks: this.bookList,
+                // 本分组角标：当前所在分组 id；隐私根没有"当前分组"，传 0
+                currentGroupId: this.bookTypeNumber >= 5 ? this.bookTypeNumber : 0,
+                // 点父分组时要把本组书籍一并勾上（否则级联会因书未选而把父取消）；
+                // 隐私根不是"父分组"语境，不把全部隐私书一起勾上。
+                allBooks: this.bookTypeNumber >= 5 ? this.bookList : [],
                 onSelect:()=>{
                   this.listenCheckList()
                 }
@@ -806,7 +835,7 @@ export default struct BookManagePage {
     if (!this.isPhoneDevice()) {
       return 64
     }
-    const n: number = this.bookTypeNumber === 1 ? this.buttonListInfo5.length : this.buttonListInfo4.length
+    const n: number = this.dockList().length
     return n >= 6 ? 20 : this.MANAGE_DOCK_ITEM_SPACE
   }
 
@@ -1109,6 +1138,18 @@ export default struct BookManagePage {
     new buttonList(5,'删除',$r('sys.symbol.trash')),
     new buttonList(6,'分享',$r('sys.symbol.share'))
   ]
+
+  /**
+   * 隐私域批量操作栏（2026-11-10，设计 §4）：
+   * 置顶 / 恢复（书 setHide(false)、分组 setVisible(true)）/ 删除 / 分享。
+   * 「移动至」「隐藏」「解散」属于归属操作，隐私域不提供。
+   */
+  @State buttonListInfoPrivacy:buttonList[] = [
+    new buttonList(1,'置顶',$r('sys.symbol.pin')),
+    new buttonList(8,'恢复',$r('sys.symbol.eye')),
+    new buttonList(5,'删除',$r('sys.symbol.trash')),
+    new buttonList(6,'分享',$r('sys.symbol.share'))
+  ]
   /**
    * 底部操作栏（2026-10-12 起作为 **HdsTabs 的 `tabBar` 内容**渲染）。
    *
@@ -1176,10 +1217,18 @@ export default struct BookManagePage {
    *   ⚠️ 回退：把 `.layoutWeight(1)` 加回子项、删掉 `space` 与 `justifyContent`
    *      ⇒ 回到"等分 221px 但图标间距不均"的上一版。
    */
+  /** 当前域的操作栏（隐私域固定四键：置顶/恢复/删除/分享） */
+  private dockList(): buttonList[] {
+    if (PrivacyStore.isOn()) {
+      return this.buttonListInfoPrivacy
+    }
+    return this.bookTypeNumber === 1 ? this.buttonListInfo5 : this.buttonListInfo4
+  }
+
   @Builder footerTitle(){
       // 2026-10-25：项间距 / 图标 / 字号按设备分流（手机全部取原值，见 dockItemSpace() 等）
       Row({ space: this.dockItemSpace() }){
-        ForEach(this.bookTypeNumber===1?this.buttonListInfo5:this.buttonListInfo4,(item:buttonList)=>{
+        ForEach(this.dockList(),(item:buttonList)=>{
           ManageToolButton({
             icon: item.icon,
             label: item.id === 1 ? this.topTitle : item.title,
@@ -1227,6 +1276,11 @@ export default struct BookManagePage {
         // 2026-11-02：批量解散（书保留、归还上级；有后代分组时先问模式）
         this.manageDissolve().catch((e: Error): void => {
           console.error('manageDissolve failed: ' + e.message)
+        }); break;
+      case 8 :
+        // 2026-11-10 隐私域「恢复」：书 setHide(false)；分组 setVisible(true)。
+        this.manageRestorePrivacy().catch((e: Error): void => {
+          console.error('manageRestorePrivacy failed: ' + e.message)
         }); break;
       case 6 :
         this.manageShare(); break;
@@ -1277,26 +1331,18 @@ export default struct BookManagePage {
    * 分组（`bookTypeNumber===1`）没有可分享文件，直接返回 null。
    */
   private async currentSelection(): Promise<ShareSelection | null> {
-    const checked = new Set<number>(this.checkListNumber)
-    // 2026-11-01：选中分组 = 选中该分组（含全部子孙分组）里的所有书籍
-    //
-    // ⚠️⚠️ 2026-11-05（用户真机严重 BUG③）：**必须用全量分组建树**。
-    //   旧实现用 `this.bookGroups` 建树，而它已经是"父层只留本级 + 直属子级"的**过滤后**
-    //   列表（见 `getGroupList()` 的两段过滤）⇒ `tree.subtreeIds(id)` 只能收集到**列出来的
-    //   那几层**，孙级及以下根本不在树里 ⇒ 选「2」分享出去只有 2 的直属书，
-    //   2 里那个「3」的三本书全丢。
-    //   用户口径（原话）：「选择一个子分组…分享的话，应该是其中所有的书籍都被选定作为目标，
-    //   不管他内部有多少层子分组」。
-    //   ⇒ 改用 `allGroupsForCount`（`getGroupList()` 里保留的**未按层级过滤**全量）。
-    //   ⚠️ 隐藏分组不参与：隐藏 = 不在架上，它的书不该被悄悄分享出去。
+    const privacy: boolean = PrivacyStore.isOn()
+    // 2026-11-10：域过滤——正常域只分享 show=true 分组；隐私域只分享隐藏分组。
     const source: BookGroups[] = (this.allGroupsForCount.length > 0
-      ? this.allGroupsForCount : this.bookGroups).filter((g: BookGroups): boolean => g.show)
+      ? this.allGroupsForCount : this.bookGroups)
+      .filter((g: BookGroups): boolean => privacy ? !g.show : g.show)
     const groupIds: number[] = []
     if (source.length > 0) {
       const tree: GroupTree = this.treeOf(source)
       for (const g of source) {
         const id: number = g.groupId ?? -1
-        if (id > 0 && checked.has(id)) {
+        // 用**分段键**判断勾选，不能拿裸 id 撞（书/分组 id 是两套自增序列）。
+        if (id > 0 && this.checkLists[gKey(id)] === true) {
           for (const s of tree.subtreeIds(id)) {
             if (groupIds.indexOf(s) < 0) {
               groupIds.push(s)
@@ -1315,12 +1361,14 @@ export default struct BookManagePage {
       }
     }
     for (const b of this.bookList) {
-      if (checked.has(b.id ?? -1)) {
+      if (this.checkLists[bKey(b.id ?? -1)] === true) {
         pushBook(b)
       }
     }
     if (groupIds.length > 0) {
-      const inGroups: Books[] = await booksDao.queryPreviewByGroups(groupIds, 100000)
+      // 可见性域：正常域排除隐藏书；隐私域取隐藏书/隐藏分组内的书。
+      const inGroups: Books[] = await booksDao.queryPreviewByGroups(
+        groupIds, 100000, 0, true, privacy ? 'privacy' : 'normal')
       for (const b of inGroups) {
         pushBook(b)
       }
@@ -1387,29 +1435,37 @@ export default struct BookManagePage {
    */
   async manageTop(){
     const top: boolean = this.topTitle === '置顶'
-    if (this.bookTypeNumber === 1) {
-      await GroupMutation.setTop(this.checkListNumber, top)
-    } else {
-      await booksUtil.isTopBook(this.checkListNumber, top)
+    // 2026-11-10：按键空间拆分（隐私根/子分组页分组与书同排可勾；旧实现按页面二选一，
+    //   会把分组 id 丢给 isTopBook 或把书 id 丢给 setTop）。
+    const groupIds: number[] = []
+    const bookIds: number[] = []
+    for (const keyStr of Object.keys(this.checkLists)) {
+      const key: number = Number(keyStr)
+      if (!this.checkLists[key]) {
+        continue
+      }
+      if (isGroupKey(key)) {
+        groupIds.push(idOfKey(key))
+      } else {
+        bookIds.push(idOfKey(key))
+      }
     }
-    // ⚠️ 2026-10-12 十一修（用户反馈①「点击置顶/取消置顶没有即刻刷新」）：
-    //   **必须 await** 重查完成，再去判定按钮文字。
-    //   旧写法是裸调 `this.reloadListKeepSelection()`（同步返回）⇒ 紧接着的
-    //   `selectIsAllTop()` 读到的还是**旧的** `bookList` / `groupList` / `worksLists`
-    //   ⇒ 按钮文字与实际状态对不上、列表也没换新排序
-    //   （写库已 await、查询却没 await —— 半条链路等待）。
-    //   现在：写库 await → 重查 await → 判定，全链路串行，点击即刻生效。
+    if (groupIds.length > 0) {
+      await GroupMutation.setTop(groupIds, top)
+    }
+    if (bookIds.length > 0) {
+      await booksUtil.isTopBook(bookIds, top)
+    }
+    // 写库 await → 重查 await → 判定（全链路串行，点击即刻生效）
     await this.reloadListKeepSelection()
-    // ① 广播给身后的书架 —— 按类型发**对应**的键（十修 A）
-    if (this.bookTypeNumber === 1) {
-      // 分组：书架看的是 shelfGroupsTick（BookFolder / GroupType）
+    if (PrivacyStore.isOn() || (groupIds.length > 0 && bookIds.length > 0)) {
+      ShelfRefresh.structure()
+    } else if (groupIds.length > 0) {
       ShelfRefresh.groups()
     } else {
-      // 书籍 / 书单：书架看的是 BOOK_IS_BOOK_REFRESHING（BookContent）
       ShelfRefresh.books()
     }
-    // ③ 不清空勾选 ⇒ 按钮文字按选中项的真实状态**重新判定**（十修 B/C）
-    //    ⚠️ 必须在 `await reloadListKeepSelection()` **之后**，否则判的是旧数据。
+    // ③ 不清空勾选 ⇒ 按钮文字按选中项的真实状态**重新判定**
     this.selectIsAllTop()
     showMessage('操作成功')
   }
@@ -1434,6 +1490,13 @@ export default struct BookManagePage {
    *    保证方法 resolve 时列表已是**新数据**。
    */
   async reloadListKeepSelection(): Promise<void> {
+    if (PrivacyStore.isOn() && this.bookTypeNumber <= 2) {
+      await this.getGroupList();
+      await this.getBookList();
+      this.dataCheckList()
+      bumpSelectionVersion()
+      return
+    }
     switch (this.bookTypeNumber){
       case 1:
         await this.getGroupList();
@@ -1453,8 +1516,14 @@ export default struct BookManagePage {
   // 2026-11-04（P4b 批 C-8）：原 delDialog 字段（初始化器里 new）已删 —— 改为**工厂方法**，
   //   每次打开新建实例（@CustomDialog 参数不支持动态更新，复用旧实例是历史坑）。
   private makeDelDialog(): CustomDialogController {
+    const hasGroup: boolean = Object.keys(this.checkLists).some((keyStr: string): boolean => {
+      const key: number = Number(keyStr)
+      return this.checkLists[key] === true && isGroupKey(key)
+    })
     return new CustomDialogController({
       builder: confirmDialogExample({
+        title: '删除',
+        content: hasGroup ? '分组及其全部书籍（含子分组）会一起删除，且不可恢复。' : '',
         confirm: ()=> { this.manageDelete() },
         delCache:this.delCache
       }),
@@ -1503,7 +1572,7 @@ export default struct BookManagePage {
    * 只能退回旧的"按页面猜"逻辑 —— 保留在 else 分支，行为与旧版逐字一致。也就是说：
    * **一旦把该开关关掉，这个事故会原地复活**，不要关。
    */
-  manageDelete(){
+  async manageDelete(): Promise<void> {
     const groupIds: number[] = []
     const bookIds: number[] = []
     if (USE_SEPARATED_KEYS) {
@@ -1528,28 +1597,47 @@ export default struct BookManagePage {
         }
       }
     }
-    // ── 2026-11-02 第 24 轮（D3/S8）：分组**一次批量调用**，不再 for 循环 ──────────
-    // 旧写法 `for (const gid of groupIds) { delGroupById(gid) }` ⇒ N 个分组发 N 次
-    // `GroupEvents.emit`（真机实测：一次批量删 2 个 = v=7/v=8 两条），违反 S8。
-    // `delGroupById` 本来就接受数组、内部是**批量的**（一次 `moveBooksToGroup(alive,3)` +
-    // 一次 `deleteBook(alive)` + 一次 emit）⇒ 直接传数组即可，既少写 N-1 次库，也只发一次事件。
-    if (groupIds.length > 0) {
-      // 2026-11-03（A2）：唯一写入口（刷真源 + 单次事件）；原来裸调 delGroupById 只发事件不刷真源。
-      // 本方法保持**同步签名**（调用方是点击处理，不依赖返回值）⇒ 用 catch 兜住异步失败，
-      // 不要在同步函数里加 await（ArkTS 编译期就报错：await 只能在 async 函数内）。
-      GroupMutation.remove(groupIds).catch((e: Error): void => {
-        console.error(`[GRP-MUTATION] manageDelete remove failed: ${e.message}`)
-      })
-    }
-    if (bookIds.length > 0) {
-      BooksMutation.remove(bookIds)
-    }
-    setTimeout(()=>{
-      this.refreshData()
+    try {
+      // ── 2026-11-10：分组「删除」= 分组行 + 组内全部书（含子分组子树）一起删 ─────
+      // 旧实现直接 `GroupMutation.remove(groupIds)`，而它底层 `delGroupById` 是
+      // `moveBooksToGroup(alive, 3)`（书落「未分组」）+ 删分组行 ⇒ **书没删**，
+      // 与同屏的「解散」几乎同义，却挂着「确定删除吗？」+「已删除」。
+      // 现在与分组管理弹窗的删除口径一致：先删子树内所有书，再删分组行。
+      if (groupIds.length > 0) {
+        const tree: GroupTree = await GroupStore.reload()
+        const subtree: number[] = []
+        for (const gid of groupIds) {
+          for (const sid of tree.subtreeIds(gid)) {
+            if (subtree.indexOf(sid) < 0) {
+              subtree.push(sid)
+            }
+          }
+        }
+        const subBooks: number[] = await booksDao.queryBooksByGroupId(subtree)
+        for (const raw of subBooks) {
+          const bid: number = raw
+          if (bid > 0 && bookIds.indexOf(bid) < 0) {
+            bookIds.push(bid)
+          }
+        }
+        if (bookIds.length > 0) {
+          await BooksMutation.remove(bookIds)
+        }
+        // 书已删完；remove 内部对已空分组只删行（moveBooksToGroup 为幂等空操作）。
+        // 一次传整棵子树 ⇒ 只发一次结构事件（S8）。
+        await GroupMutation.remove(subtree)
+      } else if (bookIds.length > 0) {
+        await BooksMutation.remove(bookIds)
+      }
+      await this.refreshData()
       showMessage('已删除')
-    },500)
-    // 2026-11-04（P4b 批 C-8）：字段已删，关闭统一走 DialogHost.closeCurrent()
-    DialogHost.closeCurrent()
+    } catch (e) {
+      console.error('manageDelete failed: ' + JSON.stringify(e))
+      showMessage('删除失败')
+    } finally {
+      // 2026-11-04（P4b 批 C-8）：关闭统一走 DialogHost.closeCurrent()
+      DialogHost.closeCurrent()
+    }
   }
   //是否隐藏分组弹窗
   // 2026-11-04（P4b 批 C-8）：同上，改为工厂方法。
@@ -1573,14 +1661,67 @@ export default struct BookManagePage {
    *   那条路**不发 `GroupEvents`**（与"恢复显示"同一个漏洞），书架/全部/最近收不到通知。
    *   ⇒ 改走 `GroupMutation.setVisibleMany`：逐个写库、**只发一次**事件（满足 S8）。
    */
-  clickHideAccept() {
-    GroupMutation.setVisibleMany(this.checkListNumber.slice(), false).catch((e: Error): void => {
-      console.error('[GRP-MUTATION] clickHideAccept failed: ' + e.message)
-    })
-    setTimeout(()=>{
-      this.refreshData()
+  async clickHideAccept() {
+    try {
+      await GroupMutation.setVisibleMany(this.checkListNumber.slice(), false)
+      await this.refreshData()
       showMessage('已隐藏')
-    },500)
+    } catch (e) {
+      console.error('clickHideAccept failed: ' + JSON.stringify(e))
+      showMessage('隐藏失败')
+    }
+  }
+
+  /**
+   * 隐私域批量「恢复」（2026-11-10，设计 §4）：
+   * · 分组：setVisibleMany(true)（回到正常书架可见）；
+   * · 书籍：setHideMany(false)（取消书级隐藏）。
+   * 选中集用正负键区分，**不再按当前页面猜类型**（与 manageDelete 同一教训）。
+   * 写库 await 完成后才重查 + 广播 + 提示（规范：广播必须在 DB 提交之后）。
+   */
+  async manageRestorePrivacy(): Promise<void> {
+    const groupIds: number[] = []
+    const bookIds: number[] = []
+    for (const keyStr of Object.keys(this.checkLists)) {
+      const key: number = Number(keyStr)
+      if (!this.checkLists[key]) {
+        continue
+      }
+      if (isGroupKey(key)) {
+        groupIds.push(idOfKey(key))
+      } else {
+        bookIds.push(idOfKey(key))
+      }
+    }
+    if (groupIds.length === 0 && bookIds.length === 0) {
+      showMessage('请选择要恢复的内容')
+      return
+    }
+    try {
+      if (groupIds.length > 0) {
+        await GroupMutation.setVisibleMany(groupIds, true)
+      }
+      // 书级隐藏（hide=1）才可 setHide(false)；hide=0 的隐私书是被隐藏分组带进来的，
+      // 只能靠恢复分组（否则 setHide(false) 是空操作却报成功）。
+      const directHideIds: number[] = []
+      for (const bid of bookIds) {
+        const hit: Books | undefined = this.bookList.find(
+          (b: Books): boolean => (b.id ?? -1) === bid)
+        if (hit !== undefined && !!hit.hide) {
+          directHideIds.push(bid)
+        }
+      }
+      if (directHideIds.length > 0) {
+        await BooksMutation.setHideMany(directHideIds, false)
+      }
+      const skipped: number = bookIds.length - directHideIds.length
+      await this.refreshData()
+      ShelfRefresh.structure()
+      showMessage(skipped > 0 ? '已恢复；部分书籍由隐藏分组隐藏，请恢复对应分组' : '已恢复显示')
+    } catch (e) {
+      console.error('manageRestorePrivacy failed: ' + JSON.stringify(e))
+      showMessage('恢复失败')
+    }
   }
 
   //操作状态
@@ -1683,6 +1824,15 @@ export default struct BookManagePage {
   //   ⚠️ 注意末尾 `dataMoveCheckList(false)` 会**清空勾选** —— 这是本方法的既定语义，
   //     "操作后要保留勾选"的路径请改用 `reloadListKeepSelection()`。
   async refreshData(): Promise<void> {
+   if (PrivacyStore.isOn() && this.bookTypeNumber <= 2) {
+     // 隐私根：隐藏分组树 + 隐私书列表，两套数据都要重查
+     await this.getGroupList();
+     await this.getBookList();
+     this.dataMoveCheckList(false)
+     this.dataCheckList()
+     ShelfRefresh.structure()
+     return
+   }
    switch (this.bookTypeNumber){
      case 1:
        await this.getGroupList();

@@ -11,7 +11,19 @@ export default struct confirmDialogExample {
   }
   confirm: () => void = () => {
   }
-  @Prop title:string = '删除'
+  /**
+   * 确认动作名（显示为「确定{title}吗？」）。
+   *
+   * ⚠️ 2026-11-10：默认值从「删除」改为中性「执行操作」——这个组件同时服务
+   * 删除/隐藏等不同语义，默认「删除」会让复用方忘传时显示假文案（真机已发生：
+   * 长按书籍→隐藏 显示「确定删除吗？」）。调用方**必须**显式传动作名。
+   */
+  @Prop title:string = '执行操作'
+  /**
+   * 可选的补充说明（2026-11-10）：删除分组/书这类不可逆动作必须写清后果。
+   * 空串不渲染，旧调用点行为不变。
+   */
+  @Prop content:string = ''
   @Link delCache:boolean
   @Prop isShowCache:boolean = false
   // 主题颜色
@@ -20,6 +32,14 @@ export default struct confirmDialogExample {
   build() {
     Column() {
       Text(`确定${this.title}吗？` ).fontWeight(600).maxLines(1).minFontSize(12).maxFontSize(20).margin({ top: 20, bottom: 10 })
+      if (this.content.length > 0) {
+        Text(this.content)
+          .fontSize(13)
+          .fontColor($r('app.color.text_secondary'))
+          .textAlign(TextAlign.Center)
+          .width('80%')
+          .margin({ bottom: 10 })
+      }
       if (this.isShowCache){
         Row({
           space:8

@@ -1,35 +1,45 @@
 /**
- * 隐私模式解锁层（2026-11-09，隐私模式 P2，设计 docs/隐私模式-立项设计 §3）。
+ * 隐私模式解锁层（2026-11-09 P2；2026-11-10 重写）。
  *
- * 三态一体的全屏遮罩弹窗（FirstRunModeDialog 形态：autoCancel:false 强制交互）：
- *   · CHOOSER  — 未设口令时的方式选择器（手势 / PIN / 暂不设置）；
- *   · SETUP    — 两次输入设置口令（一致才生效，PrivacyLock.setLock）；
- *   · VERIFY   — 已设口令的验证页（通过 ⇒ PrivacyStore.setMode(true) 进隐私域）；
- *   · 找回入口在 VERIFY 态底部（「忘记密码」），输入约定验证码 ⇒ 清口令并直接进入。
+ * ── 重写原因（真机反馈 + 代码核对）──────────────────────────────────────────
+ * 原实现用**一个** TextInput 的 `onChange` 区分"第一遍/第二遍"：第一次输入事件就把
+ * `firstInput` 置成当时的值并清空 `pinInput`，之后所有输入都进 `pinInput`
+ * ⇒ 确认时 a 永远是第一个字符、b 是完整第二遍，必然「至少 4 位」/「两次不一致」。
+ * 手势密码则只有文本框占位「先用数字代替，绘版见 P3」——等于没有。
  *
- * ⚠️ 关闭铁律（RenameBookDialog :27-34 先例）：本弹窗**不自己 close**——只回调，
- *    关闭权在调用方（IndexShelf，持有 controller 一侧）。
- * ⚠️ 明暗适配：材质四件套由调用方 options 提供；内容层 MaterialColumnModifier 让出背景。
- * 限流：不做（2026-11-09 用户拍板）；比较走 constTimeEqual（PrivacyLock.verify）。
+ * ── 现在的契约 ─────────────────────────────────────────────────────────────
+ * · CHOOSER    未设口令：手势 / PIN / 暂不设置；
+ * · SETUP_1/2  两次独立输入（PIN 两个阶段，手势两次绘制），一致才 setLock；
+ * · VERIFY     按 `PrivacyLock.lockType()` 显示手势盘或 PIN 输入；
+ * · RECOVERY   找回验证码（清口令）。
+ *
+ * ⚠️ 本弹窗**只做认证**，不再自己 `PrivacyStore.setMode(true)`：
+ *   验证通过只回调 `onVerified()`，由宿主决定「进入隐私域」还是「仅验证后恢复分组」。
+ *   这是 2026-11-10 修复「恢复隐藏分组被带进隐私域」的根因。
+ * ⚠️ 关闭铁律不变：本弹窗不自己 close，`onCancel/onVerified` 交宿主关。
  */
 import { Haptics } from '../../../../../common/utils/Haptics';
 import { MaterialColumnModifier } from '../../../../../common/utils/ImmersiveMaterialUtil';
 import { NightMode } from '../../../../../common/utils/NightMode';
 import { PrivacyLock, PrivacyLockType } from '../../../../../common/privacy/PrivacyLock';
-import { PrivacyStore } from '../../../../../common/privacy/PrivacyStore';
+import { PrivacyGesturePad } from './PrivacyGesturePad';
 
 /** 弹窗内部状态 */
 enum UnlockStage {
   CHOOSER = 0,
-  SETUP = 1,
-  VERIFY = 2
+  SETUP_FIRST = 1,
+  SETUP_SECOND = 2,
+  VERIFY = 3,
+  RECOVERY = 4
 }
 
 @CustomDialog
 export struct PrivacyUnlockDialog {
   controller?: CustomDialogController
-  /** 设置/验证完成并已进入隐私域（调用方无须再做事）；取消 = 未进域 */
-  onClose: () => void = (): void => {}
+  /** 认证通过（设置完成 / 验证通过 / 找回通过）；进不进入隐私域由宿主决定 */
+  onVerified: () => void = (): void => {};
+  /** 用户放弃（取消/返回键/遮罩） */
+  onCancel: () => void = (): void => {};
   /** 内容层材质修饰器（调用方注入，材质四件套配套） */
   surface: MaterialColumnModifier | null = null
 
@@ -41,11 +51,18 @@ export struct PrivacyUnlockDialog {
   @State private busy: boolean = false
   @State private recoveryInput: string = ''
   @State private showRecovery: boolean = false
+  @State private padResetTick: number = 0
   private dark: boolean = NightMode.isDarkSurface()
+  private readonly ACCENT: string = '#2F6BFF'
 
   aboutToAppear(): void {
-    // 已设口令 ⇒ 直接进验证态；未设 ⇒ 选择器
-    this.stage = PrivacyLock.isEnabled() ? UnlockStage.VERIFY : UnlockStage.CHOOSER;
+    if (PrivacyLock.isEnabled()) {
+      const t: PrivacyLockType | '' = PrivacyLock.lockType();
+      this.setupType = t === 'gesture' ? 'gesture' : 'pin';
+      this.stage = UnlockStage.VERIFY;
+    } else {
+      this.stage = UnlockStage.CHOOSER;
+    }
   }
 
   private fg(): string {
@@ -56,237 +73,387 @@ export struct PrivacyUnlockDialog {
     return this.dark ? 'rgba(248,249,250,0.5)' : 'rgba(0,0,0,0.5)';
   }
 
-  /** 选择器：选方式进 SETUP */
-  private choose(t: PrivacyLockType): void {
-    Haptics.tap();
-    this.setupType = t;
+  private cardBg(): string {
+    return this.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)';
+  }
+
+  private clearInputs(): void {
     this.firstInput = '';
     this.pinInput = '';
     this.errMsg = '';
-    this.stage = UnlockStage.SETUP;
+    this.padResetTick++;
   }
 
-  /** 选择器：暂不设置 = 不设口令直接进隐私域 */
+  /** 选择器：选方式进第一次设置 */
+  private choose(t: PrivacyLockType): void {
+    Haptics.tap();
+    this.setupType = t;
+    this.clearInputs();
+    this.stage = UnlockStage.SETUP_FIRST;
+  }
+
+  /** 选择器：暂不设置 = 不设口令直接通过 */
   private skipSetup(): void {
     Haptics.tap();
-    PrivacyStore.setMode(true);
-    this.requestClose();
+    this.onVerified();
   }
 
-  /** SETUP：两次一致 ⇒ setLock ⇒ 进域；否则行内报错重来 */
-  private async confirmSetup(): Promise<void> {
+  /** 设置第一步完成；PIN 走按钮，手势走 onComplete */
+  private finishFirst(code: string): void {
     if (this.busy) {
       return;
     }
-    const a: string = this.firstInput.trim();
-    const b: string = this.pinInput.trim();
-    if (a.length < 4) {
-      this.errMsg = this.setupType === 'pin' ? '至少 4 位数字' : '至少连接 4 个点';
+    const v: string = code.trim();
+    if (!this.codeValid(v)) {
+      this.errMsg = this.setupType === 'pin' ? 'PIN 需为 4~8 位数字' : '至少连接 4 个点';
+      this.padResetTick++;
       return;
     }
-    if (a !== b) {
-      this.errMsg = '两次输入不一致，请重新输入';
-      this.firstInput = '';
-      this.pinInput = '';
+    this.firstInput = v;
+    this.pinInput = '';
+    this.errMsg = '';
+    this.stage = UnlockStage.SETUP_SECOND;
+    this.padResetTick++;
+  }
+
+  /** 设置第二步完成 ⇒ 一致才落盘 */
+  private async finishSecond(code: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const b: string = code.trim();
+    if (b !== this.firstInput) {
+      this.errMsg = '两次输入不一致，请重新设置';
+      this.stage = UnlockStage.SETUP_FIRST;
+      this.clearInputs();
       return;
     }
     this.busy = true;
-    await PrivacyLock.setLock(this.setupType, a);
-    this.busy = false;
-    Haptics.tap();
-    PrivacyStore.setMode(true);
-    this.requestClose();
+    try {
+      await PrivacyLock.setLock(this.setupType, b);
+      this.busy = false;
+      Haptics.tap();
+      this.onVerified();
+    } catch (e) {
+      this.busy = false;
+      this.errMsg = '设置失败，请重试';
+      this.padResetTick++;
+      console.error('PrivacyUnlockDialog setLock failed: ' + JSON.stringify(e));
+    }
   }
 
-  /** VERIFY：验证通过 ⇒ 进域；失败行内报错 */
-  private async confirmVerify(): Promise<void> {
-    if (this.busy || this.pinInput.length === 0) {
+  /** 验证（PIN / 手势共用） */
+  private async finishVerify(code: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const v: string = code.trim();
+    if (v.length === 0) {
       return;
     }
     this.busy = true;
-    const ok: boolean = await PrivacyLock.verify(this.pinInput);
+    let ok: boolean = false;
+    try {
+      ok = await PrivacyLock.verify(v);
+    } catch (e) {
+      console.error('PrivacyUnlockDialog verify failed: ' + JSON.stringify(e));
+    }
     this.busy = false;
     if (ok) {
       Haptics.tap();
-      PrivacyStore.setMode(true);
-      this.requestClose();
-    } else {
-      this.errMsg = '密码不正确';
-      this.pinInput = '';
-    }
-  }
-
-  /** 找回：匹配 ⇒ 清口令直接进域；不匹配行内报错 */
-  private async confirmRecovery(): Promise<void> {
-    if (this.recoveryInput.trim().length === 0) {
+      this.onVerified();
       return;
     }
-    const ok: boolean = await PrivacyLock.verifyRecovery(this.recoveryInput);
-    if (ok) {
-      Haptics.tap();
-      PrivacyStore.setMode(true);
-      this.requestClose();
-    } else {
-      this.errMsg = '验证码不正确';
-    }
+    this.errMsg = '密码不正确';
+    this.pinInput = '';
+    this.padResetTick++;
   }
 
-  /** 请求关闭（铁律：不 self-close，回调交调用方） */
-  private requestClose(): void {
-    this.onClose();
+  /** 找回：匹配 ⇒ 清口令并通过 */
+  private async finishRecovery(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const input: string = this.recoveryInput.trim();
+    if (input.length === 0) {
+      return;
+    }
+    this.busy = true;
+    let ok: boolean = false;
+    try {
+      ok = await PrivacyLock.verifyRecovery(input);
+    } catch (e) {
+      console.error('PrivacyUnlockDialog recovery failed: ' + JSON.stringify(e));
+    }
+    this.busy = false;
+    if (ok) {
+      Haptics.tap();
+      this.onVerified();
+      return;
+    }
+    this.errMsg = '验证码不正确';
+    this.recoveryInput = '';
+  }
+
+  private codeValid(code: string): boolean {
+    if (this.setupType === 'pin') {
+      return code.length >= 4 && code.length <= 8 && /^[0-9]+$/.test(code);
+    }
+    return code.length >= 4 && code.length <= 9 && /^[0-8]+$/.test(code);
+  }
+
+  private stageTitle(): string {
+    if (this.stage === UnlockStage.CHOOSER) {
+      return '选择解锁方式';
+    }
+    if (this.stage === UnlockStage.VERIFY) {
+      return PrivacyLock.title();
+    }
+    if (this.stage === UnlockStage.RECOVERY) {
+      return '找回验证';
+    }
+    const second: boolean = this.stage === UnlockStage.SETUP_SECOND;
+    if (this.setupType === 'gesture') {
+      return second ? '请再次绘制手势' : '请绘制解锁手势';
+    }
+    return second ? '请再次输入 PIN' : '设置 PIN 密码';
+  }
+
+  private stageHint(): string {
+    if (this.stage === UnlockStage.CHOOSER) {
+      return '设置后，隐藏的分组与书籍只在隐私模式中可见';
+    }
+    if (this.stage === UnlockStage.VERIFY) {
+      return this.setupType === 'gesture' ? '连接至少 4 个点' : '输入 4~8 位数字密码';
+    }
+    if (this.stage === UnlockStage.RECOVERY) {
+      return '输入约定验证码后可清除口令并继续';
+    }
+    if (this.setupType === 'gesture') {
+      return '至少连接 4 个点，可连接 4~9 个点';
+    }
+    return 'PIN 为 4~8 位数字';
+  }
+
+  @Builder
+  private pinInputBox(placeholder: string, action: () => void) {
+    TextInput({ placeholder: placeholder, text: this.pinInput })
+      .type(InputType.Number)
+      .maxLength(8)
+      .width('100%')
+      .height(46)
+      .fontSize(16)
+      .fontColor(this.fg())
+      .placeholderColor(this.sub())
+      .backgroundColor(this.cardBg())
+      .borderRadius(10)
+      .onChange((v: string) => {
+        this.pinInput = v;
+        this.errMsg = '';
+      })
+      .enterKeyType(EnterKeyType.Done)
+      .onSubmit((): void => {
+        action();
+      })
+  }
+
+  @Builder
+  private gesturePad() {
+    Row() {
+      PrivacyGesturePad({
+        padSize: 260,
+        accentColor: this.ACCENT,
+        resetTick: this.padResetTick,
+        disabled: this.busy,
+        onComplete: (code: string): void => {
+          if (this.stage === UnlockStage.SETUP_FIRST) {
+            this.finishFirst(code);
+          } else if (this.stage === UnlockStage.SETUP_SECOND) {
+            this.finishSecond(code);
+          } else if (this.stage === UnlockStage.VERIFY) {
+            this.finishVerify(code);
+          }
+        },
+        onShort: (): void => {
+          this.errMsg = '至少连接 4 个点';
+          this.padResetTick++;
+        }
+      })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  private actionButton(text: string, action: () => void) {
+    Button(text)
+      .fontSize(15)
+      .fontColor(Color.White)
+      .width('100%')
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor(this.ACCENT)
+      .enabled(!this.busy)
+      .onClick(() => {
+        if (this.busy) {
+          return;
+        }
+        Haptics.tap();
+        action();
+      })
   }
 
   build() {
-    Column({ space: 14 }) {
-      // ── 标题随态 ──
-      Text(this.stage === UnlockStage.VERIFY ? PrivacyLock.title()
-        : (this.stage === UnlockStage.SETUP
-          ? (this.setupType === 'pin' ? '设置 PIN 密码' : '设置手势密码')
-          : '选择解锁方式'))
+    Column({ space: 12 }) {
+      Text(this.stageTitle())
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.fg())
+      Text(this.stageHint())
+        .fontSize(12)
+        .fontColor(this.sub())
+        .textAlign(TextAlign.Center)
 
       if (this.stage === UnlockStage.CHOOSER) {
-        Text('设置后，隐藏的分组与书籍只在隐私模式中可见')
-          .fontSize(12)
-          .fontColor(this.sub())
-        // 两个方式卡
         Column({ space: 10 }) {
           Row({ space: 10 }) {
             Text('1').fontSize(14).fontColor(this.fg()).width(20)
             Text('手势密码').fontSize(14).fontColor(this.fg()).layoutWeight(1)
           }
+          .width('100%')
           .padding(14)
           .borderRadius(10)
-          .backgroundColor(this.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)')
-          .onClick(() => { this.choose('gesture') })
+          .backgroundColor(this.cardBg())
+          .onClick(() => {
+            this.choose('gesture');
+          })
 
           Row({ space: 10 }) {
             Text('2').fontSize(14).fontColor(this.fg()).width(20)
             Text('PIN 密码（4~8 位数字）').fontSize(14).fontColor(this.fg()).layoutWeight(1)
           }
+          .width('100%')
           .padding(14)
           .borderRadius(10)
-          .backgroundColor(this.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)')
-          .onClick(() => { this.choose('pin') })
+          .backgroundColor(this.cardBg())
+          .onClick(() => {
+            this.choose('pin');
+          })
         }
         .width('100%')
 
         Text('暂不设置（直接进入，之后可在密码管理中设置）')
           .fontSize(12)
           .fontColor(this.sub())
-          .padding({ top: 6, bottom: 6 })
-          .onClick(() => { this.skipSetup() })
+          .padding({ top: 4, bottom: 4 })
+          .onClick(() => {
+            this.skipSetup();
+          })
       }
 
-      if (this.stage === UnlockStage.SETUP || this.stage === UnlockStage.VERIFY) {
-        if (this.setupType === 'pin' || this.stage === UnlockStage.VERIFY) {
-          TextInput({
-            placeholder: this.stage === UnlockStage.SETUP
-              ? (this.firstInput === '' ? '请输入密码' : '请再次输入密码')
-              : '请输入密码',
-            text: this.pinInput
-          })
-            .type(InputType.Password)
-            .maxLength(8)
-            .width('100%')
-            .fontSize(15)
-            .onChange((v: string) => {
-              // SETUP 态：第一遍输完自动转入第二遍
-              if (this.stage === UnlockStage.SETUP && this.firstInput === '') {
-                this.firstInput = v;
-                this.pinInput = '';
-              } else {
-                this.pinInput = v;
-              }
-              this.errMsg = '';
-            })
-            .enterKeyType(EnterKeyType.Done)
-            .onSubmit((): void => {
-              if (this.stage === UnlockStage.SETUP) {
-                this.confirmSetup();
-              } else {
-                this.confirmVerify();
-              }
-            })
+      if (this.stage === UnlockStage.SETUP_FIRST || this.stage === UnlockStage.SETUP_SECOND) {
+        if (this.setupType === 'gesture') {
+          this.gesturePad()
         } else {
-          // 手势 SETUP：简化为 PIN 式输入（手势绘版在 P3，先保证功能闭环）
-          TextInput({ placeholder: '设置手势密码（先用数字代替，绘版见 P3）', text: this.pinInput })
-            .type(InputType.Password)
-            .maxLength(8)
-            .width('100%')
-            .fontSize(15)
-            .onChange((v: string) => {
-              if (this.firstInput === '') {
-                this.firstInput = v;
-                this.pinInput = '';
+          this.pinInputBox(this.stage === UnlockStage.SETUP_FIRST ? '请输入 PIN' : '请再次输入 PIN',
+            (): void => {
+              if (this.stage === UnlockStage.SETUP_FIRST) {
+                this.finishFirst(this.pinInput);
               } else {
-                this.pinInput = v;
+                this.finishSecond(this.pinInput);
               }
-              this.errMsg = '';
             })
-        }
-
-        if (this.errMsg !== '') {
-          Text(this.errMsg)
-            .fontSize(12)
-            .fontColor('rgba(220,60,60,0.9)')
-            .width('100%')
-        }
-
-        Button(this.stage === UnlockStage.SETUP ? '确认设置' : '解锁')
-          .fontSize(14)
-          .width('100%')
-          .height(42)
-          .onClick(() => {
-            if (this.stage === UnlockStage.SETUP) {
-              this.confirmSetup();
+          this.actionButton(this.stage === UnlockStage.SETUP_FIRST ? '下一步' : '确认设置', (): void => {
+            if (this.stage === UnlockStage.SETUP_FIRST) {
+              this.finishFirst(this.pinInput);
             } else {
-              this.confirmVerify();
+              this.finishSecond(this.pinInput);
             }
           })
+        }
+      }
 
-        // VERIFY 态：找回入口（后门，不公开文案）
-        if (this.stage === UnlockStage.VERIFY && !this.showRecovery) {
+      if (this.stage === UnlockStage.VERIFY) {
+        if (this.setupType === 'gesture') {
+          this.gesturePad()
+        } else {
+          this.pinInputBox('请输入密码', (): void => {
+            this.finishVerify(this.pinInput);
+          })
+          this.actionButton('解锁', (): void => {
+            this.finishVerify(this.pinInput);
+          })
+        }
+        if (!this.showRecovery) {
           Text('忘记密码？')
             .fontSize(12)
             .fontColor(this.sub())
+            .padding({ top: 2, bottom: 2 })
             .onClick(() => {
               Haptics.tap();
               this.showRecovery = true;
+              this.stage = UnlockStage.RECOVERY;
               this.errMsg = '';
-            })
-        }
-        if (this.showRecovery) {
-          TextInput({ placeholder: '请输入验证码', text: this.recoveryInput })
-            .width('100%')
-            .fontSize(13)
-            .onChange((v: string) => {
-              this.recoveryInput = v;
-            })
-          Button('验证并重置')
-            .fontSize(13)
-            .width('100%')
-            .height(38)
-            .onClick(() => {
-              this.confirmRecovery();
             })
         }
       }
 
-      // 取消：SETUP 返回选择器；VERIFY/CHOOSER = 放弃进入
-      Text(this.stage === UnlockStage.SETUP ? '返回' : '取消')
+      if (this.stage === UnlockStage.RECOVERY) {
+        TextInput({ placeholder: '请输入验证码', text: this.recoveryInput })
+          .width('100%')
+          .height(44)
+          .fontSize(14)
+          .fontColor(this.fg())
+          .placeholderColor(this.sub())
+          .backgroundColor(this.cardBg())
+          .borderRadius(10)
+          .onChange((v: string) => {
+            this.recoveryInput = v;
+            this.errMsg = '';
+          })
+        this.actionButton('验证并重置', (): void => {
+          this.finishRecovery();
+        })
+        Text('返回验证')
+          .fontSize(12)
+          .fontColor(this.sub())
+          .onClick(() => {
+            Haptics.tap();
+            this.stage = UnlockStage.VERIFY;
+            this.errMsg = '';
+          })
+      }
+
+      if (this.errMsg !== '') {
+        Text(this.errMsg)
+          .fontSize(12)
+          .fontColor('rgba(220,60,60,0.95)')
+          .width('100%')
+          .textAlign(TextAlign.Center)
+      }
+
+      Text(this.stage === UnlockStage.SETUP_FIRST || this.stage === UnlockStage.SETUP_SECOND
+        ? '返回' : '取消')
         .fontSize(13)
         .fontColor(this.sub())
-        .padding({ top: 4, bottom: 4 })
+        .padding({ top: 2, bottom: 2 })
         .onClick(() => {
           Haptics.tap();
-          if (this.stage === UnlockStage.SETUP) {
+          if (this.stage === UnlockStage.SETUP_FIRST) {
             this.stage = UnlockStage.CHOOSER;
+            this.clearInputs();
+          } else if (this.stage === UnlockStage.SETUP_SECOND) {
+            this.stage = UnlockStage.SETUP_FIRST;
+            this.pinInput = '';
+            this.firstInput = '';
+            this.errMsg = '';
+            this.padResetTick++;
+          } else if (this.stage === UnlockStage.RECOVERY) {
+            this.stage = UnlockStage.VERIFY;
+            this.showRecovery = false;
             this.errMsg = '';
           } else {
-            this.requestClose();
+            this.onCancel();
           }
         })
     }

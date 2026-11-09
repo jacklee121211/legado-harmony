@@ -3,6 +3,18 @@
  * @datetime 2024/7/23 11:02
  * @className: BooksType
  */
+/**
+ * 书籍可见性域（2026-11-10 架构整改）。
+ *
+ * · `normal`  —— 正常书架：`hide=0` 且不在隐藏分组子树（**默认值**，非书架页面/内部查询都用它）；
+ * · `privacy` —— 隐私域：`hide=1` 或隐藏分组子树（仅书架宿主在 privacyModeOn 时显式传）；
+ * · `all`     —— 不做任何隐藏过滤（仅内部**写操作/回滚快照/移动解散**用，禁止用于展示）。
+ *
+ * ⚠️ 这是「显式参数」而不是 DAO 里读 AppStorage：域作用域必须由调用点声明，
+ *   否则"我的"统计、WiFi 传书、GroupMutation 回滚快照都会被动切到隐私域。
+ */
+export type BookScope = 'normal' | 'privacy' | 'all'
+
 export interface BooksTypeSearchParams {
   // 搜索关键词书源名称/书籍名称/author
   searchKey?: string,
@@ -10,6 +22,8 @@ export interface BooksTypeSearchParams {
   type?: number,
   //分组
   bookGroup?: number,
+  /** 可见性域（不传 = normal；见 `BookScope` 注释） */
+  scope?: BookScope,
   /**
    * 旧排序参数（2026-10-19 起为**兼容保留**）。
    *

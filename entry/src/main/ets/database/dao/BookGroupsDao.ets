@@ -281,10 +281,16 @@ class BookGroupsDao{
         for (const item of count) {
           item.show = show === undefined ? !item.show : show
           item.updateTime = Date.now()
-          await this.update(item)
+          // 2026-11-10：update 失败返回 false（内部 catch 吞异常）——这里必须抛，
+          // 否则 GroupMutation 以为成功，UI 的「已隐藏」toast 是假的。
+          const ok: boolean = await this.update(item)
+          if (!ok) {
+            throw new Error(`updateGroupShow failed: groupId=${id}`)
+          }
         }
     } catch (e){
       console.log('TagInfo, Error, ', JSON.stringify(e))
+      throw e as Error
     }
   }
 

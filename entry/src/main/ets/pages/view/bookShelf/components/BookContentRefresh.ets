@@ -35,7 +35,7 @@ import { resolveCoverSource, resolveBookCover } from '../../../../common/utils/C
 // P4-U1（2026-11-02）：分组+书籍同域滚动的双轨开关
 // 2026-11-02 第 25 轮（P3 弹窗收口）：所有弹窗打开统一走唯一出口 DialogHost
 import { DialogHost } from '../../../../common/dialog/DialogHost'
-import { PrivacyStore } from '../../../../common/privacy/PrivacyStore'
+import { PrivacyMode } from '../../../../common/privacy/PrivacyMode'
 import { PrivacyExitConfirmDialog } from './dialog/PrivacyExitConfirmDialog'
 import { ShelfRefresh } from '../../../../common/shelf/ShelfRefresh';
 import { groupCardKeyOf } from '../../../../common/group/GroupCardKey';
@@ -144,8 +144,7 @@ export default struct BookContentRefresh {
       builder: PrivacyExitConfirmDialog({
         onConfirm: (): void => {
           DialogHost.closeCurrent()
-          PrivacyStore.setMode(false)
-          ShelfRefresh.books()
+          PrivacyMode.exit()
           showMessage('已退出隐私模式')
         },
         onCancel: (): void => {
@@ -189,6 +188,11 @@ export default struct BookContentRefresh {
       this.backScale = v
     })
     // 2 = 「分组」chip 的下标（`chipLabels()` = ['最近','全部','分组']）
+    // 隐私域没有 chip 导航：面包屑根格直接回隐私根（全部隐私书 + 隐藏分组树）。
+    if (this.privacyModeOn) {
+      this.bookTypeNumber = 2
+      return
+    }
     AppStorage.setOrCreate<number>('SHELF_CHIP_GOTO', 2)
   }
   changeRefreshing(){
@@ -302,12 +306,24 @@ export default struct BookContentRefresh {
    * 触发：① `bookTypeNumber` 变化（@Watch）；② 新建分组后手动调用。
    * 口径：`bookTypeNumber <= 1`（分组根 / 全部）或「最近」态 ⇒ 清空。
    */
+  /**
+   * 层级变化：重算路径条 + 直属子分组。
+   * 触发：① `bookTypeNumber` 变化（@Watch）；② 新建分组后手动调用；③ 进/出隐私域。
+   *
+   * ── 2026-11-10 域态（设计 §3/§4 的"隐藏分组树"）─────────────────────────────
+   * 正常域：`bookTypeNumber <= 2 / 最近` ⇒ 清空；否则显示 `show=true` 的子分组。
+   * 隐私域：`bookTypeNumber <= 2` 是**隐私根**（不是清空）——
+   *   · 根层列出 `show=false` 的顶层隐藏分组；
+   *   · 进入隐藏分组后继续列出 `show=false` 的直属子分组；
+   *   · 书籍列表由 BookContent 按 `scope='privacy'` 查（hide=1 OR 隐藏子树）。
+   */
   private async onFolderChanged(): Promise<void> {
     const id: number = this.bookTypeNumber
+    const privacyRoot: boolean = this.privacyModeOn && id <= 2
     // 2026-11-01：async 竞态保护 —— 快速进出/连点时，旧请求可能后返回并覆盖新页数据
     //   （真机偶发"进入分组即时看不到子分组"，就是旧请求把 childGroups 清空了）
     const token: number = ++this.folderToken
-    if (id <= 2 || this.onRecentChip) {
+    if (!privacyRoot && (id <= 2 || this.onRecentChip)) {
       this.pathChips = []
       this.childGroups = []
       this.childPreviews = []
@@ -319,21 +335,28 @@ export default struct BookContentRefresh {
         return
       }
       const tree: GroupTree = FilteredTree.build(all)
-      // ⚠️ 2026-11-02 第 25 轮（D9 清理）：删掉 `this.allGroups = all` 与字段 `allGroups`。
-      //   它当年是给「子分组卡片算 2×2 格子」留的树快照，2026-11-01 之后实际算格子用的是
-      //   下面的 `this.tree`（`cellsOf()` 读 `this.tree`），该字段只写不读（MCP `check` 报 6133）。
       this.tree = tree
-      const path: BookGroups[] = tree.pathOf(id)
-      const chips: PathChip[] = [{ id: 1, name: '分组' }]
-      for (const g of path) {
-        if (g.groupId !== undefined) {
-          chips.push({ id: g.groupId, name: g.groupName })
+      const wantShow: boolean = !this.privacyModeOn
+      let chips: PathChip[] = []
+      let groupParent: number = id
+      if (privacyRoot) {
+        chips = [{ id: 2, name: this.privacyTitle }]
+        groupParent = 0
+      } else {
+        const path: BookGroups[] = tree.pathOf(id)
+        chips = [{
+          id: this.privacyModeOn ? 2 : 1,
+          name: this.privacyModeOn ? this.privacyTitle : '分组'
+        }]
+        for (const g of path) {
+          if (g.groupId !== undefined) {
+            chips.push({ id: g.groupId, name: g.groupName })
+          }
         }
       }
-      // 2026-11-01：先算好、最后一次性赋值 —— 原来 `childGroups` 先赋、`childPreviews`
-      //   等查询回来再赋，中间会出现一帧"有子分组但没有封面"的行高，把下面的书籍
-      //   网格整体推一下（用户：进入子分组时书"上移一下才消失"）。
-      const childGroupsRaw: BookGroups[] = tree.childrenOf(id).filter((g: BookGroups): boolean => g.show)
+      // 域过滤：正常域显示 show=true，隐私域显示 show=false（隐藏分组子树）。
+      const childGroupsRaw: BookGroups[] = tree.childrenOf(groupParent)
+        .filter((g: BookGroups): boolean => !!g.show === wantShow)
       // 2026-11-01：剔除孤儿分组（父级缺失/自环），避免子分组行里出现重复同名行
       const childGroups: BookGroups[] = childGroupsRaw.filter((g: BookGroups): boolean => !tree.isOrphan(g))
       const childIds: number[] = []
@@ -347,23 +370,14 @@ export default struct BookContentRefresh {
           }
         }
       }
+      const scope = this.privacyModeOn ? 'privacy' : 'normal'
       const previews: Books[] = childIds.length > 0
-        ? await BooksDao.queryPreviewByGroups(childIds, 2, ShelfPrefs.getSortKey(), ShelfPrefs.getSortDir() === 1) : []
-      // ── 2026-11-02 第 26 轮（真机取证修）：**子分组卡片的「共N本」必须现算** ─────────────
-      // 缺陷（dev-verify 真机 dump `2026-11-04-A-verify/50-verify-1-cards.json`）：
-      //   分组「1」里的子分组「12」卡片写 `共1本 · 1个分组`，点进去实际 **3 本**
-      //   （龙域 / 天王 / 战国福星大事记）。
-      // 数据库取证（拉 device novel.db + WAL，`node:sqlite` 直查）：
-      //   `SELECT COUNT(*) FROM books WHERE bookGroup=10` = **3**；
-      //   而 `book_groups.bookIds`（历史冗余列）对 groupId=10 只有 `'70'` 一个 id
-      //   ⇒ 卡片数字正好等于**陈旧列**的长度。
-      // 根因：`childCountLabel()` 读 `g.bookIds?.length`，而 `fillRealBookIds()`（按
-      //   `books.bookGroup` 现算 + 与列表同 WHERE）只对**当前层级列表**跑过，**子层从未跑**。
-      //   `bookIds` 列只在「移动分组」时追加（`updateAddBookIds`），导入/删除都不同步
-      //   ⇒ 凡是"书是导入进去或别的路径加进去的"子分组，计数都会偏小。
-      // 修法：子分组集合在赋值前也过一遍 `fillRealBookIds` —— 计数真源全工程只剩一个实现。
+        ? await BooksDao.queryPreviewByGroups(childIds, 2, ShelfPrefs.getSortKey(),
+          ShelfPrefs.getSortDir() === 1, scope) : []
+      // 2026-11-02 第 26 轮（真机取证修）：**子分组卡片的「共N本」必须现算** ─────────────
+      // 计数与列表同 WHERE（域参数一致）；旧实现读 `book_groups.bookIds` 陈旧列。
       try {
-        await bookGroupUtils.fillRealBookIds(childGroups, this.currentIndex)
+        await bookGroupUtils.fillRealBookIds(childGroups, this.currentIndex, scope)
       } catch (e) {
         console.error('fillRealBookIds(childGroups) failed: ' + JSON.stringify(e))
       }
@@ -375,7 +389,7 @@ export default struct BookContentRefresh {
       this.childPreviews = previews
       // 兼容既有字段（「返回分组列表」胶囊已被路径条取代，但该键仍被其它地方读写）
       AppStorage.setOrCreate<string>('SHELF_CURRENT_GROUP_NAME',
-        path.length > 0 ? path[path.length - 1].groupName : '')
+        privacyRoot ? '' : (chips.length > 1 ? chips[chips.length - 1].name : ''))
     } catch (e) {
       this.pathChips = []
       this.childGroups = []
@@ -402,6 +416,17 @@ export default struct BookContentRefresh {
    * 立即显隐（渲染只读观察态，同 GroupType.chip 教训）。
    */
   @StorageProp('privacyModeOn') privacyModeOn: boolean = false
+  /** 隐私域标题（面包屑根格显示；改名实时刷新） */
+  @StorageProp('privacyTitle') @Watch('onPrivacyTitleChanged') privacyTitle: string = '隐私模式'
+
+  /** 隐私域改名 ⇒ 面包屑根格文字同步（pathChips 是快照，不会自动跟着 @StorageProp 变） */
+  onPrivacyTitleChanged(): void {
+    if (this.privacyModeOn && this.pathChips.length > 0 && this.pathChips[0].id === 2) {
+      const next: PathChip[] = this.pathChips.slice()
+      next[0].name = this.privacyTitle
+      this.pathChips = next
+    }
+  }
   private folderColumns(): number {
     return ShelfPrefs.effectiveColumns(this.userGridColumns, this.currentBreakpoint)
   }
@@ -411,7 +436,10 @@ export default struct BookContentRefresh {
    *  条件与旧实现逐字一致（2026-11-01 那条 `if`），只是提成方法给两处复用：
    *  "是否单独渲染" 与 "是否作为 header 传下去" 必须是**同一个布尔**，否则开关切换时会两份都渲染/都不渲染。 */
   private hasChildGrid(): boolean {
-    return !this.onRecentChip && this.bookTypeNumber > 2 && this.childGroups.length > 0
+    // 正常域：进入分组后才有子分组宫格；隐私域：根层（bookTypeNumber<=2）也要展示隐藏分组树。
+    return !this.onRecentChip
+      && (this.bookTypeNumber > 2 || this.privacyModeOn)
+      && this.childGroups.length > 0
   }
 
   /**
@@ -456,9 +484,10 @@ export default struct BookContentRefresh {
   private cellsOf(g: BookGroups): FolderCell[] {
     const out: FolderCell[] = []
     const gid: number = g.groupId ?? -1
+    const wantShow: boolean = !this.privacyModeOn
     if (this.tree !== null) {
       for (const k of this.tree.childrenOf(gid)) {
-        if (!k.show || out.length >= 4) {
+        if (!!k.show !== wantShow || out.length >= 4) {
           continue
         }
         // 子分组没有自定义封面时给默认封面（新建链路未写 coverUrl ⇒ 首层空白）
@@ -710,10 +739,12 @@ export default struct BookContentRefresh {
             })
           // 2026-11-01：去掉 `!== 5` 哨兵 —— 书单功能已删，但真实分组 id 可能正好是 5，
           //   旧判断会把该分组误判成"书单页"⇒ 面包屑变了、页面却还停在分组卡片页。
-          } else if (this.bookTypeNumber !== 1) {
+          } else if (this.bookTypeNumber !== 1 || this.privacyModeOn) {
             BookContent({
               currentIndex:this.currentIndex,
-              bookTypeNumber:this.bookTypeNumber,
+              // 隐私域根（bookTypeNumber<=2）统一按「全部隐私书」查（bookGroup=2）
+              bookTypeNumber: this.privacyModeOn && this.bookTypeNumber <= 2
+                ? 2 : this.bookTypeNumber,
               EXHIBIT: this.EXHIBIT,
               searchValue: this.searchValue,
               // 2026-11-01：本分组有子分组时（哪怕空的），不显示"暂无书籍"空态
@@ -784,23 +815,25 @@ export default struct BookContentRefresh {
       //   不是分组 ⇒ 不显示「+新建子分组」和面包屑。
       if (this.bookTypeNumber > 2 && !this.onRecentChip) {
         Row({ space: 8 }) {
-          Row() {
-            SymbolGlyph($r('sys.symbol.plus_circle'))
-              .fontSize(20)
-              .fontColor([NightMode.isDarkSurface() ? 'rgba(248,249,250,0.88)' : '#FFFFFF'])
+          if (!this.privacyModeOn) {
+            Row() {
+              SymbolGlyph($r('sys.symbol.plus_circle'))
+                .fontSize(20)
+                .fontColor([NightMode.isDarkSurface() ? 'rgba(248,249,250,0.88)' : '#FFFFFF'])
+            }
+            .padding({ left: 10, right: 12, top: 8, bottom: 8 })
+            .width(38)
+            .height(38)
+            .justifyContent(FlexAlign.Center)
+            .padding(0)
+            .borderRadius(19)
+            .backgroundColor(this.theme.mainColor)
+            .scale({ x: this.addScale, y: this.addScale })
+            .clickEffect(UiMotion.CLICK)
+            .onClick(() => {
+              this.openAddSubGroup()
+            })
           }
-          .padding({ left: 10, right: 12, top: 8, bottom: 8 })
-          .width(38)
-          .height(38)
-          .justifyContent(FlexAlign.Center)
-          .padding(0)
-          .borderRadius(19)
-          .backgroundColor(this.theme.mainColor)
-          .scale({ x: this.addScale, y: this.addScale })
-          .clickEffect(UiMotion.CLICK)
-          .onClick(() => {
-            this.openAddSubGroup()
-          })
 
           Blank()
 
@@ -833,7 +866,7 @@ export default struct BookContentRefresh {
       // ── 2026-11-01：分组卡片页左下角常驻「新建分组」─────────────────────────
       //  与外层 Stack 的 `BottomEnd` 对齐协作：整行铺满 + 左对齐 ⇒ 按钮贴左下；
       //  `HitTestMode.Transparent` 让空白区域的触摸仍能落到下面的列表上。
-      if (this.bookTypeNumber === 1 && !this.onRecentChip) {
+      if (this.bookTypeNumber === 1 && !this.onRecentChip && !this.privacyModeOn) {
         Row() {
           this.addGroupButton()
         }

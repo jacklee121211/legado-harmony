@@ -125,7 +125,8 @@ export default struct FolderInfoDialog{
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
       await BookShareBridge.get().acquire(this.SHARE_OWNER_FOLDER, ctx)
-      const all: Books[] = await booksDao.queryPreviewByGroups([gid], 5000)
+      const all: Books[] = await booksDao.queryPreviewByGroups(
+        [gid], 5000, 0, true, this.isPrivacyMode ? 'privacy' : 'normal')
       const key: string = 'GROUP_SHARE_CURSOR_' + gid
       const now: number = Date.now()
       let start: number = 0
@@ -181,7 +182,8 @@ export default struct FolderInfoDialog{
       return
     }
     // 2026-11-03（双轨收口）：取数走唯一实现（现算 books.bookGroup），不再在本文件手写查询
-    this.realBookCount = await bookGroupUtils.directBookCount(id, this.itemData.groupType)
+    this.realBookCount = await bookGroupUtils.directBookCount(
+      id, this.itemData.groupType, this.isPrivacyMode ? 'privacy' : 'normal')
   }
   cancel: () => void = () => {
 
@@ -617,12 +619,12 @@ export default struct FolderInfoDialog{
       const ids: number[] = keepChildren ? [gid] : tree.subtreeIds(gid)
       const moving: Books[] = []
       for (const id of ids) {
-        const list: Books[] = await booksDao.queryPreviewByGroups([id], 5000)
+        const list: Books[] = await booksDao.queryPreviewByGroups([id], 5000, 0, true, 'all')
         for (const b of list) {
           moving.push(b)
         }
       }
-      const existing: Books[] = await booksDao.queryPreviewByGroups([target], 5000)
+      const existing: Books[] = await booksDao.queryPreviewByGroups([target], 5000, 0, true, 'all')
       const conflicts: MergeConflictInfo[] = this.findConflicts(moving, existing)
       if (conflicts.length > 0) {
         this.mergeDialog = new CustomDialogController({
@@ -977,8 +979,8 @@ export default struct FolderInfoDialog{
       return
     }
     try {
-      const moving: Books[] = await booksDao.queryPreviewByGroups([gid], 5000)
-      const existing: Books[] = await booksDao.queryPreviewByGroups([targetGid], 5000)
+      const moving: Books[] = await booksDao.queryPreviewByGroups([gid], 5000, 0, true, 'all')
+      const existing: Books[] = await booksDao.queryPreviewByGroups([targetGid], 5000, 0, true, 'all')
       const conflicts: MergeConflictInfo[] = this.findConflicts(moving, existing)
       if (conflicts.length > 0) {
         this.mergeDialog = new CustomDialogController({

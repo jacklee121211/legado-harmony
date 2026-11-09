@@ -1136,7 +1136,14 @@ export class WifiBookServer {
             return null;
         }
         const arr: Books[] = await booksDao.getBookByIds([id]);
-        return arr.length > 0 ? arr[0] : null;
+        if (arr.length === 0) {
+            return null;
+        }
+        // 2026-11-10：按 id 直取也必须过正常域可见性——否则隐藏书可用 /read?id=N 绕过列表。
+        if (!booksDao.isBookVisible(arr[0])) {
+            return null;
+        }
+        return arr[0];
     }
     private static fileSizeKB(path: string): number {
         try {

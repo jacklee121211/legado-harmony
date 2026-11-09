@@ -191,18 +191,27 @@ export default struct BookInfoDialogs{
   // ⚠️ 能力闸门与注册/注销全部在 bridge 内部（逐设备 API 门槛见其文件头）；
   //    不支持的设备上这里只是空转，不会抛、不会提示 —— 静默降级。
   aboutToAppear(): void {
-    // ── 按钮数组按域重建（2026-11-09 P3，设计 §4）──────────────────────────────
-    // 正常域 5 键：置顶/移动至/隐藏/删除/分享（隐藏 = eye_slash，删除前）；
-    // 隐私域 4 键：置顶/恢复显示/删除/分享（隐藏↔恢复互换、去移动至——归属操作只属正常域）。
-    // id 语义不变：1 置顶 / 2 移动至 / 4 删除 / 6 分享 / 7 隐藏·恢复（含 bookData.hide 现值）。
-    const hideNow: boolean = this.bookData.hide ?? false;
+    // ── 按钮数组按域重建（2026-11-09 P3；2026-11-10 修 hide=0 书的假恢复）────────
+    // 正常域 5 键：置顶/移动至/隐藏/删除/分享。
+    // 隐私域：书籍进入隐私域有两条路——
+    //   ① 书级 hide=1 ⇒ 可以「恢复显示」（setHide(false)）；
+    //   ② 分组级 show=false ⇒ hide 可能仍是 0，setHide(false) 是 no-op，
+    //      只能去分组管理恢复分组。旧实现按 hideNow 选标签、却无条件执行恢复
+    //      ⇒ 标签「隐藏」+ 动作「恢复」+ toast 假成功。现在 hide=0 时**不提供**
+    //      恢复键（避免假动作），只留置顶/删除/分享。
+    const hideNow: boolean = !!this.bookData.hide;
     if (this.isPrivacyMode) {
       this.buttonListInfo = [
-        new buttonList(1, this.bookData.isTop ? '取消置顶' : '置顶', $r('sys.symbol.pin')),
-        new buttonList(7, hideNow ? '恢复显示' : '隐藏', hideNow ? $r('sys.symbol.eye') : $r('sys.symbol.eye_slash')),
+        new buttonList(1, this.bookData.isTop ? '取消置顶' : '置顶', $r('sys.symbol.pin'))
+      ];
+      if (hideNow) {
+        this.buttonListInfo.push(
+          new buttonList(7, '恢复显示', $r('sys.symbol.eye')));
+      }
+      this.buttonListInfo.push(
         new buttonList(4, '删除', $r('sys.symbol.trash')),
         new buttonList(6, '分享', $r('sys.symbol.share'))
-      ];
+      );
     } else {
       this.buttonListInfo = [
         new buttonList(1, this.bookData.isTop ? '取消置顶' : '置顶', $r('sys.symbol.pin')),
@@ -493,6 +502,8 @@ export default struct BookInfoDialogs{
   //弹窗
  bookDelDialog: CustomDialogController | null = new CustomDialogController({
     builder: confirmDialogExample({
+      title: '删除',
+      content: '删除后不可恢复（含阅读进度、书签与封面缓存）。',
       confirm: ()=> { this.deleteGroup() },
       delCache:this.delCache,
       // 2026-10-12：取消路径**必须真的 close** 删除确认弹窗，否则它留在屏幕上而长按弹窗被召回
@@ -513,15 +524,21 @@ export default struct BookInfoDialogs{
     }
   })
 
-  deleteGroup() {
-    this.deleteBook()
-    this.cancel()
+  async deleteGroup() {
+    const ok: boolean = await this.deleteBook()
+    if (ok) {
+      this.cancel()
+    }
   }
 
   // ── 2026-11-09：隐私模式 P1「隐藏」确认弹窗 + 动作 ─────────────────────────
   // 与删除同构（confirmDialogExample），但语义是可逆的：隐藏后走正常域消失。
   bookHideDialog: CustomDialogController | null = new CustomDialogController({
     builder: confirmDialogExample({
+      // 2026-11-10：confirmDialogExample 的默认标题是「删除」（删除弹窗复用件），
+      // 隐藏弹窗必须显式传 title，否则用户看到「确定删除吗？」（真机反馈）。
+      title: '隐藏',
+      content: '隐藏后该书只会在隐私模式中可见，可在隐私模式长按恢复。',
       confirm: (): void => { this.hideBook() },
       delCache: this.delCache,
       cancel: (): void => {
@@ -540,46 +557,67 @@ export default struct BookInfoDialogs{
     }
   })
 
-  hideBook() {
-    this.doHideBook()
-    this.cancel()
+  async hideBook() {
+    const ok: boolean = await this.doHideBook()
+    if (ok) {
+      this.cancel()
+    }
   }
 
-  /** 隐私域「恢复显示」（2026-11-09 P3）：setHide(false) → 刷新 → 整链关闭 */
+  /**
+   * 隐私域「恢复显示」（2026-11-10 重写）：**先 await 写库，再广播，再关链**。
+   * 旧实现 `setHide(...)` 不 await + `setTimeout(200)` 赌提交，违反工程规范
+   * `docs/标准-弹窗与按钮统一规范.md:235`「广播必须发生在 DB 提交之后」。
+   * 失败时留在弹窗并提示，不再假报成功。
+   */
   async restoreFromPrivacy() {
-    if (this.bookData.id) {
-      BooksMutation.setHide(this.bookData.id, false)
+    if (!this.bookData.id) {
+      return
     }
-    setTimeout((): void => {
+    try {
+      await BooksMutation.setHide(this.bookData.id, false)
       ShelfRefresh.books()
-      this.controller?.close()
-    }, 200)
-    showMessage('已恢复到正常书架')
+      showMessage('已恢复显示')
+      this.cancel()
+    } catch (e) {
+      console.error('restoreFromPrivacy failed: ' + JSON.stringify(e))
+      showMessage('恢复失败')
+    }
   }
 
-  async doHideBook() {
-    if (this.bookData.id) {
-      BooksMutation.setHide(this.bookData.id, true)
+  /** 返回是否真的写库成功；失败不关弹窗，便于重试 */
+  async doHideBook(): Promise<boolean> {
+    if (!this.bookData.id) {
+      return false
     }
-    setTimeout((): void => {
+    try {
+      await BooksMutation.setHide(this.bookData.id, true)
       ShelfRefresh.books()
-      this.controller?.close()
-    }, 200)
-    showMessage('已隐藏，可在隐私模式中查看')
+      showMessage('已隐藏，可在隐私模式中查看')
+      return true
+    } catch (e) {
+      console.error('doHideBook failed: ' + JSON.stringify(e))
+      showMessage('隐藏失败')
+      return false
+    }
   }
 
 
-  async deleteBook(){
-    if (this.bookData.id){
-      BooksMutation.remove(this.bookData.id)
+  async deleteBook(): Promise<boolean> {
+    if (!this.bookData.id) {
+      return false
     }
-    // let index = this.booksDataSource.getIndex(this.bookData)
-    // this.booksDataSource.deleteData(index)
-    setTimeout(()=>{
+    try {
+      // 2026-11-10：await 写库后再广播（旧实现裸调 + setTimeout 200 偷跑）
+      await BooksMutation.remove(this.bookData.id)
       ShelfRefresh.books()
-      this.controller?.close()
-    },200)
-    showMessage('删除成功')
+      showMessage('删除成功')
+      return true
+    } catch (e) {
+      console.error('deleteBook failed: ' + JSON.stringify(e))
+      showMessage('删除失败')
+      return false
+    }
   }
 
   async isTopBook(){

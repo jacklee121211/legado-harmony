@@ -9,6 +9,7 @@ import bookGroupUtils from '../../../../common/utils/bookGroupUtils'
 import DataBase from '../../../../database/index'
 import { Books } from '../../../../database/entities/Books'
 import { BooksTypeSearchParams } from '../../../../database/types/BooksType'
+import { PrivacyStore } from '../../../../common/privacy/PrivacyStore'
 import { ShelfCollection } from '../../../../common/shelf/ShelfCollection'
 import BookInfoGrids from './BookInfoGrids'
 import BookInfos from './BookInfos'
@@ -162,6 +163,7 @@ export default struct BookContent {
     this.bookCount =  await booksDao.getBookCount({
       type:this.currentIndex,
       bookGroup: col.bookGroup,
+      scope: PrivacyStore.isOn() ? 'privacy' : 'normal'
     })
   }
   @State bookCount:number = 0
@@ -296,7 +298,9 @@ export default struct BookContent {
       type: this.currentIndex,
       bookGroup: col.bookGroup,
       sortKey: col.sortKey,
-      sortDir: col.sortDir
+      sortDir: col.sortDir,
+      // 可见性域显式声明（默认 normal 由 DAO 兜底）；书架是唯一会请求 privacy 的宿主。
+      scope: PrivacyStore.isOn() ? 'privacy' : 'normal'
     };
   }
 

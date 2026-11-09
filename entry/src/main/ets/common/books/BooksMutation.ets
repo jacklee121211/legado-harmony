@@ -67,9 +67,18 @@ export class BooksMutation {
       return
     }
     const books = await booksDao.getBookByIds(ids)
+    let failed: number = 0
     for (const book of books) {
       book.hide = hide
-      await booksDao.update(book)
+      const ok: boolean = await booksDao.update(book)
+      if (!ok) {
+        failed++
+      }
+    }
+    // 2026-11-10：DAO 的 update 失败返回 false（内部 catch 吞异常）——
+    // 写入口必须把失败抛给 UI，否则「已隐藏/已恢复」toast 永远是假成功。
+    if (failed > 0) {
+      throw new Error(`setHideMany failed: ${failed}/${books.length}`)
     }
   }
 

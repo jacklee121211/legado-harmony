@@ -25,11 +25,10 @@ import { NightMode, ShelfColors } from '../../../common/utils/NightMode'
 // ── Symbol 点击动效令牌 + 全局震动反馈（2026-09-25 新增）──────────────────────
 import UiMotion, { runJellyClick } from '../../../common/utils/UiMotion'
 import { Haptics } from '../../../common/utils/Haptics'
-import { PrivacyLock } from '../../../common/privacy/PrivacyLock'
 import { PrivacyUnlockDialog } from './components/dialog/PrivacyUnlockDialog'
 import { PrivacyLockManagerDialog } from './components/dialog/PrivacyLockManagerDialog'
 import { PrivacyExitConfirmDialog } from './components/dialog/PrivacyExitConfirmDialog'
-import { PrivacyStore } from '../../../common/privacy/PrivacyStore'
+import { PrivacyMode } from '../../../common/privacy/PrivacyMode'
 import { importableExts } from '../../../common/format/FormatFlags'
 // ── 个性化插件屏（2026-10-10 新增）───────────────────────────────────────────
 // 2026-11-02 第 26 轮（B⑤）：按 id 现查书籍（移动至需要"此刻"所在分组，不能依赖快照）
@@ -137,11 +136,16 @@ export default struct IndexShelf {
     // ⚠️ 本项**只在「分组」状态下出现**（见 `visibleMoreList()`）⇒ 数组下标与
     //   `changeTheme()` 的 case 不再一一对应，所以分发改成**按标题**匹配。
     new IconTitleVo(undefined, '分组管理', $r('sys.symbol.folder')),
-    // ── 2026-11-09：隐私模式入口（隐私模式 P2，设计 docs/隐私模式-立项设计 §2）─────
-    // 位置：最近/全部 → 批量管理下方；分组 → 分组管理下方（`visibleMoreList` 排序保证）。
-    // 标题按 `PrivacyLock.title()` 动态取（设置页/密码管理可改），图标 eye_slash。
-    new IconTitleVo(undefined, PrivacyLock.title(), $r('sys.symbol.eye_slash')),
   ]
+
+  /**
+   * 隐私模式菜单项（2026-11-10）：**每次按当前标题现造**。
+   * 旧实现把 `PrivacyLock.title()` 写在 `moreList` 字段初始化器里 ⇒ 组件构造时快照，
+   * 设置页改名后菜单仍是旧名（`@StorageProp('privacyTitle')` 才订阅得到变化）。
+   */
+  private privacyMenuItem(): IconTitleVo {
+    return new IconTitleVo(undefined, this.privacyTitle, $r('sys.symbol.eye_slash'))
+  }
 
   /**
    * 「分组」状态判定（2026-10-22）：三段开关停在「分组」上。
@@ -186,9 +190,11 @@ export default struct IndexShelf {
       ]
     }
     if (this.inGroupState()) {
-      return this.moreList
+      return this.moreList.concat([this.privacyMenuItem()])
     }
-    return this.moreList.filter((it: IconTitleVo): boolean => it.title !== '分组管理')
+    return this.moreList
+      .filter((it: IconTitleVo): boolean => it.title !== '分组管理')
+      .concat([this.privacyMenuItem()])
   }
   /**
    * 「⋯」菜单的内容层材质修饰器（2026-10-19）。
@@ -435,11 +441,47 @@ export default struct IndexShelf {
   // 主题颜色
   @StorageProp(ThemeStorageKey.THEME) theme: ThemeItem = {} as ThemeItem
   /**
-   * 隐私域会话态订阅（2026-11-09 复查补）：`visibleMoreList()` 读 `PrivacyStore.isOn()`，
-   * 方法调用框架不追踪 ⇒ 不订阅则进/出域后菜单项不切换（同 GroupType/皮肤面板教训：
-   * 渲染只读观察态）。同时进入时为「批量管理」做域标记（批量管理页按域过滤需要时可用）。
+   * 隐私域会话态订阅（2026-11-10 起同时承担**视图归一化**）。
+   *
+   * · 渲染：`visibleMoreList()` 读 `this.privacyModeOn`，进/出域菜单立即切换；
+   * · 视图：任何出口（更多弹窗 / 底部面包屑）只调 `PrivacyMode.enter/exit()`，
+   *   本页 `@Watch` 统一把内容切到隐私根（全部书 + 隐藏分组）或恢复进入前的正常视图。
+   *   这样「域状态」与「视图状态」不会像旧实现那样各写各的。
    */
-  @StorageProp('privacyModeOn') privacyModeOn: boolean = false
+  @StorageProp('privacyModeOn') @Watch('onPrivacyModeChanged') privacyModeOn: boolean = false
+  /** 隐私标题（改名后菜单/面包屑/chip 立即刷新，设计 §1 的 @StorageLink 语义） */
+  @StorageProp('privacyTitle') privacyTitle: string = '隐私模式'
+  /** 进入隐私域前的正常视图（退出时恢复；只在本次进域期间有效） */
+  private normalViewBookType: number = 2
+  private normalViewRecent: boolean = false
+  private privacyViewSaved: boolean = false
+
+  /**
+   * 域切换 ⇒ 视图归一化（唯一落点）。
+   * · 进域：保存正常视图，强制 `全部书 + 非最近`，内容由 BookContentRefresh 按域渲染；
+   * · 出域：恢复进入前的视图（分组/全部/最近），恢复正常域数据。
+   */
+  onPrivacyModeChanged(): void {
+    if (this.privacyModeOn) {
+      if (!this.privacyViewSaved) {
+        this.normalViewBookType = this.bookTypeNumber
+        this.normalViewRecent = this.onRecentChip
+        this.privacyViewSaved = true
+      }
+      this.onRecentChip = false
+      // GROUP 的 @Watch 会把 bookTypeNumber 置 2；随后这行保证即便 watch 未触发也对
+      this.GROUP = '标签'
+      this.bookTypeNumber = 2
+      return
+    }
+    if (this.privacyViewSaved) {
+      this.privacyViewSaved = false
+      const backId: number = this.normalViewBookType
+      this.onRecentChip = this.normalViewRecent
+      this.GROUP = backId === 1 ? '分组' : '标签'
+      this.bookTypeNumber = this.normalViewRecent ? this.bookTypeNumber : backId
+    }
+  }
   // 2026-11-03（P13/B3）：「网址导入」dialogController 已删除 —— 2026-10-22 起书籍导入直接走 pickLocalBooks()，
   //   本 controller 全仓零 open（只声明不打开）。
   tabsController: TabsController = new TabsController();
@@ -776,7 +818,7 @@ export default struct IndexShelf {
       // ── 2026-11-09：隐私模式入口（隐私模式 P2）────────────────────────────────
       // 标题动态（privacyTitle），按前缀匹配防改名后 case 失联。
       default:
-        if (title === PrivacyLock.title() || title === IndexShelf.DEFAULT_PRIVACY_TITLE) {
+        if (title === this.privacyTitle || title === IndexShelf.DEFAULT_PRIVACY_TITLE) {
           this.enterPrivacyMode()
         } else if (title === '密码管理') {
           this.openPrivacyLockManager()
@@ -791,8 +833,9 @@ export default struct IndexShelf {
   private static readonly DEFAULT_PRIVACY_TITLE: string = '隐私模式'
 
   /**
-   * 进入隐私模式（2026-11-09 P2）：打开解锁层（内部按是否已设口令自动进
-   * 选择器/验证态；通过后 PrivacyStore.setMode(true)，书架域随 @StorageProp 切换）。
+   * 进入隐私模式（2026-11-09 P2；2026-11-10 收口）：打开解锁层，**认证与进域分离**——
+   * 弹窗只回调「已验证」，由本页调 `PrivacyMode.enter()`（状态 + 一次 structure 刷新），
+   * 视图由 `onPrivacyModeChanged()` 统一归一化。
    * ⚠️ 打开瞬间 new 新 controller（SDK：弹窗参数不支持动态更新，工程统一口径）。
    */
   private enterPrivacyMode(): void {
@@ -801,15 +844,12 @@ export default struct IndexShelf {
     const controller = new CustomDialogController({
       builder: PrivacyUnlockDialog({
         surface: surface,
-        onClose: (): void => {
+        onVerified: (): void => {
           controller.close()
-          // ⚠️ 2026-11-09 复查补：解锁成功 ⇒ 已进隐私域 ⇒ **必须刷一次书架数据**
-          //   （buildWhereClause 按 PrivacyStore 现读口径，但列表组件只在
-          //   ShelfRefresh/GroupEvents 信号到达时才重新查询——进域不发信号
-          //   列表会停留正常域书单。退出通道已带 books()，进域通道此前漏了。）
-          if (PrivacyStore.isOn()) {
-            ShelfRefresh.books()
-          }
+          PrivacyMode.enter()
+        },
+        onCancel: (): void => {
+          controller.close()
         }
       }),
       autoCancel: false,
@@ -867,8 +907,7 @@ export default struct IndexShelf {
         surface: surface,
         onConfirm: (): void => {
           controller.close()
-          PrivacyStore.setMode(false)
-          ShelfRefresh.books()
+          PrivacyMode.exit()
           showMessage('已退出隐私模式')
         },
         onCancel: (): void => {

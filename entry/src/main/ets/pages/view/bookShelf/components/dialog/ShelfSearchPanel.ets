@@ -2,6 +2,7 @@ import { Books } from '../../../../../database/entities/Books'
 import { Haptics } from '../../../../../common/utils/Haptics';
 import BooksDao from '../../../../../database/dao/BooksDao'
 import bookGroupUtils from '../../../../../common/utils/bookGroupUtils'
+import { PrivacyStore } from '../../../../../common/privacy/PrivacyStore'
 import BookInfoGrids from '../BookInfoGrids'
 import { MaterialColumnModifier } from '../../../../../common/utils/ImmersiveMaterialUtil'
 
@@ -61,7 +62,9 @@ export struct ShelfSearchPanel {
     try {
       // 2026-11-02：搜索前刷新全局隐藏集合，保证"隐藏组的书搜不到"
       await bookGroupUtils.refreshHiddenGroupIds()
-      const all: Books[] = await BooksDao.search({})
+      const all: Books[] = await BooksDao.search({
+        scope: PrivacyStore.isOn() ? 'privacy' : 'normal'
+      })
       if (key === '') {
         this.results = all
       } else {

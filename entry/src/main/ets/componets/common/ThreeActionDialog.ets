@@ -77,14 +77,16 @@ export default struct ThreeActionDialog {
 
       if (this.hintPrimary.length > 0 || this.hintSecondary.length > 0) {
         Column({ space: 4 }) {
-          if (this.hintPrimary.length > 0) {
-            Text(this.hintPrimary)
+          // 2026-11-10：说明顺序必须与按钮渲染顺序一致（secondary → primary → cancel），
+          // 否则用户会把「删除：…」的说明对到「解散」按钮上。
+          if (this.hintSecondary.length > 0) {
+            Text(this.hintSecondary)
               .fontColor(this.hintColor())
               .fontSize(14).fontWeight(400).lineHeight(22)
               .textAlign(TextAlign.Center)
           }
-          if (this.hintSecondary.length > 0) {
-            Text(this.hintSecondary)
+          if (this.hintPrimary.length > 0) {
+            Text(this.hintPrimary)
               .fontColor(this.hintColor())
               .fontSize(14).fontWeight(400).lineHeight(22)
               .textAlign(TextAlign.Center)

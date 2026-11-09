@@ -1,4 +1,3 @@
-import { showMessage } from '../../../../../componets/common/promptShow'
 import { BookGroups } from '../../../../../database/entities/BookGroups'
 import BookFolderGridManage from './BookFolderGridManage'
 import { Books } from '../../../../../database/entities/Books'
@@ -123,23 +122,8 @@ export default struct BookFolderManages {
     this.brush.end()
   }
 
-  // 2026-11-03（P13/B3）：bookInfoDel（删除确认 controller）已删除 —— 全仓零 open。
-
-  onCancel() {
-    // this.isClear = false
-  }
-
-  onAccept() {
-    this.deleteFolder()
-  }
-
-  exitApp() {
-    // this.isClear = false
-  }
-
-  deleteFolder() {
-    showMessage('删除成功')
-  }
+  // 2026-11-10 清理：原 onCancel/onAccept/exitApp/deleteFolder 是早期删除确认弹窗的
+  // 残留（deleteFolder 只 `showMessage('删除成功')`，会弹假成功），全仓零调用，删除。
 
   /** 左上角来源标签：本分组 / 来自本分组 / 来自XX（用户：用来源标签代替纯色环） */
   private originLabelOf(item: BookGroups): string {

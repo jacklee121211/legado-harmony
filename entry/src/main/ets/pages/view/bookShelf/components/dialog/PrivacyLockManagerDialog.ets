@@ -56,11 +56,6 @@ export struct PrivacyLockManagerDialog {
     return this.dark ? 'rgba(248,249,250,0.5)' : 'rgba(0,0,0,0.5)';
   }
 
-  private menuLabel(t: string, sub: string, onTap: () => void): void {
-    // 由 build 内联三份调用（ArkTS @Builder 参数限制，直接展开）
-    onTap();
-  }
-
   private stageTitle(): string {
     switch (this.stage) {
       case LockStage.RESET_OLD: return '重置密码 · 验证当前密码';
@@ -153,9 +148,6 @@ export struct PrivacyLockManagerDialog {
     PrivacyLock.setTitle(t);
     this.onChanged('名称已修改');
   }
-
-  /** 输入框（统一样式） */
-  private inputStyle(): void {}
 
   build() {
     Column({ space: 12 }) {
