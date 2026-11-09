@@ -254,19 +254,35 @@ export struct ReaderFontDialog {
     task.then((list: CatalogFont[]) => {
       this.catalogRefreshing = false
       this.catalog = list
-      this.applyCatalogSync()
+      // ⚠️ 2026-11-10：本地应用异常**不能**冒充网络失败。
+      //   旧实现里 `applyCatalogSync()` 一抛就落到下面的 `.catch`，
+      //   弹的却是「字体库同步失败，请检查网络」——而 HTTP 明明可能 200 成功了。
+      let localOk: boolean = true
+      try {
+        this.applyCatalogSync()
+      } catch (e) {
+        localOk = false
+        hilog.error(0x0000, LOG_TAG, 'catalog apply failed: %{public}s',
+          e instanceof Error ? e.message : String(e))
+      }
       if (force) {
-        if (ReaderFontCatalog.didLastRefreshFail()) {
-          this.toast('字体库同步失败，请检查网络')
+        if (!localOk) {
+          this.toast('字体库已同步，但本地列表刷新失败')
+        } else if (ReaderFontCatalog.didLastRefreshFail()) {
+          // 带上真实原因（网络超时 / 域名解析失败 / 连接服务器失败 / HTTP xxx / 清单解析为空），
+          // 不再一律甩"请检查网络"——用户网络正常时那句提示只会把人带偏。
+          this.toast(`字体库同步失败（${ReaderFontCatalog.lastErrText()}）`)
         } else {
           this.toast(`字体库已同步（${list.length} 支）`)
         }
       }
-    }).catch((): void => {
+    }).catch((e: Object) => {
       // refreshNow/refreshIfStale 本身不 reject，这里只是兜底
       this.catalogRefreshing = false
+      hilog.error(0x0000, LOG_TAG, 'catalog refresh threw: %{public}s',
+        e instanceof Error ? e.message : String(e))
       if (force) {
-        this.toast('字体库同步失败，请检查网络')
+        this.toast('字体库同步异常，请稍后重试')
       }
     })
   }

@@ -38,6 +38,7 @@
 import { http } from '@kit.NetworkKit';
 import { PreferencesUtil } from '@pura/harmony-utils';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 
 /** 一条内置库字体（未下载时在列表里显示为灰色 + 下载图标） */
 export interface CatalogFont {
@@ -106,10 +107,30 @@ export class ReaderFontCatalog {
 
   /** 缓存的内存副本（避免一次会话里反复读 Preferences） */
   private static memo: CatalogFont[] | null = null;
-  /** 是否正在刷新（并发去重：弹窗重开不重复打网络） */
-  private static refreshing: boolean = false;
+  /**
+   * 正在飞的那次刷新（并发去重：弹窗重开不重复打网络）。
+   *
+   * ⚠️ 2026-11-10 修（用户反馈「点刷新就提示同步失败，怎么点都不行」，且对方网络正常）：
+   *   旧实现用 `refreshing: boolean` 去重，第二次进来的调用**直接 `resolve(load())`
+   *   返回旧清单、一个请求都不发**；而 UI 又拿 `lastFailed`（**上一次**留下的结论）
+   *   决定 toast ⇒ 既能弹**假失败**，也能弹**假成功**（"已同步 0 支"）。
+   *   可达路径：打开字体管理（触发静默自动刷新）→ 关掉 → 立刻再开
+   *   ⇒ 第二次的 `refreshIfStale()` 因 refreshing 为 true 立即返回、转圈消失、刷新图标
+   *   变回可点，但底层请求还在飞 ⇒ 这 10~15 秒里每次点击都报**上一次**的结论。
+   *   ⇒ 现在改为**持有在飞的 Promise 并复用**：谁点都等于等那次真实请求的结果。
+   */
+  private static inflight: Promise<CatalogFont[]> | null = null;
   /** 上一次刷新是否失败（UI 用来给手动刷新一个准确的 toast） */
   private static lastFailed: boolean = false;
+  /**
+   * 上一次刷新的**具体**失败原因（'' = 没失败）。
+   *
+   * 为什么要它（2026-11-10）：旧实现把所有失败塌缩成同一句「请检查网络」——
+   * 非 2xx、DNS 失败、建连失败、超时、清单解析出 0 条，用户看到的都是"网络有问题"，
+   * 于是出现"用户坚持网络没问题、我们又拿不到日志"的死循环。
+   * 把真实原因记下来交给 UI，下次反馈就能一句话定性。
+   */
+  private static lastErr: string = '';
 
   /** 体积文案（'7.7 MB'） */
   static sizeText(size: number): string {
@@ -148,7 +169,7 @@ export class ReaderFontCatalog {
    * 返回刷新后的清单，调用方直接拿去渲染即可。
    */
   static refreshIfStale(): Promise<CatalogFont[]> {
-    if (!ReaderFontCatalog.isStale() || ReaderFontCatalog.refreshing) {
+    if (!ReaderFontCatalog.isStale()) {
       return Promise.resolve(ReaderFontCatalog.load());
     }
     return ReaderFontCatalog.doRefresh();
@@ -156,48 +177,74 @@ export class ReaderFontCatalog {
 
   /**
    * **强制**联网刷新（列表里那个手动刷新图标）。
-   * 与 `refreshIfStale()` 共用同一套并发去重：正在刷新时再点，直接复用当前结果。
+   * 与 `refreshIfStale()` 共用同一套并发去重：真有请求在飞时**等它**（复用同一次真实
+   * 请求的结果），不再像旧实现那样直接返回旧清单、拿上一次的结论冒充本次结论。
    */
   static refreshNow(): Promise<CatalogFont[]> {
-    if (ReaderFontCatalog.refreshing) {
-      return Promise.resolve(ReaderFontCatalog.load());
-    }
     return ReaderFontCatalog.doRefresh();
   }
 
   private static doRefresh(): Promise<CatalogFont[]> {
-    ReaderFontCatalog.refreshing = true;
-    return new Promise<CatalogFont[]>((resolve: (v: CatalogFont[]) => void) => {
+    // 并发去重：真有请求在飞 ⇒ 复用它（覆盖"弹窗关了再开"这种跨实例的场景）
+    if (ReaderFontCatalog.inflight !== null) {
+      return ReaderFontCatalog.inflight;
+    }
+    const task: Promise<CatalogFont[]> = new Promise<CatalogFont[]>((resolve: (v: CatalogFont[]) => void) => {
       ReaderFontCatalog.fetchRemote().then((items: CatalogFont[]) => {
-        ReaderFontCatalog.refreshing = false;
         if (items.length > 0) {
           ReaderFontCatalog.lastFailed = false;
+          ReaderFontCatalog.lastErr = '';
           ReaderFontCatalog.memo = items;
           ReaderFontCatalog.writeCache(items);
           resolve(items);
         } else {
-          // 接口通了但没解析出字体（或 HTTP 非 2xx）⇒ 记一次失败，UI 好给准确提示
+          // 接口通了但没解析出字体（或 HTTP 非 2xx）⇒ 记一次失败，UI 好给准确提示。
+          // 具体原因已由 `fetchRemote()` 写进 `lastErr`，这里只兜"没写"的情况。
           ReaderFontCatalog.lastFailed = true;
+          if (ReaderFontCatalog.lastErr.length === 0) {
+            ReaderFontCatalog.lastErr = '清单为空';
+          }
           resolve(ReaderFontCatalog.load());
         }
       }).catch((e: Object) => {
-        ReaderFontCatalog.refreshing = false;
+        // `fetchRemote()` 自己已经吃掉异常，这里是纯兜底（保证 inflight 一定被释放）
         ReaderFontCatalog.lastFailed = true;
+        ReaderFontCatalog.lastErr = '未知错误';
         hilog.warn(0x0000, 'ReaderFontCatalog', 'refresh failed, fallback to cache: %{public}s',
           e instanceof Error ? e.message : String(e));
         resolve(ReaderFontCatalog.load());
       });
     });
+    ReaderFontCatalog.inflight = task;
+    // 无论成败都释放（task 只会 resolve；catch 是极端兜底，避免万一 reject 把标志锁死）
+    task.then((): void => {
+      if (ReaderFontCatalog.inflight === task) {
+        ReaderFontCatalog.inflight = null;
+      }
+    }).catch((): void => {
+      if (ReaderFontCatalog.inflight === task) {
+        ReaderFontCatalog.inflight = null;
+      }
+    });
+    return task;
   }
 
   /** 是否正在联网刷新（UI 用来显示转圈） */
   static isRefreshing(): boolean {
-    return ReaderFontCatalog.refreshing;
+    return ReaderFontCatalog.inflight !== null;
   }
 
   /** 上一次刷新是否失败（`refreshNow()` 之后用来决定 toast 文案） */
   static didLastRefreshFail(): boolean {
     return ReaderFontCatalog.lastFailed;
+  }
+
+  /**
+   * 上一次刷新的**具体**失败原因（'' = 没失败）。
+   * UI 拿它拼「同步失败（网络超时）」这类可诊断提示，别再一律甩"请检查网络"。
+   */
+  static lastErrText(): string {
+    return ReaderFontCatalog.lastErr;
   }
 
   /** 上次成功刷新的时间戳（0 = 从未） */
@@ -216,27 +263,66 @@ export class ReaderFontCatalog {
       req.request(ReaderFontCatalog.API, {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.STRING,
-        connectTimeout: 10000,
-        readTimeout: 15000,
+        // ⚠️ 2026-11-10：原来是 10s/15s，比 SDK 默认的 60s **短得多** ⇒ 弱网下 App 判负、
+        //   而用户用浏览器打得开，正是"用户说网络没问题"的典型来源。这里抬到 20s/20s：
+        //   既不再过早判负，也不至于让转圈久到像卡死（清单只有 ~3.9KB）。
+        //   SDK 原文（`…\ets\api\@ohos.net.http.d.ts`）：
+        //     `Read timeout duration. The default value is **60000**, in ms.`
+        //     `Connection timeout interval. The default value is **60000**, in ms.`
+        connectTimeout: 20000,
+        readTimeout: 20000,
         header: { 'Accept': 'application/json' }
       }).then((resp: http.HttpResponse) => {
         req.destroy();
         if (resp.responseCode < 200 || resp.responseCode >= 300) {
+          // 记下真实原因（旧实现只进 hilog，用户与客服都拿不到）
+          ReaderFontCatalog.lastErr = 'HTTP ' + resp.responseCode;
           hilog.warn(0x0000, 'ReaderFontCatalog', 'api HTTP %{public}d', resp.responseCode);
           resolve([]);
           return;
         }
         const raw: string = resp.result as string;
         const list: CatalogFont[] = ReaderFontCatalog.parseApi(raw);
+        if (list.length > 0) {
+          ReaderFontCatalog.lastErr = '';
+        } else {
+          // 200 但一条字体都没解析出来（仓库改名/格式变了/返回的不是数组）
+          ReaderFontCatalog.lastErr = '清单解析为空';
+        }
         hilog.info(0x0000, 'ReaderFontCatalog', 'api ok, %{public}d fonts', list.length);
         resolve(list);
       }).catch((e: Object) => {
         req.destroy();
+        ReaderFontCatalog.lastErr = ReaderFontCatalog.describeError(e);
         hilog.warn(0x0000, 'ReaderFontCatalog', 'api request failed: %{public}s',
           e instanceof Error ? e.message : String(e));
         resolve([]);
       });
     });
+  }
+
+  /**
+   * 把 http 的 BusinessError 翻成一句人话（给 toast 用）。
+   *
+   * 错误码原文（SDK `…\ets\api\@ohos.net.http.d.ts`，`request()` 的 @throws 段）：
+   *   `2300006 - Failed to resolve the host name.`   ⇒ 域名解析失败
+   *   `2300007 - Failed to connect to the server.`   ⇒ 连接服务器失败
+   *   `2300028 - Operation timeout.`                 ⇒ 网络超时
+   * 其余未知码原样带出（`网络错误 2300xxx`），方便用户反馈时一句话定性。
+   */
+  private static describeError(e: Object): string {
+    const err = e as BusinessError;
+    const code: number = (err !== null && err !== undefined && typeof err.code === 'number') ? err.code : 0;
+    if (code === 2300006) {
+      return '域名解析失败';
+    }
+    if (code === 2300007) {
+      return '连接服务器失败';
+    }
+    if (code === 2300028) {
+      return '网络超时';
+    }
+    return code > 0 ? ('网络错误 ' + code) : '网络错误';
   }
 
   /** 解析 API JSON（坏数据一律跳过，绝不把半截数据交给 UI） */
