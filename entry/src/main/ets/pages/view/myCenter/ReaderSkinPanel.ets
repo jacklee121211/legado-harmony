@@ -23,6 +23,7 @@ import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio,
   SKIN_BORDER_WIDTH_MIN_VP, SKIN_BORDER_WIDTH_MAX_VP,
   SKIN_BORDER_RADIUS_MIN_VP, SKIN_BORDER_RADIUS_MAX_VP } from '../../../common/theme/SkinCore';
 import { SkinElemBorder, SkinElemSel, SkinElemSize, SkinStore, SKIN_BORDER_DEFAULT } from '../../../common/theme/SkinStore';
+import { skinContentPixelMap } from '../../../common/theme/SkinMedia';
 import { ReaderBgPalette } from '../Reader/ReaderBgPalette';
 import ImmersiveMaterialUtil, { MaterialColumnModifier } from '../../../common/utils/ImmersiveMaterialUtil';
 import UiMotion from '../../../common/utils/UiMotion';
@@ -253,78 +254,8 @@ struct SkinElementSpecDialog {
   }
 }
 
-/** 素材缩略图内容边界缓存（src → 裁好的 PixelMap；模块级，面板反复重建时免重复解码） */
-const SKIN_THUMB_CACHE: Map<string, image.PixelMap> = new Map();
-
-/**
- * 求素材的「实际内容」PixelMap（2026-11-10 用户拍板：缩略图按实际内容大小统一显示，不按裁剪大小）：
- * 解码（长边限 256px）→ readPixelsToBuffer 扫 alpha 通道求非透明内容 bbox → `PixelMap.crop`
- * 只留内容部分。仅显示层裁剪，**文件不动**；纯不透明图（JPG，全图 alpha=255）与全透明图
- * 都回落原图。⚠️ BGRA_8888 / RGBA_8888 两种字节序的 alpha 都在第 4 字节（index 3）⇒ 通用。
- * 解码失败抛给调用方（缩略图组件回落旧口径 Cover 显示原图）。
- */
-async function skinThumbContent(src: string): Promise<image.PixelMap> {
-  const cached: image.PixelMap | undefined = SKIN_THUMB_CACHE.get(src);
-  if (cached !== undefined && cached !== null) {
-    return cached;
-  }
-  const isrc: image.ImageSource = image.createImageSource(src);
-  const info: image.ImageInfo = await isrc.getImageInfo();
-  const cap: number = 256;
-  const scale: number = Math.min(1, cap / Math.max(info.size.width, info.size.height));
-  const want: image.Size = {
-    width: Math.max(1, Math.round(info.size.width * scale)),
-    height: Math.max(1, Math.round(info.size.height * scale))
-  };
-  const opt: image.DecodingOptions = { desiredSize: want };
-  const pm: image.PixelMap = await isrc.createPixelMap(opt);
-  const pi: image.ImageInfo = await pm.getImageInfo();
-  const w: number = pi.size.width;
-  const h: number = pi.size.height;
-  const buf: ArrayBuffer = new ArrayBuffer(w * h * 4);
-  await pm.readPixelsToBuffer(buf);
-  const bytes: Uint8Array = new Uint8Array(buf);
-  // 扫 alpha 求内容 bbox（阈值 8：滤掉抗锯齿半透明噪点）
-  let minX: number = w;
-  let minY: number = h;
-  let maxX: number = -1;
-  let maxY: number = -1;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (bytes[(y * w + x) * 4 + 3] > 8) {
-        if (x < minX) {
-          minX = x;
-        }
-        if (x > maxX) {
-          maxX = x;
-        }
-        if (y < minY) {
-          minY = y;
-        }
-        if (y > maxY) {
-          maxY = y;
-        }
-      }
-    }
-  }
-  if (maxX < 0) {
-    SKIN_THUMB_CACHE.set(src, pm);
-    return pm;
-  }
-  const bw: number = maxX - minX + 1;
-  const bh: number = maxY - minY + 1;
-  if (bw >= w * 0.98 && bh >= h * 0.98) {
-    // 内容几乎铺满 = 无透明边可裁（JPG 常态），直接用原图
-    SKIN_THUMB_CACHE.set(src, pm);
-    return pm;
-  }
-  const region: image.Region = { x: minX, y: minY, size: { width: bw, height: bh } };
-  // ⚠️ SDK 证据（@ohos.multimedia.image.d.ts:5669，@since 9）：`crop(region): Promise<void>`
-  // 是**就地裁剪**——裁的是 pm 自己，不返回新图（CropEditorDialog 同款用法）
-  await pm.crop(region);
-  SKIN_THUMB_CACHE.set(src, pm);
-  return pm;
-}
+// 2026-11-12：内容边界检测实现下沉到 `common/theme/SkinMedia.ets`（skinContentPixelMap）——
+// 阅读页跃显渲染与面板缩略图共用同一实现（单一通路），本文件不再有本地副本。
 
 /**
  * 素材库缩略图（2026-11-10 改版）：按「实际内容」显示——异步取内容边界 PixelMap 后
@@ -341,7 +272,7 @@ struct SkinLibThumb {
   @State private failed: boolean = false
 
   aboutToAppear(): void {
-    skinThumbContent(this.src).then((p: image.PixelMap): void => {
+    skinContentPixelMap(this.src, 256).then((p: image.PixelMap): void => {
       this.pm = p;
     }).catch((_e: Object): void => {
       this.failed = true;
@@ -702,6 +633,8 @@ export struct ReaderSkinPanel {
   @StorageProp('readerSkinElemBorder') bordersRaw: string = '{}'
   /** 横向位置表（原始 JSON；统一总线，2026-11-10 接入观察，跃显滑条消费） */
   @StorageProp('readerSkinElemPosX') posXRaw: string = '{}'
+  /** 大小百分比表（原始 JSON；统一总线，2026-11-12 接入观察，跃显大小滑条消费） */
+  @StorageProp('readerSkinElemScale') scaleRaw: string = '{}'
 
   /** 图层观察态解析（1~4，缺省 1）——渲染唯一读法 */
   private layerOf(key: string): number {
@@ -800,6 +733,20 @@ export struct ReaderSkinPanel {
     }
   }
 
+  /** 大小百分比观察态解析（−100~100，缺省 0 = 标准）——渲染唯一读法 */
+  private scaleOf(key: string): number {
+    try {
+      const map = JSON.parse(this.scaleRaw) as Record<string, number>;
+      const v: number | undefined = map[key];
+      if (v === undefined || v === null) {
+        return 0;
+      }
+      return Math.max(-100, Math.min(100, Math.round(v)));
+    } catch (e) {
+      return 0;
+    }
+  }
+
   /** 手势条高度：滚动内容底部让位悬浮 dock（2026-11-06 用户反馈「底部留白卡到 dock 点不到」） */
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0
 
@@ -885,12 +832,13 @@ export struct ReaderSkinPanel {
     if (k === SkinElementKey.INFOBAR_LEAN) {
       return {
         title: '信息窗 · 跃显（趴伏） · 规格说明',
-        spec: '用途：不包裹信息窗的趴伏小图标——图标底缘贴住信息窗边缘（可选趴在上方或下方），'
-          + '横向位置用滑条随意调，想放左放右放中间都行。\n'
-          + '画布：正方形，比例 1:1（推荐 480×480），透明底 PNG。\n'
+        spec: '用途：不包裹信息窗的趴伏小图标——图标内容底缘贴住信息窗边缘（可选趴在上方或下方），'
+          + '横向位置、大小都用滑条随意调。\n'
+          + '画布：正方形，比例 1:1（推荐 480×480），透明底 PNG；裁剪器自由比例档也保留'
+          + '（内容归一后不影响屏上大小）。\n'
           + '构图：主体完整可辨、居中或贴底缘；无框、无描边、无背景、无影子；简洁扁平线稿风。\n'
-          + '导入时按 1:1 框选（框得越紧，屏上图标显得越大）；渲染边长固定约 48vp，'
-          + '素材库缩略图按实际内容显示（透明边自动裁掉）。',
+          + '大小判定 = 内容归一：透明边自动裁掉，内容最长边统一为约 48vp，'
+          + '再用「大小」滑条在 50%~150% 间微调；素材库缩略图同样按实际内容显示。',
         prompt: '正方形小[主体]贴纸，比例1:1，透明背景，扁平简洁线稿风格，[配色]。'
           + '主体完整居中或贴住底缘，像趴在桌沿上打盹。无背景、无框、无影子。'
       };
@@ -1886,8 +1834,29 @@ export struct ReaderSkinPanel {
       this.sizeRow(def)
       this.layerRow(def)
 
-      // 跃显组专属：横向位置（2026-11-10 方形改版：0=条左缘 / 100=条右缘，默认 50 居中）+ 趴伏位置
+      // 跃显组专属：大小（2026-11-12 内容归一配套：−100~100，0=标准，两端 50%~150%）
+      // + 横向位置（2026-11-10 方形改版：0=条左缘 / 100=条右缘，默认 50 居中）+ 趴伏位置
       if (withLeanPos) {
+        Row({ space: 8 }) {
+          Text('大小')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          Slider({ value: this.scaleOf(def.keys[0]), min: -100, max: 100, step: 5, style: SliderStyle.OutSet })
+            .selectedColor('rgba(0,0,0,0.55)')
+            .blockSize({ width: 20, height: 20 })
+            .width(150)
+            .onChange((value: number, mode: SliderChangeMode) => {
+              // 抬手/点按才落盘——拖动中写盘会触发卡片重建打断拖动（统一总线规范）
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                Haptics.tick();
+                SkinStore.setElemScale(def.keys[0], Math.round(value));
+              }
+            })
+          Text('0=标准 · 两端 50%~150%，进阅读页生效')
+            .fontSize(10)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
         Row({ space: 8 }) {
           Text('横向位置')
             .fontSize(12)
@@ -1990,30 +1959,9 @@ export struct ReaderSkinPanel {
         .width('100%')
         .align(Alignment.Start)
 
-        // ── 预览效果（2026-11-08 正式化）：示例书打开**真实阅读器** ──────────────
-        // 复用 ReaderPage3 全量渲染（皮肤层/避让/翻页方式全真实），示例内容每次进入
-        // 重新生成（写临时 txt + 清位置记忆），无常态化入口，只有本按钮一个门。
-        Button() {
-          Row({ space: 8 }) {
-            SymbolGlyph($r('sys.symbol.eye'))
-              .fontSize(18)
-              .fontColor([NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF'])
-            Text('预览效果（示例书 · 真实阅读器）')
-              .fontSize(14)
-              .fontWeight(500)
-              .fontColor(NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF')
-          }
-          .alignItems(VerticalAlign.Center)
-        }
-        .width('100%')
-        .height(44)
-        .borderRadius(12)
-        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.9)' : 'rgba(0,0,0,0.8)')
-        .onClick(() => {
-          this.openSkinPreview()
-        })
-
         // ── 四元素独立选择 ──────────────────────────────────────────────────────
+        // （预览入口 2026-11-12 改为右下角悬浮「预览」面包屑，见 build 尾部 overlay；
+        //  原长条按钮删除——单一通路，不留第二个预览入口。）
         Text('按元素选择（可混搭，也可导入本机图片）')
           .fontSize(13)
           .fontColor(this.subTextColor())
@@ -2062,5 +2010,36 @@ export struct ReaderSkinPanel {
     .height('100%')
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    // ── 预览面包屑（2026-11-12 用户拍板）：右下角悬浮，点按直达示例书 ──────────────
+    // 仅本面板可见（面板只挂主题页「阅读器」页签 = 作用域天然限定）；点按走 openSkinPreview
+    // （复用 ReaderPage3 全量真实渲染）。底部让位悬浮 dock：与内容区 padding 同源
+    // （dockContentEndOffset）再抬 12vp；overlay 不随内容滚动，固定在面板右下角。
+    .overlay(this.previewFab(), {
+      align: Alignment.BottomEnd,
+      offset: { x: -16, y: -(ImmersiveMaterialUtil.dockContentEndOffset(this.bottomRectHeight) + 12) }
+    })
+  }
+
+  /** 预览面包屑胶囊（结构 = 旧预览按钮的配色，缩成悬浮胶囊；示例书打开真实阅读器） */
+  @Builder
+  previewFab() {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.eye'))
+        .fontSize(16)
+        .fontColor([NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF'])
+      Text('预览')
+        .fontSize(13)
+        .fontWeight(500)
+        .fontColor(NightMode.isDarkSurface() ? 'rgba(19,19,19,0.9)' : '#FFFFFF')
+    }
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+    .borderRadius(22)
+    .backgroundColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.92)' : 'rgba(0,0,0,0.8)')
+    .shadow({ radius: 12, color: 'rgba(0,0,0,0.25)', offsetY: 3 })
+    .onClick(() => {
+      Haptics.tap();
+      this.openSkinPreview()
+    })
   }
 }

@@ -12,7 +12,8 @@
  *   · `readerSkinCustomLib` 整张素材库表 —— 同上，全是本机路径。
  * ⇒ 本模块只同步"**能对着包名重建**"的部分：元素选择里的 `sourcePack + asset + color…`
  *   （预制包在两端 HAP 的 rawfile 里都有）、图层、上下微调、增宽增高、三个呈现开关；
- *   2026-11-10 快照 v2 再增：信息窗·边框整套（`bd`，配置型无素材）与跃显横向位置（`leanX`）。
+ *   2026-11-10 快照 v2 再增：信息窗·边框整套（`bd`，配置型无素材）与跃显横向位置（`leanX`）、
+ *   跃显大小（`leanS`，2026-11-12 在 v2 内扩展——v2 从未发版，无兼容包袱）。
  *
  * ══════════════════════════════════════════════════════════════════════════
  * 二、对端算法（用户 2026-11-09 拍板的口径，"双向校验 + 无冗余"）
@@ -126,6 +127,8 @@ export interface SkinPortable {
   lean: number;
   /** 跃显横向位置百分比（0~100，默认 50 居中；`readerSkinElemPosX`，2026-11-10 v2 新增） */
   leanX: number;
+  /** 跃显大小百分比（−100~100，默认 0 = 标准；`readerSkinElemScale`，2026-11-12 v2 内扩展） */
+  leanS: number;
   /** 信息窗·边框整套（2026-11-10 v2 新增；v1 快照无此字段 ⇒ 对端对齐为「关」） */
   bd: SkinPortableBorder | null;
   /** 逐元素状态（顺序 = SYNC_KEYS） */
@@ -145,8 +148,9 @@ export interface SkinAlignResult {
 export class SkinContinuity {
   /**
    * 当前皮肤格式版本（与 `SkinCore.SKIN_FORMAT_VERSION` 解耦：这是"便携快照"的版本）。
-   * v2（2026-11-10）：增 `leanX`（跃显横向位置）与 `bd`（信息窗·边框整套）——
-   * 旧端（v1）解析忽略新字段（parse 宽松），新端收 v1 快照按"无边框/居中"对齐。
+   * v2（2026-11-10）：增 `leanX`（跃显横向位置）与 `bd`（信息窗·边框整套）；
+   * 2026-11-12 在 v2 内扩展 `leanS`（跃显大小）——v2 从未发版，无兼容包袱。
+   * 旧端（v1）解析忽略新字段（parse 宽松），新端收 v1 快照按"无边框/居中/标准大小"对齐。
    */
   static readonly PORTABLE_VERSION: number = 2;
 
@@ -166,6 +170,7 @@ export class SkinContinuity {
       tile: PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean,
       lean: PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number,
       leanX: SkinStore.elemPosX(SkinElementKey.INFOBAR_LEAN),
+      leanS: SkinStore.elemScale(SkinElementKey.INFOBAR_LEAN),
       bd: SkinContinuity.readBorder(),
       elems: elems
     };
@@ -237,6 +242,8 @@ export class SkinContinuity {
     parts.push('lean' + p.lean);
     // 跃显横向位置（v2）：v1 快照缺字段 ⇒ 归一为默认 50（居中），两端签名仍可比
     parts.push('leanX' + (p.leanX === undefined || p.leanX === null ? 50 : p.leanX));
+    // 跃显大小（v2 内扩展 2026-11-12）：v1 快照缺字段 ⇒ 归一为默认 0（标准）
+    parts.push('leanS' + (p.leanS === undefined || p.leanS === null ? 0 : p.leanS));
     for (let i = 0; i < p.elems.length; i++) {
       const e: SkinPortableElem = p.elems[i];
       parts.push(e.k + ',' + (e.has ? '1' : '0') + ',' + e.t + ',' + e.a + ',' + e.sp + ','
@@ -346,6 +353,9 @@ export class SkinContinuity {
     const leanX: number = raw.leanX === undefined || raw.leanX === null
       ? 50
       : Math.max(0, Math.min(100, SkinContinuity.num(raw.leanX)));
+    const leanS: number = raw.leanS === undefined || raw.leanS === null
+      ? 0
+      : Math.max(-100, Math.min(100, SkinContinuity.num(raw.leanS)));
     let bd: SkinPortableBorder | null = null;
     if (raw.bd !== undefined && raw.bd !== null) {
       const b: SkinPortableBorder = raw.bd as SkinPortableBorder;
@@ -370,6 +380,7 @@ export class SkinContinuity {
       tile: raw.tile === true,
       lean: SkinContinuity.num(raw.lean) >= 1 ? 1 : 0,
       leanX: leanX,
+      leanS: leanS,
       bd: bd,
       elems: SkinContinuity.sortByKeys(elems)
     };
@@ -421,8 +432,9 @@ export class SkinContinuity {
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, p.on);
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_TILE, p.tile);
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_LEAN_POS, p.lean);
-    // ② 跃显横向位置（v2 字段；v1 快照 parse 归一为默认 50 居中，两端观感一致）
+    // ② 跃显横向位置 + 大小（v2 字段；v1 快照 parse 归一为默认 50 居中 / 0 标准，两端观感一致）
     SkinStore.setElemPosX(SkinElementKey.INFOBAR_LEAN, p.leanX);
+    SkinStore.setElemScale(SkinElementKey.INFOBAR_LEAN, p.leanS);
     // ③ 逐元素：选择 + 图层 + 微调 + 尺寸（全部走 SkinStore 的唯一写入口）
     for (let i = 0; i < p.elems.length; i++) {
       const e: SkinPortableElem = p.elems[i];
