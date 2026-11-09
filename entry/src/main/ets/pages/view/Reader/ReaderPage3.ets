@@ -8,6 +8,7 @@ import { display, window,
 // 2026-09-21 精简：以下三个 import 随其唯一使用处（底栏「换源/净化」注释块
 // 与不可达的 `sourceView()`/`purificationView()`/`LayoutMoreDialog()` builder）一并移除。
 import BookmarkPorts from '../../../common/reader/BookmarkPorts';
+import ContinueBookmarks from '../../../common/reader/ContinueBookmarks';
 import { bookParser, readerCore, ReadPageComponent } from '@kit.ReaderKit';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -528,6 +529,15 @@ export default struct ReaderPage3 {
    * 只有"当前代"才能把接续开关关掉（竞态实证与机制见 ContinueBridge 注释）。
    */
   private continueSessionToken: number = -1
+  /**
+   * 本书书签的**便携快照**（2026-11-09，接续用；`ContinueBookmarks.serialize()` 的产物）。
+   *
+   * 为什么在页面里缓存：接续发布（`publishContinueState`）是**同步**高频调用
+   * （每次翻页 / 每次滚动 / 听书按句），不能在里面 await 查库。
+   * 刷新点只有三个：进书装配完（`aboutToAppear` 尾部）、加/删书签之后（`toggleBookmark`）。
+   * 空串 = 本书没有可迁移的书签。
+   */
+  private continueBookmarksJson: string = ''
   @StorageLink('windowWidth') @Watch('onViewportChanged') windowWidth: number = 0;
   @StorageLink('windowHeight') @Watch('onViewportChanged') windowHeight: number = 0;
 
@@ -755,6 +765,8 @@ export default struct ReaderPage3 {
       this.getUIContext().getPromptAction().showToast({ message: ok ? '已添加书签' : '添加失败' })
     }
     this.session.bmProbeKey = `${name}|${idx}|${r.startNode}..${r.endNode}`  // 状态已知，避免立刻重复查库
+    // 书签变动 ⇒ 接续快照必须跟着变（2026-11-09）：否则刚加的书签要等到重进书才可能被带过去
+    this.refreshContinueBookmarks()
   }
 
   // 2026-09-21 精简：`isShowDownload` / `isShowMoreLayout` / `ParagraphSpacing` /
@@ -5161,6 +5173,9 @@ oAnimInitNode 配套） */
     // ⇒ 进入领令牌、销毁凭令牌关闸（见 ContinueBridge.openReaderSession 注释）。
     this.continueSessionToken = ContinueBridge.openReaderSession(
       this.getUIContext().getHostContext() as common.UIAbilityContext);
+    // 接续书签快照（2026-11-09）：进书后刷一次 ⇒ 首次 `publishContinueState` 就带着它。
+    // 不 await：书签只服务"下一次接续"，不该挡住首帧。
+    this.refreshContinueBookmarks();
     // 桌面快捷方式「快速听书」：等就绪后自动开播（见 autoStartListenWhenReady）
     if (temp.quickListen === true) {
       this.autoStartListenWhenReady(0);
@@ -11273,8 +11288,32 @@ oAnimInitNode 配套） */
       readMode: this.readMode,
       selfDrawn: this.selfDrawnModeOn(),
       scrollSpine: this.scrollSpine,
-      scrollNode: this.scrollNode
+      scrollNode: this.scrollNode,
+      bookmarksJson: this.continueBookmarksJson
     };
+  }
+
+  /**
+   * 刷新**接续用的书签快照**（2026-11-09）。
+   *
+   * 与 `syncBookmarkState()` 分工：那个刷的是"当前页书签图标亮不亮"（单页区间），
+   * 这个刷的是"整本书有哪些书签"（跨设备迁移用）。两者数据源同一条窄口 `BookmarkPorts`。
+   * 失败一律吞掉并把快照置空 —— 接续少带书签是**降级**，不能因此拖坏翻页主链。
+   */
+  private async refreshContinueBookmarks(): Promise<void> {
+    const name: string = this.bookData.bookName ?? '';
+    if (name.length === 0) {
+      this.continueBookmarksJson = '';
+      return;
+    }
+    try {
+      const rows: BookmarkRow[] = await BookmarkPorts.list();
+      this.continueBookmarksJson = ContinueBookmarks.serialize(rows, name);
+    } catch (e) {
+      this.continueBookmarksJson = '';
+      hilog.warn(0x0000, 'ContinueBm', 'refresh failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+    }
   }
 
   /**

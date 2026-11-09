@@ -28,6 +28,8 @@ import ReaderPage3 from './view/Reader/ReaderPage3'
 import PdfViewerPage from './view/Reader/PdfViewerPage'
 // 应用接续（无缝流转，2026-10-24）：消费对端恢复标记
 import { ContinueBridge, ContinuePayload } from '../common/utils/ContinueBridge'
+import ContinueBookmarks from '../common/reader/ContinueBookmarks'
+import SkinContinuity, { SkinAlignResult } from '../common/theme/SkinContinuity'
 // 2026-10-25：碰一碰/隔空传送的"退后台清空选定"（见 onPageHide）
 import { BookShareBridge } from '../common/share/BookShareBridge'
 import { hilog } from '@kit.PerformanceAnalysisKit'
@@ -844,35 +846,16 @@ struct Main {
       this.applyContinueLayout(p)
       // ② 背景记录（自定义颜色/材质）
       ContinueBridge.saveBgIfAny(p)
-      const rp: ReaderRouteParam = {
-        bookData: book,
-        continueSpine: p.spineIndex,
-        continueDomPos: p.domPos,
-        // 备用坐标：domPos 若被引擎忽略/格式异常，阅读页用自己重算的
-        // `domPosFor(node,char)` 兜底（双保险，用户已同意）
-        continueNode: p.nodeIndex,
-        continueChar: p.charOffset,
-        // 排版：**内存下发**（绝不写 ReaderSetting 持久位，见 applyContinueLayout 注释）
-        // ✅ 带：字体/字重/字色/主题色/背景/日夜/翻页模式
-        // ❌ 不带：字号/行距（用户拍板：屏幕比例不同，真正影响体验的只有这两个）
-        continueFontName: p.fontName,
-        continueFontPath: p.fontPath,
-        continueFontWeight: p.fontWeight,
-        continueFontColor: p.fontColor,
-        continueThemeColor: p.themeColor,
-        continueThemeBgImg: p.themeBgImg,
-        continueNightMode: p.nightMode,
-        continueFlipMode: p.flipMode
-      }
-      if (!ReaderEntry.open(this.getUIContext(), rp.bookData, { param: rp })) {
-        showMessage('打开失败：页面栈尚未就绪')
-        this.continueHandled = false // 失败回滚：保留 pending，等新容器/下次 onPageShow 再试
-        return
-      }
-      // 跳转成功才清标记（失败时保留，等下一次 onPageShow / 新容器再试）
-      this.continueHandled = true
-      ContinueBridge.clearPending()
-      hilog.info(0x0000, 'ContinueIdx', 'open: push ok, pending cleared')
+      // ③ 书签（2026-11-09）：**先进库再进页** —— 阅读页首帧就要查"本页有没有书签"，
+      //    顺序反了图标会先亮后灭（或干脆不亮）。失败只降级（少带书签），不阻断接续。
+      //    ⚠️ 书名用 `book.bookName`（目标机落库后的真实名），不是 payload 里的原名：
+      //      导入撞名会被 `FileHandler` 自动改成 `名.txt (2)`，用原名会把书签挂到别人的书上。
+      ContinueBookmarks.apply(book.bookName, book.author ?? '', p.bookmarks)
+        .then((): void => {
+          this.continueOpenReader(p, book)
+        }, (): void => {
+          this.continueOpenReader(p, book)
+        })
     }
     const find = (): void => {
       const miss = (): void => {
@@ -912,6 +895,65 @@ struct Main {
     //   ⇒ 明明两端都有《紫川》却报了"本机没有这本书"。
     // 现在改成：DB 就绪 + 路由就绪**两个条件都满足**才查，且带重试上限。
     this.waitReadyThenFind(p, find, 0)
+  }
+
+  /**
+   * 接续：书签补好之后的**真正开卷**动作（2026-11-09 从 `open` 闭包里抽出来）。
+   *
+   * ── 为什么单独抽一个方法 ──────────────────────────────────────────────────
+   * 书签补库是**异步**的（`ContinueBookmarks.apply` → RDB 逐条 `isMarked/add`），
+   * 而 `ReaderPage3` 首帧就要读"本页有没有书签"（`syncBookmarkState`）。若先 push 再补，
+   * 图标会先按空库算一次 ⇒ 用户看到"书签图标闪一下/明明有却空白"。
+   * ⇒ 顺序固定为：补库（可失败）→ 再 push（失败回滚 `continueHandled` 允许重试）。
+   *
+   * 排版字段一律**内存下发**（`ReaderRouteParam`），绝不从外部改写 `ReaderSetting_<书名>`
+   * 持久位 —— 那条历史事故见 `applyContinueLayout` 注释（写成 JSON 字符串 ⇒ 进书黑屏）。
+   */
+  private continueOpenReader(p: ContinuePayload, book: Books): void {
+    // ── 皮肤对齐（2026-11-09 用户口径：接续必须外观一致）─────────────────────
+    // 算法（`SkinContinuity.align`，单一通路）：
+    //   ① 目标机算本地签名 → 与源端签名比：
+    //        · 一致 ⇒ **一个键都不写**（不冗余），只记日志；
+    //        · 不一致 ⇒ 整表对齐（源端有的写上、源端"无"的清掉），**再算一次签名复核**；
+    //   ② 无论哪种结果，接续参数用完即丢 —— 本方法末尾 `clearPending()` 把整份 payload
+    //      （含皮肤/书签字段）一次性清空，不保留任何中间键。
+    // 必须在 push 之前：阅读页 `aboutToAppear` 只解析一次皮肤槽位，晚了首帧还是旧皮肤。
+    const skinRes: SkinAlignResult = SkinContinuity.align(p.skin, p.skinSig);
+    hilog.info(0x0000, 'ContinueIdx',
+      'skin: status=%{public}s sig %{public}s -> %{public}s (sent=%{public}s)',
+      skinRes.status, skinRes.before, skinRes.after, p.skinSig)
+    const rp: ReaderRouteParam = {
+      bookData: book,
+      continueSpine: p.spineIndex,
+      continueDomPos: p.domPos,
+      // 备用坐标：domPos 若被引擎忽略/格式异常，阅读页用自己重算的
+      // `domPosFor(node,char)` 兜底（双保险，用户已同意）
+      continueNode: p.nodeIndex,
+      continueChar: p.charOffset,
+      // 排版：**内存下发**（绝不写 ReaderSetting 持久位，见 applyContinueLayout 注释）
+      // ✅ 带：字体/字重/字色/主题色/背景/日夜/翻页模式
+      // ❌ 不带：字号/行距（用户拍板：屏幕比例不同，真正影响体验的只有这两个）
+      // ⚠️ `hasVisual=false`（PDF 源端）时**一个外观字段都不传** —— 否则 `nightMode:false`
+      //    会把对端的夜间阅读器强行切回日间（见 ContinuePayload.hasVisual 注释）。
+      continueFontName: p.hasVisual ? p.fontName : '',
+      continueFontPath: p.hasVisual ? p.fontPath : '',
+      continueFontWeight: p.hasVisual ? p.fontWeight : 0,
+      continueFontColor: p.hasVisual ? p.fontColor : '',
+      continueThemeColor: p.hasVisual ? p.themeColor : '',
+      continueThemeBgImg: p.hasVisual ? p.themeBgImg : '',
+      continueNightMode: p.hasVisual ? p.nightMode : undefined,
+      continueFlipMode: p.hasVisual ? p.flipMode : ''
+    }
+    if (!ReaderEntry.open(this.getUIContext(), rp.bookData, { param: rp })) {
+      showMessage('打开失败：页面栈尚未就绪')
+      this.continueHandled = false // 失败回滚：保留 pending，等新容器/下次 onPageShow 再试
+      return
+    }
+    // 跳转成功才清标记（失败时保留，等下一次 onPageShow / 新容器再试）
+    this.continueHandled = true
+    ContinueBridge.clearPending()
+    hilog.info(0x0000, 'ContinueIdx', 'open: push ok, pending cleared, bookmarks=%{public}d bytes',
+      p.bookmarks.length)
   }
 
   /**

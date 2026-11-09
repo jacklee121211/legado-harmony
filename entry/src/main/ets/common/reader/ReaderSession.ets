@@ -79,6 +79,7 @@ import { Books } from '../../database/entities/Books';
 import { TtsEngine, TtsSegmentPos } from '../../tts/TtsEngine';
 import { ReaderCustomBg, ReaderBgRecord } from '../utils/ReaderCustomBg';
 import { ContinueBridge, ContinuePayload } from '../utils/ContinueBridge';
+import SkinContinuity, { SkinPortable } from '../theme/SkinContinuity';
 import UiMotion from '../utils/UiMotion';
 import ReaderPorts from './ReaderPorts';
 import { PageRange } from './ReaderCalibMath';
@@ -148,6 +149,13 @@ export interface PublishFacts {
   scrollSpine: number;
   /** 自绘层实时块节点号（原 `this.scrollNode`；同上） */
   scrollNode: number;
+  /**
+   * 本书书签的**便携快照 JSON**（2026-11-09 新增，`ContinueBookmarks.serialize()` 的产物）。
+   * 由页面在"进入本书 / 加删书签"时刷新后随每次发布带出；空串 = 无书签。
+   * ⚠️ 为什么由页面给、不在这里查库：本类**不持有** DB / 异步状态（文件头契约），
+   *   而发布是**同步**高频调用（每次翻页/滚动/听书按句）——不能在里面 await 查询。
+   */
+  bookmarksJson: string;
 }
 
 /**
@@ -426,6 +434,12 @@ export class ReaderSession {
     } catch (e) {
       bgJson = '';
     }
+    // ── 皮肤（2026-11-09）：全局一份，全同步读取 ⇒ 每次发布现采 ────────────────
+    // 只有 6 个区域元素 + 三个开关，序列化后约 1KB，相对一次翻页可忽略；
+    // 不缓存的原因：用户在主题面板改完立刻接续也要拿到最新值（缓存失效点比省下的开销更贵）。
+    const skinSnap: SkinPortable = SkinContinuity.snapshot();
+    const skinJson: string = SkinContinuity.toJson(skinSnap);
+    const skinSig: string = SkinContinuity.signature(skinSnap);
     const payload: ContinuePayload = {
       bookName: name,
       bookUrl: facts.book.bookUrl ?? '',
@@ -456,6 +470,14 @@ export class ReaderSession {
       //   不崩溃、只是降级 —— 对端升级后自然就是无动画。
       flipMode: String(facts.readMode),
       bgJson: bgJson,
+      bookmarks: facts.bookmarksJson ?? '',
+      // 皮肤（2026-11-09）：全局一份、可对着内置包名重建的**便携子集**；
+      // 自定义素材（本机沙箱路径）由 `SkinContinuity` 采集时就剔除了 ⇒ 不会带出死路径。
+      skin: skinJson,
+      skinSig: skinSig,
+      hasVisual: true,
+      pdfPage: -1,
+      pdfPageCount: 0,
       sessionId: '',
       listenMode: listen
     };

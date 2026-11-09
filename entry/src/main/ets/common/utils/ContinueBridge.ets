@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 应用接续（无缝流转）桥接层 —— 完整实现（2026-10-24 第二次大修）。
  *
  * ══════════════════════════════════════════════════════════════════════════
@@ -115,6 +115,29 @@ export interface ContinuePayload {
   flipMode: string;
   /** 本书自定义背景记录 JSON（含模糊参数；超长不带） */
   bgJson: string;
+  /**
+   * 本书书签（JSON 数组 `ContinueBookmark[]`，见 `common/reader/ContinueBookmarks.ets`）。
+   * 空串 = 没有可迁移的书签。体积上限 24KB（wantParam 总上限 <100KB）。
+   */
+  bookmarks: string;
+  /**
+   * 皮肤便携快照 JSON（`SkinContinuity.toJson()`；空串 = 未采集）。
+   * 只含"能对着内置包名重建"的部分 —— 自定义素材（本机沙箱路径）一律剔除。
+   */
+  skin: string;
+  /** 皮肤便携快照签名（对端据此判断"一致则跳过、不一致才写"，见 `SkinContinuity.align`） */
+  skinSig: string;
+  /**
+   * 是否携带**阅读外观**（字体/颜色/日夜/翻页模式）。
+   * PDF 阅读页没有 `ReaderSetting` ⇒ 发 false，对端据此**不套**视觉字段
+   * （否则 `nightMode:false` 会把对端的阅读器强行切回日间）。
+   * 老版本源端不带这个键 ⇒ `restoreFromWant` 按 **true** 兜底（保持原行为）。
+   */
+  hasVisual: boolean;
+  /** PDF 当前页（**0 基**页码；-1 = 不是 PDF 或没有页码） */
+  pdfPage: number;
+  /** PDF 总页数（仅日志/边界校验；0 = 未知） */
+  pdfPageCount: number;
   /** 分布式数据对象 sessionId（书文件靠它过河） */
   sessionId: string;
   /** true = 源端当时在听书（仅日志/后续策略；对端不自动播） */
@@ -258,6 +281,58 @@ export class ContinueBridge {
     return ContinueBridge.parse(raw);
   }
 
+  /**
+   * 源端（**PDF 阅读页**）：登记"读到第几页"（2026-11-09 新增）。
+   *
+   * ── 为什么 PDF 必须单独一个发布入口，而不是复用阅读页那套 ──────────────────
+   * `PdfViewerPage` 没有 `ReaderSetting`（那是 ReaderKit 文本引擎的设置）⇒ 外观字段全空，
+   * 并把 `hasVisual` 置 false。否则 `nightMode:false` 会被对端当成"源端是日间"强行套用，
+   * 把用户在对端的夜间阅读器切回日间 —— 这是必须显式表达的差异，不能靠"空串碰巧不覆盖"。
+   * 进度坐标也换成**页码**（`PdfViewerPage` 的 `pageIndex`，落库在 `books.durChapterIndex`）。
+   *
+   * @param page 当前页（**0 基**）；<0 = 还没打开好 ⇒ 不发布
+   * @param pageCount 总页数（0 = 未知，仅日志用）
+   * @param bookmarksJson `ContinueBookmarks.serialize()` 的产物（PDF 书签 = 页码书签，同样可迁移）
+   */
+  static publishPdf(bookName: string, bookUrl: string, chapterTitle: string,
+    page: number, pageCount: number, bookmarksJson: string): void {
+    if (bookName.length === 0 || page < 0) {
+      return;
+    }
+    const p: ContinuePayload = {
+      bookName: bookName,
+      bookUrl: bookUrl,
+      chapterTitle: chapterTitle,
+      // PDF 没有 spine/块节点概念 ⇒ 显式 -1/空，让任何误走阅读页的分支都回退"本机进度"
+      spineIndex: -1,
+      domPos: '',
+      nodeIndex: -1,
+      charOffset: 0,
+      // 外观一律空 + hasVisual=false（见方法注释）
+      fontName: '',
+      fontPath: '',
+      fontWeight: 0,
+      fontColor: '',
+      themeColor: '',
+      themeBgImg: '',
+      nightMode: false,
+      flipMode: '',
+      bgJson: '',
+      bookmarks: bookmarksJson,
+      // PDF 页里看不到皮肤，带过去只会平白改对端阅读器的外观 ⇒ 不带
+      skin: '',
+      skinSig: '',
+      hasVisual: false,
+      pdfPage: page,
+      pdfPageCount: pageCount,
+      sessionId: '',
+      listenMode: false
+    };
+    ContinueBridge.publish(p);
+    hilog.info(DOMAIN, TAG, 'publishPdf: book=%{public}s page=%{public}d/%{public}d bm=%{public}d bytes',
+      bookName, page, pageCount, bookmarksJson.length);
+  }
+
   /** 源端：把阅读态灌进 `wantParam`（不含 sessionId，那个由 createSession 补） */
   static fillWantParam(wantParam: Record<string, Object>): ContinuePayload | null {
     const p: ContinuePayload | null = ContinueBridge.live();
@@ -283,6 +358,12 @@ export class ContinueBridge {
     wantParam[pre + 'NightMode'] = p.nightMode;
     wantParam[pre + 'FlipMode'] = p.flipMode;
     wantParam[pre + 'BgJson'] = p.bgJson;
+    wantParam[pre + 'Bm'] = p.bookmarks;
+    wantParam[pre + 'Skin'] = p.skin;
+    wantParam[pre + 'SkinSig'] = p.skinSig;
+    wantParam[pre + 'Visual'] = p.hasVisual;
+    wantParam[pre + 'PdfPage'] = p.pdfPage;
+    wantParam[pre + 'PdfPages'] = p.pdfPageCount;
     wantParam[pre + 'Listen'] = p.listenMode;
     hilog.info(DOMAIN, TAG,
       'fillWantParam: book=%{public}s spine=%{public}d node=%{public}d char=%{public}d domPos=%{public}s listen=%{public}s',
@@ -457,6 +538,14 @@ export class ContinueBridge {
       nightMode: ContinueBridge.bool(params[pre + 'NightMode']),
       flipMode: ContinueBridge.str(params[pre + 'FlipMode']),
       bgJson: ContinueBridge.str(params[pre + 'BgJson']),
+      bookmarks: ContinueBridge.str(params[pre + 'Bm']),
+      skin: ContinueBridge.str(params[pre + 'Skin']),
+      skinSig: ContinueBridge.str(params[pre + 'SkinSig']),
+      // ⚠️ 老版本源端不写这个键 ⇒ **默认 true**（维持"外观照旧同步"的老行为）；
+      //    只有明确写了 false（PDF 源端）才跳过外观。
+      hasVisual: params[pre + 'Visual'] === undefined ? true : ContinueBridge.bool(params[pre + 'Visual']),
+      pdfPage: ContinueBridge.num(params[pre + 'PdfPage']),
+      pdfPageCount: ContinueBridge.num(params[pre + 'PdfPages']),
       sessionId: ContinueBridge.str(params[pre + 'Session']),
       listenMode: ContinueBridge.bool(params[pre + 'Listen'])
     };
@@ -667,6 +756,12 @@ export class ContinueBridge {
         nightMode: p.nightMode === true,
         flipMode: typeof p.flipMode === 'string' ? p.flipMode : '',
         bgJson: typeof p.bgJson === 'string' ? p.bgJson : '',
+        bookmarks: typeof p.bookmarks === 'string' ? p.bookmarks : '',
+        skin: typeof p.skin === 'string' ? p.skin : '',
+        skinSig: typeof p.skinSig === 'string' ? p.skinSig : '',
+        hasVisual: p.hasVisual !== false,
+        pdfPage: typeof p.pdfPage === 'number' ? p.pdfPage : -1,
+        pdfPageCount: typeof p.pdfPageCount === 'number' ? p.pdfPageCount : 0,
         sessionId: typeof p.sessionId === 'string' ? p.sessionId : '',
         listenMode: p.listenMode === true
       };
