@@ -239,10 +239,16 @@ export default struct groupTypeComponent {
    */
   /**
    * `bookTypeNumber` 被外部改（返回手势 / IndexShelf 的隐私域视图归一化）⇒
-   * 回写 chip 三件套。旧注释写了"已加 @Watch"但字段上实际没有，导致
-   * 「内容变了、顶部 chip 还停旧格」的历史问题（隐私域退出恢复视图时也会命中）。
+   * 回写 chip 三件套。
+   *
+   * 2026-11-10 真机验收修（退出隐私后内容回分组、chip 却亮「全部」）：
+   * 进/出域时 `privacyModeOn` 与 `bookTypeNumber` 的 @Watch 到达顺序不保证。
+   * 旧写法在 `onBookTypeNumberChanged` 里遇到 privacyModeOn 仍为 true 就直接 return，
+   * `chipHighlightId` 停在上一次的值（2=全部）⇒ 随后 `onPrivacyChanged` 只重算下标、
+   * 不重算高亮基准 ⇒ 反查成「全部」。
+   * 现在两个回调都调用同一个 sync：先按当前视图重算 `chipHighlightId`，再算下标。
    */
-  onBookTypeNumberChanged(): void {
+  private syncChipWithView(): void {
     if (this.privacyModeOn) {
       this.chipSel = 0;
       return;
@@ -251,8 +257,12 @@ export default struct groupTypeComponent {
     this.chipSel = this.chipSelectedIndex();
   }
 
+  onBookTypeNumberChanged(): void {
+    this.syncChipWithView();
+  }
+
   onPrivacyChanged(): void {
-    this.chipSel = this.chipSelectedIndex();
+    this.syncChipWithView();
   }
 
   aboutToAppear(): void {
