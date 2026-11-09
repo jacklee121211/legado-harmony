@@ -1,4 +1,4 @@
-import { Haptics } from '../../../../../common/utils/Haptics';
+import { Haptics } from '../../../../../common/utils/Haptics';
 import bookGroupUtils from '../../../../../common/utils/bookGroupUtils'
 import { CountLabel } from '../../../../../common/shelf/CountLabel'
 import { NightMode } from '../../../../../common/utils/NightMode'
@@ -57,6 +57,12 @@ export default struct FolderInfoDialog{
   @Prop itemData:BookGroups
   @State pushReminder:boolean = false
   // v3.21：图标 symbol 化（SDK 符号表核实）——eye/eye_slash 随 show 状态在 build 里切换
+  /**
+   * 隐私域会话态订阅（2026-11-09 P3，设计 §4 长按差异）：隐私域按钮数组在
+   * aboutToAppear 重建——去掉「移动至」（id 3）与「解散分组」（id 7）
+   * （归属操作只属正常域，用户拍板）；置顶/封面/隐藏恢复/删除保留。
+   */
+  @StorageProp('privacyModeOn') isPrivacyMode: boolean = false
   @State buttonListInfo:buttonList[] = [
     new buttonList(1,'重命名',$r('sys.symbol.square_and_pencil')),
     new buttonList(2,'置顶',$r('sys.symbol.pin')),
@@ -87,6 +93,14 @@ export default struct FolderInfoDialog{
   @State private shareHint: string = ''
   private readonly SHARE_OWNER_FOLDER: string = 'folder-info'
   aboutToAppear(): void {
+    // ── 隐私域按钮差异化（2026-11-09 P3，设计 §4）─────────────────────────────
+    // 隐私域：去掉「移动至」（id 3）与「解散分组」（id 7）——归属操作只属正常域
+    //（用户拍板：恢复正常模式后移动/解散才不会出现矛盾）；其余保持原位。
+    // id 是语义键 ⇒ folderInfo() 的 switch 无需任何改动。
+    if (this.isPrivacyMode) {
+      this.buttonListInfo = this.buttonListInfo.filter(
+        (b: buttonList): boolean => b.id !== 3 && b.id !== 7);
+    }
     this.refreshBookCount()
     this.setupShare()
   }

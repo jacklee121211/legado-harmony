@@ -32,6 +32,7 @@ import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil'
 import ShelfPrefs from '../../../common/utils/ShelfPrefs'
 import { TestAccountDialog } from '../../../componets/myCenter/TestAccountDialog'
 import commonInputDialog from '../../../componets/common/commonInputDialog'
+import { PrivacyLock } from '../../../common/privacy/PrivacyLock'
 // ── 字号阶梯（2026-10-06 统一标准，见 FontConstants「语义阶梯」段；本页文字只取这四档）──
 import FontConstants from '../../../common/constants/FontConstants'
 // ── 按键翻页（2026-10-07 新增；2026-10-19 智控键翻页入口删除，只剩音量键）：订阅调度见 utils/ReaderKeyTurn.ets ──
@@ -287,8 +288,8 @@ export default struct MySetPage{
     this.rebuildInfoList()
     // 「自定义按钮名称」组（2026-11-09 隐私模式 P3）：构造时挂的是 `privacySetList` 本体
     //   （非空数组，无需重建），但 rightText 回填要在 Preferences 读后进行。
-    this.privacyTitleText =
-      PreferencesUtil.getSync('privacyTitle', '隐私模式') as string
+    // 回填走 PrivacyLock.title() 门面（含空值回落默认；读侧不绕过封装）
+    this.privacyTitleText = PrivacyLock.title()
     for (const r of this.privacySetList) {
       if (r.storageName === 'privacyTitle') {
         r.rightText = this.privacyTitleText
@@ -900,12 +901,13 @@ export default struct MySetPage{
             this.getUIContext().getPromptAction().showToast({ message: '名称不能为空' });
             return;
           }
-          this.privacyTitleText = t;
-          PreferencesUtil.putSync('privacyTitle', t);
-          AppStorage.setOrCreate('privacyTitle', t);
+          // 2026-11-09 复查修：改走 PrivacyLock.setTitle 唯一写点（设计 §1 单一通路；
+          //   旧写法直接 putSync + setOrCreate 绕过门面，属单通路违例）。
+          PrivacyLock.setTitle(t);
+          this.privacyTitleText = PrivacyLock.title();
           for (const r of this.privacySetList) {
             if (r.storageName === 'privacyTitle') {
-              r.rightText = t;
+              r.rightText = this.privacyTitleText;
             }
           }
           this.getUIContext().getPromptAction().showToast({ message: '已修改，书架立即生效' });

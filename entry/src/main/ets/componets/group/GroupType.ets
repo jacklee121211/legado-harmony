@@ -88,6 +88,12 @@ export default struct groupTypeComponent {
   // 2026-11-03（P10/L3）：openWorksCoverDialog（书单封面样式）已删除 —— 书单功能整体移除后无调用方。
   /** App 级夜间开关：只为触发重绘（取色走 `ShelfColors`），理由见 `IndexShelf` 同名字段 */
   @StorageLink(NightMode.KEY) nightOn: boolean = false
+  /**
+   * 隐私域会话态订阅（2026-11-09 P3 复查补）：`chipLabels()` 读 `PrivacyStore.isOn()`，
+   * 但方法调用框架不追踪 ⇒ 必须订阅本键才能在进/出域时**立即**把 chip 切成单项标题
+   * /切回三段（同一教训：skin 面板 layersRaw 孤儿变量——"渲染只读观察态"）。
+   */
+  @StorageProp('privacyModeOn') privacyModeOn: boolean = false
   // ★ 2026-10-11：主题颜色（与 IndexShelf.ets:164 同款），给"三横"图标跟随主题色用。
   @StorageProp(ThemeStorageKey.THEME) theme: ThemeItem = {} as ThemeItem
   @Link @Watch('changeRefresh')currentIndex: number
@@ -444,7 +450,8 @@ export default struct groupTypeComponent {
     // ── 隐私域（2026-11-09 P2/P3，设计 docs/隐私模式-立项设计 §4）──────────────
     // 隐私模式下整条 chip 变单项：显示隐私标题（用户可自定义）。数据口径已在
     // BooksDao.buildWhereClause 按 PrivacyStore.isOn() 切换，这里只管标题。
-    if (PrivacyStore.isOn()) {
+    // 2026-11-09 复查：改读观察态字段 this.privacyModeOn（渲染只读观察态规范）。
+    if (this.privacyModeOn) {
       return [PrivacyLock.title()];
     }
     const order: number[] = ShelfPrefs.getChipOrder()

@@ -176,7 +176,9 @@ export default struct IndexShelf {
    * 正常态：既有逻辑（分组管理只在分组态出现）+ 隐私模式入口。
    */
   private visibleMoreList(): IconTitleVo[] {
-    if (PrivacyStore.isOn()) {
+    // 2026-11-09 复查：改读观察态字段 this.privacyModeOn（渲染只读观察态规范），
+    // 不再直读 PrivacyStore.isOn()——否则进/出域不重渲染（GroupType/皮肤面板同教训）。
+    if (this.privacyModeOn) {
       return [
         new IconTitleVo(undefined, '批量管理', $r('sys.symbol.list_checkmark')),
         new IconTitleVo(undefined, '密码管理', $r('sys.symbol.lock')),
@@ -432,6 +434,12 @@ export default struct IndexShelf {
   @State bookImport: bookShelfImport[] = []
   // 主题颜色
   @StorageProp(ThemeStorageKey.THEME) theme: ThemeItem = {} as ThemeItem
+  /**
+   * 隐私域会话态订阅（2026-11-09 复查补）：`visibleMoreList()` 读 `PrivacyStore.isOn()`，
+   * 方法调用框架不追踪 ⇒ 不订阅则进/出域后菜单项不切换（同 GroupType/皮肤面板教训：
+   * 渲染只读观察态）。同时进入时为「批量管理」做域标记（批量管理页按域过滤需要时可用）。
+   */
+  @StorageProp('privacyModeOn') privacyModeOn: boolean = false
   // 2026-11-03（P13/B3）：「网址导入」dialogController 已删除 —— 2026-10-22 起书籍导入直接走 pickLocalBooks()，
   //   本 controller 全仓零 open（只声明不打开）。
   tabsController: TabsController = new TabsController();
@@ -795,6 +803,13 @@ export default struct IndexShelf {
         surface: surface,
         onClose: (): void => {
           controller.close()
+          // ⚠️ 2026-11-09 复查补：解锁成功 ⇒ 已进隐私域 ⇒ **必须刷一次书架数据**
+          //   （buildWhereClause 按 PrivacyStore 现读口径，但列表组件只在
+          //   ShelfRefresh/GroupEvents 信号到达时才重新查询——进域不发信号
+          //   列表会停留正常域书单。退出通道已带 books()，进域通道此前漏了。）
+          if (PrivacyStore.isOn()) {
+            ShelfRefresh.books()
+          }
         }
       }),
       autoCancel: false,

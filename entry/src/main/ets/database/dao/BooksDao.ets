@@ -292,26 +292,25 @@ class BooksDao {
     const bookGroup = param?.bookGroup;
     const whereClause: string[] = [];
 
-    // 2026-11-02：**隐藏分组里的书一律不出现在列表/计数里**（用户：隐藏组的书与计数全部排除）。
-    //   2026-11-03（P12/X5）：原来那条 `BooksDao.setHiddenGroupIds()` 遗留壳已删除，
-    //   调用方用 `bookGroupUtils.refreshHiddenGroupIds()` 刷真源即可（本类每次查询现读）。
-    // 2026-11-03（Ⅱ-2）：隐藏集合的**唯一所有者**是 GroupStore（本类只读）
+    // ── 隐私模式域过滤（2026-11-09 P1，2026-11-09 复查修 bug，唯一 WHERE 来源）────
+    // 设计（docs/隐私模式-立项设计 §1）：
+    //   正常域 = hide=0 的书 AND 不在隐藏分组子树；
+    //   隐私域 = (hide=1 的书) OR (隐藏分组子树里的书)，正常书不可见。
+    // ⚠️ 实现注意：hiddenIds 的 NOT IN **只属于正常域**——隐私域分支必须整体接管
+    //    可见性（`OR` 连接的复合条件不能与 `NOT IN` 直接 AND，否则隐藏组的书
+    //    `NOT IN` 与 `IN` 同时成立 ⇒ 永远查不出——自查发现的逻辑矛盾，已修）。
+    // 每次查询现读 PrivacyStore / GroupStore（与 hiddenIds 同模式，无缓存）。
+    // 域切换由 PrivacyStore.setMode 单点驱动；本类不做任何写操作。
     const hiddenIds: number[] = GroupStore.hiddenIds();
-    if (hiddenIds.length > 0) {
-      whereClause.push(`bookGroup NOT IN (${hiddenIds.join(',')})`);
-    }
-
-    // ── 隐私模式域过滤（2026-11-09 P1，唯一 WHERE 来源，设计 docs/隐私模式-立项设计 §1）──
-    // 每次查询现读 PrivacyStore（与 hiddenIds 同模式）：
-    //   正常域：隐藏书（hide=1）一律不可见 —— 最近/全部/搜索/计数全局生效（用户拍板 §10-2）；
-    //   隐私域：只看隐私内容（hide=1 的书 + 隐藏分组的书），正常书不可见。
-    // 注意：域切换由 PrivacyStore.setMode 单点驱动；本类不做任何写操作。
     if (PrivacyStore.isOn()) {
-      const privacyGroupIds: number[] = hiddenIds;
-      whereClause.push(`(hide = 1${privacyGroupIds.length > 0
-        ? ` OR bookGroup IN (${privacyGroupIds.join(',')})` : ''})`);
+      // 隐私域：hide=1 OR 隐藏分组子树；隐藏分组为空集时退化为纯 hide=1
+      whereClause.push(`(hide = 1${hiddenIds.length > 0
+        ? ` OR bookGroup IN (${hiddenIds.join(',')})` : ''})`);
     } else {
       whereClause.push('hide = 0');
+      if (hiddenIds.length > 0) {
+        whereClause.push(`bookGroup NOT IN (${hiddenIds.join(',')})`);
+      }
     }
 
     if (type !== undefined) {

@@ -396,6 +396,12 @@ export default struct BookContentRefresh {
   /** 子分组宫格列数：与书籍宫格同源（2026-11-01） */
   @StorageProp('currentBreakpoint') currentBreakpoint: string = 'sm'
   @StorageProp(ShelfPrefs.KEY_GRID_COLUMNS_STORAGE) userGridColumns: number = 0
+  /**
+   * 隐私域会话态订阅（2026-11-09 复查补）：底部「退出隐私模式」面包屑的显隐
+   * 读 `PrivacyStore.isOn()`，方法调用框架不追踪 ⇒ 必须订阅本键才能进/出域时
+   * 立即显隐（渲染只读观察态，同 GroupType.chip 教训）。
+   */
+  @StorageProp('privacyModeOn') privacyModeOn: boolean = false
   private folderColumns(): number {
     return ShelfPrefs.effectiveColumns(this.userGridColumns, this.currentBreakpoint)
   }
@@ -839,7 +845,7 @@ export default struct BookContentRefresh {
       }
       // ── 2026-11-09：隐私域「退出隐私模式」面包屑（P3，设计 §4 退出双通道②）──────
       // 贴右下（Stack BottomEnd）；点击弹确认框 ⇒ PrivacyStore.setMode(false) 回正常域。
-      if (PrivacyStore.isOn()) {
+      if (this.privacyModeOn) {
         Row() {
           Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.eye'))
