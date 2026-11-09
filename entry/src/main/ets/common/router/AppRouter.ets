@@ -219,6 +219,13 @@ export interface PdfRouteParam {
   bookData: Books;
   /** 一镜到底转场参数：书架点击时由 `ezCustomTransition.generateLongTakeParam()` 生成 */
   longTakeTransitionParam?: LongTakeTransitionParam;
+  /**
+   * 应用接续落点：**目标页**（0 基页码，2026-11-09 新增）。
+   * undefined / <0 = 不是接续进入，按本书持久化进度开卷。
+   * ⚠️ 一次性：`PdfViewerPage.aboutToAppear` 读走后就地清成 undefined（重建不重放），
+   *    与文本阅读页 `consumeContinueParams()` 同一口径。
+   */
+  continuePdfPage?: number;
 }
 
 /**

@@ -944,7 +944,13 @@ struct Main {
       continueNightMode: p.hasVisual ? p.nightMode : undefined,
       continueFlipMode: p.hasVisual ? p.flipMode : ''
     }
-    if (!ReaderEntry.open(this.getUIContext(), rp.bookData, { param: rp })) {
+    // ⚠️ PDF 书：`p.pdfPage >= 0` 才带落点（文本书的 payload 恒为 -1 ⇒ 不传）。
+    //    `ReaderEntry.prepare()` 会把 pdf 书路由到 PDF_VIEWER 并把页码塞进路由参数，
+    //    文本书照旧走 READER + `continueSpine`。
+    if (!ReaderEntry.open(this.getUIContext(), rp.bookData, {
+      param: rp,
+      continuePdfPage: p.pdfPage >= 0 ? p.pdfPage : undefined
+    })) {
       showMessage('打开失败：页面栈尚未就绪')
       this.continueHandled = false // 失败回滚：保留 pending，等新容器/下次 onPageShow 再试
       return
@@ -2850,7 +2856,7 @@ struct Main {
    */
   @Builder
   pdfLtContent(rp: PdfRouteParam) {
-    PdfViewerPage({ initParam: rp.bookData })
+    PdfViewerPage({ initParam: rp.bookData, routeRef: rp })
   }
 
   @Builder
@@ -2875,7 +2881,7 @@ struct Main {
             }
           })
         } else {
-          PdfViewerPage({ initParam: (param as PdfRouteParam).bookData })
+          PdfViewerPage({ initParam: (param as PdfRouteParam).bookData, routeRef: param as PdfRouteParam })
         }
       }
       .hideTitleBar(true)

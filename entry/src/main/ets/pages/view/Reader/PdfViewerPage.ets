@@ -25,7 +25,9 @@
  * ④ **设置面板取消**（用户拍板：PDF 里没意义），夜间直接放 dock。
  */
 import BookmarkPorts from '../../../common/reader/BookmarkPorts';
-import AppRouter from '../../../common/router/AppRouter';
+import ContinueBookmarks from '../../../common/reader/ContinueBookmarks';
+import { ContinueBridge } from '../../../common/utils/ContinueBridge';
+import AppRouter, { PdfRouteParam } from '../../../common/router/AppRouter';
 import { common } from '@kit.AbilityKit';
 import { PdfView, pdfService, pdfViewManager } from '@kit.PDFKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -92,6 +94,19 @@ export default struct PdfViewerPage {
   private controller: pdfViewManager.PdfController = new pdfViewManager.PdfController();
   private loaded: boolean = false;
   private disposed: boolean = false;
+  /**
+   * 路由参数**对象引用**（普通字段 ⇒ 不做深拷贝，与 `ReaderPage3.initParam` 同一手法）。
+   * 唯一用途：接续落点 `continuePdfPage` 的**一次性消费**（读走即清 ⇒ 重建不重放）。
+   */
+  routeRef: PdfRouteParam = { bookData: new Books() };
+  /** 本次开卷的落点页（-1 = 无接续落点 ⇒ 按本书持久化进度开卷） */
+  private bootPage: number = -1;
+  /** 接续 · 本书书签便携快照（同 `ReaderPage3.continueBookmarksJson`） */
+  private continueBookmarksJson: string = '';
+  /** 接续 · 会话令牌（与文本阅读页同一对 open/close，带代际校验） */
+  private continueSessionToken: number = -1;
+  /** 接续 · 上次已发布的页码（去重：同一页不重复写 AppStorage） */
+  private continuePublishedPage: number = -1;
 
   aboutToAppear(): void {
     // 参数由父级 NavDestination 注入（`@Prop initParam`），不再走 router.getParams
@@ -109,6 +124,12 @@ export default struct PdfViewerPage {
     this.infoWinAntiPeepShow =
       PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_ANTIPEEP, true) as boolean;
     AntiPeep.ensureInit(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    // ── 应用接续（2026-11-09）：落点一次性消费 + 声明"本页可接续" ─────────────
+    // 与文本阅读页同一对口：进入领令牌、销毁凭令牌关闸（折叠/重建时旧页晚到不会误关）。
+    this.consumeContinuePage();
+    this.continueSessionToken = ContinueBridge.openReaderSession(
+      this.getUIContext().getHostContext() as common.UIAbilityContext);
+    this.refreshContinueBookmarks();
     this.open();
     this.refreshBookmarkState();
     this.startInfoTicker();
@@ -125,6 +146,9 @@ export default struct PdfViewerPage {
     this.disposed = true;
     this.stopInfoTicker();
     this.saveProgress();
+    // 接续：离开 PDF 页 ⇒ 关闸（只关开关、不删阅读态，口径同 ReaderPage3）
+    ContinueBridge.closeReaderSession(this.getUIContext().getHostContext() as common.UIAbilityContext,
+      this.continueSessionToken);
     this.releaseThumbs();
     this.exitImmersive();
     if (this.loaded) {
@@ -184,10 +208,12 @@ export default struct PdfViewerPage {
     }
     const t0: number = Date.now();
     hilog.info(DOMAIN, TAG, 'open begin path=%{public}s', path);
-    let startPage: number = this.book.durChapterIndex ?? 0;
+    // 接续落点优先（`bootPage >= 0`），否则按本书持久化进度（`durChapterIndex` 存的就是页码）
+    let startPage: number = this.bootPage >= 0 ? this.bootPage : (this.book.durChapterIndex ?? 0);
     if (startPage < 0) {
       startPage = 0;
     }
+    hilog.info(DOMAIN, TAG, 'open startPage=%{public}d bootPage=%{public}d', startPage, this.bootPage);
     this.controller.loadDocument(path, '', startPage, (progress: number) => {
       this.loadingText = '正在打开 PDF… ' + Math.round(progress) + '%';
       return 0;
@@ -210,6 +236,8 @@ export default struct PdfViewerPage {
       // 页码跟踪：注册官方滚动监听（否则 pageIndex 永远停在打开时那一页 ⇒ 书签永远第 1 页）
       this.registerPageTracking();
       this.refreshBookmarkState();
+      // 接续：开卷成功即发布一次 ⇒ **刚打开就发起接续**也能带走正确页码
+      this.publishContinueState();
     }).catch((e: BusinessError) => {
       this.loading = false;
       this.errorMsg = 'PDF 打开失败：' + (e?.message ?? '未知错误');
@@ -277,6 +305,7 @@ export default struct PdfViewerPage {
     this.pageIndex = page;
     this.saveProgress();
     this.refreshBookmarkState();
+    this.publishContinueState();
     hilog.info(DOMAIN, TAG,
       'page -> %{public}d (api=%{public}d ratio=%{public}d offsetY=%{public}s pdfH=%{public}d viewH=%{public}d)',
       page, byApi, byRatio, p.offsetY.toFixed(4), Math.round(p.pdfHeight), Math.round(p.viewHeight));
@@ -320,8 +349,62 @@ export default struct PdfViewerPage {
       this.pageIndex = idx;
       this.saveProgress();
       this.refreshBookmarkState();
+      this.publishContinueState();
     } catch (e) {
       // 文档尚未就绪
+    }
+  }
+
+  /**
+   * 接续 · 落点**一次性消费**（2026-11-09）。
+   * `routeRef` 是 push 时那个参数对象的引用 ⇒ 就地抹掉等于改掉栈里那份，
+   * 重建（折叠展开 / 窗口重建）拿到的是已消费版本，不会把用户翻到的页顶回接续初始页。
+   */
+  private consumeContinuePage(): void {
+    const ref: PdfRouteParam = this.routeRef;
+    if (ref === undefined || ref === null) {
+      this.bootPage = -1;
+      return;
+    }
+    const p: number | undefined = ref.continuePdfPage;
+    if (p === undefined || p === null || p < 0) {
+      this.bootPage = -1;
+      return;
+    }
+    this.bootPage = Math.floor(p);
+    ref.continuePdfPage = undefined;
+    hilog.info(DOMAIN, TAG, 'consumeContinuePage: bootPage=%{public}d (one-shot)', this.bootPage);
+  }
+
+  /**
+   * 接续 · 发布"当前读到第几页"（源端）。
+   * 去重：同一页只写一次 `AppStorage`（每次翻页写一次，够用；`onContinue` 读的是这份快照）。
+   */
+  private publishContinueState(): void {
+    if (!this.loaded || this.pageIndex < 0) {
+      return;
+    }
+    if (this.pageIndex === this.continuePublishedPage) {
+      return;
+    }
+    this.continuePublishedPage = this.pageIndex;
+    ContinueBridge.publishPdf(this.book.bookName ?? '', this.book.bookUrl ?? '',
+      this.pageTitle(this.pageIndex), this.pageIndex, this.pageCount, this.continueBookmarksJson);
+  }
+
+  /** 接续 · 刷新本书书签便携快照（进书 + 加删书签后各一次） */
+  private async refreshContinueBookmarks(): Promise<void> {
+    const name: string = this.book.bookName ?? '';
+    if (name.length === 0) {
+      this.continueBookmarksJson = '';
+      return;
+    }
+    try {
+      const rows: BookmarkRow[] = await BookmarkPorts.list();
+      this.continueBookmarksJson = ContinueBookmarks.serialize(rows, name);
+    } catch (e) {
+      this.continueBookmarksJson = '';
+      hilog.warn(DOMAIN, TAG, 'refreshContinueBookmarks failed');
     }
   }
 
@@ -414,6 +497,8 @@ export default struct PdfViewerPage {
       if (this.dockPane === 2) {
         await this.loadBookmarkList();
       }
+      // 书签变动 ⇒ 接续快照跟着变（否则新加的书签要重进书才可能被带过去）
+      await this.refreshContinueBookmarks();
     } catch (e) {
       this.toast('书签操作失败');
     }
@@ -440,6 +525,7 @@ export default struct PdfViewerPage {
     await BookmarkPorts.removeByTime(time);
     await this.loadBookmarkList();
     await this.refreshBookmarkState();
+    await this.refreshContinueBookmarks();
     this.toast('已删除书签');
   }
 

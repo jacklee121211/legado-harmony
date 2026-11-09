@@ -47,6 +47,12 @@ export interface ReaderOpenOpts {
   coverWidth?: number
   /** 传给 `generateLongTakeParam(uiCtx, id, N)` 的 N：列表 **4**、宫格 **10**，默认 4 */
   longtakeCorner?: number
+  /**
+   * 应用接续的 PDF 落点（0 基页码，2026-11-09）。
+   * 只有 PDF 分支消费它；文本分支无视（文本落点走 `param.continueSpine`）。
+   * 见 `PdfRouteParam.continuePdfPage` 的一次性语义。
+   */
+  continuePdfPage?: number
 }
 
 /** `prepare()` 的产物：决定进哪个页 + 已带好一镜到底参数的路由参数 */
@@ -75,6 +81,10 @@ export class ReaderEntry {
     if (ReaderEntry.isPdfBook(book)) {
       out.isPdf = true
       const pp: PdfRouteParam = { bookData: book }
+      // 接续进 PDF：把页码落到路由参数上（一次性，见 PdfRouteParam.continuePdfPage）
+      if (opts?.continuePdfPage !== undefined && opts.continuePdfPage >= 0) {
+        pp.continuePdfPage = opts.continuePdfPage
+      }
       if (lt !== undefined) {
         pp.longTakeTransitionParam = lt
       }
