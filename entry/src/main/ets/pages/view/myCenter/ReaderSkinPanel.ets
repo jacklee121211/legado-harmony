@@ -6,7 +6,8 @@
  * · 阅读器皮肤 = **按元素**定义：正文区域 / 信息窗区域 / 顶部留白 / 底部留白，
  *   每个元素独立选「预制元素」（来自皮肤包库）或「自定义导入」（本机图片）或「无」；
  * · 元素只是穿在自己区域上的层，**整体背景永远跟随阅读器真实背景**（不冲突，真机已证）；
- * · 「预设方案」= 一键四元素整套换装（方便测试），与按元素选择并存，元素选择覆盖方案。
+ * · 「外观状态」两态（2026-11-12 用户拍板）：默认外观 / 自定义外观——任何参数修改自动切
+ *   自定义外观；「默认外观」= 全部重置。预设方案卡片行已下线（预设包待规范化后重加）。
  * 弹窗/按钮全部按 `docs/标准-弹窗与按钮统一规范.md`（@CustomDialog + DialogHost + 材质四件套
  * + Haptics.tap）。持久化：SkinStore 按元素选择表（`readerSkinElemSel`，PersistentStorage）；
  * 总开关 `SET_READER_SKIN_ON` 自动管理（2026-11-08 正式化：选择任意元素即开、
@@ -635,6 +636,8 @@ export struct ReaderSkinPanel {
   @StorageProp('readerSkinElemPosX') posXRaw: string = '{}'
   /** 大小百分比表（原始 JSON；统一总线，2026-11-12 接入观察，跃显大小滑条消费） */
   @StorageProp('readerSkinElemScale') scaleRaw: string = '{}'
+  /** 外观状态旗（原始值 '0'=默认外观 / '1'=自定义外观；统一总线，2026-11-12 接入观察） */
+  @StorageProp('readerSkinStateCustom') customRaw: string = '0'
 
   /** 图层观察态解析（1~4，缺省 1）——渲染唯一读法 */
   private layerOf(key: string): number {
@@ -890,6 +893,8 @@ export struct ReaderSkinPanel {
   private setLeanPos(pos: number): void {
     this.skinLeanPos = pos;
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_LEAN_POS, pos);
+    // 趴伏位置走 Preferences，不走 SkinStore setter ⇒ 旗子在面板补写（两态模型）
+    SkinStore.setCustomState(true);
     this.getUIContext().getPromptAction().showToast(
       { message: pos === 0 ? '跃显已放到信息窗上方' : '跃显已放到信息窗下方' });
   }
@@ -1391,19 +1396,24 @@ export struct ReaderSkinPanel {
     SkinStore.setElemSize(def.keys[0], this.sizeDwOf(def.keys[0]), dh);
   }
 
-  /** 一键整套方案：全部四组来自同一个包；'' = 清空四组并关总开关（= 完全恢复原版外观） */
-  private applyWholePack(packId: string): void {
+  /**
+   * 默认外观 = **全部重置**（2026-11-12 用户拍板口径）：清 6 元素选择 + 关边框 +
+   * 归零图层/微调/增高/横位/大小 + 平铺关 + 趴伏归"上方" + 关皮肤总开关 + 状态旗归 '0'。
+   * 顺序注意：applyPresetPack('') 内部 setElemSel 会触发 touchCustom（旗子翻 '1'），
+   * 旗子必须在**最后**显式写回 '0'。
+   */
+  private applyDefaultLook(): void {
     Haptics.tap();
-    if (packId === '') {
-      // 默认外观 = 清空选择 + 关总开关（原「启用阅读皮肤」开关语义并入此处）
-      SkinStore.applyPresetPack('');
-      PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, false);
-      this.getUIContext().getPromptAction().showToast({ message: '已恢复默认外观' });
-      return;
-    }
-    this.ensureOn();
-    SkinStore.applyPresetPack(packId);
-    this.getUIContext().getPromptAction().showToast({ message: '整套方案已应用，进阅读页生效' });
+    SkinStore.applyPresetPack('');
+    SkinStore.resetAllParams();
+    PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, false);
+    PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_TILE, false);
+    PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0);
+    this.skinTile = false;
+    this.skinLeanPos = 0;
+    SkinStore.setCustomState(false);
+    this.getUIContext().getPromptAction().showToast(
+      { message: '已恢复默认外观（全部参数已重置）' });
   }
 
   private openInfo(): void {
@@ -1434,47 +1444,6 @@ export struct ReaderSkinPanel {
 
   private subTextColor(): string {
     return NightMode.isDarkSurface() ? 'rgba(248, 249, 250, 0.45)' : 'rgba(0, 0, 0, 0.45)';
-  }
-
-  /** 预设方案卡（与主题色板瓦片同构） */
-  @Builder
-  packCard(id: string, name: string, previewColor: string, active: boolean) {
-    Column({ space: 8 }) {
-      Column() {
-        if (active) {
-          Text('使用中')
-            .fontSize(9)
-            .fontColor('#fff')
-            .backgroundColor('#ef4444')
-            .textAlign(TextAlign.Center)
-            .lineHeight(14)
-            .width(39)
-            .height(14)
-            .borderRadius({ topRight: 8, bottomLeft: 8 })
-            .position({ right: 0, top: 0 })
-        }
-      }
-      .width('100%')
-      .aspectRatio(167 / 77)
-      .constraintSize({ minHeight: 77 })
-      .borderRadius(8)
-      .backgroundColor(previewColor)
-      .border({
-        width: active ? 2 : 1,
-        color: active ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.15)'
-      })
-      Text(name)
-        .fontSize(14)
-        .height(22)
-        .lineHeight(22)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-    }
-    .width(140)
-    .onClick(() => {
-      this.applyWholePack(id)
-    })
   }
 
   /** 元素选择 chip（无 / 预制包名 / 自定义导入） */
@@ -1927,6 +1896,8 @@ export struct ReaderSkinPanel {
               Haptics.tap();
               this.skinTile = on;
               PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_TILE, on);
+              // 平铺开关走 Preferences，不走 SkinStore setter ⇒ 旗子在面板补写（两态模型）
+              SkinStore.setCustomState(true);
             })
         }
         .width('100%')
@@ -1934,9 +1905,12 @@ export struct ReaderSkinPanel {
         .borderRadius(12)
         .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
 
-        // ── 预设方案（一键整套）──────────────────────────────────────────────────
+        // ── 外观状态（2026-11-12 用户拍板：两态模型，取代"预设方案"卡片行）───────────
+        // 默认外观 = 全部重置（清选择 + 关边框 + 归零参数表 + 平铺/趴伏归默认 + 关总开关）；
+        // 任何参数写动作经 SkinStore.touchCustom（setter 内单点埋）自动切「自定义外观」，
+        // 平铺/趴伏两条 Preferences 路径由面板补写旗子；手动点「自定义外观」仅显示切换。
         Row() {
-          Text('预设方案')
+          Text('外观状态')
             .fontSize(15)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.textColor())
@@ -1950,22 +1924,18 @@ export struct ReaderSkinPanel {
         }
         .width('100%')
 
-        Scroll() {
-          Row({ space: 12 }) {
-            this.packCard('', '默认外观', NightMode.isDarkSurface() ? '#2A2D31' : '#ECEFF1',
-              SkinStore.elemSels().length === 0)
-            ForEach(SkinStore.visiblePacks(), (pack: SkinPack) => {
-              this.packCard(pack.id, pack.name, pack.previewColor ?? '#ECEFF1',
-                this.chipSelected([SkinElementKey.BAND_TOP], pack.id))
-            }, (pack: SkinPack) => pack.id + '_' + this.selsRaw)
-          }
-          .alignItems(VerticalAlign.Top)
+        Row({ space: 8 }) {
+          this.selChip('默认外观', this.customRaw !== '1', (): void => {
+            this.applyDefaultLook()
+          })
+          this.selChip('自定义外观', this.customRaw === '1', (): void => {
+            SkinStore.setCustomState(true);
+          })
+          Text('任何修改都会切到自定义外观；点「默认外观」= 全部重置')
+            .fontSize(10)
+            .fontColor(this.subTextColor())
         }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
         .width('100%')
-        .align(Alignment.Start)
 
         // ── 四元素独立选择 ──────────────────────────────────────────────────────
         // （预览入口 2026-11-12 改为右下角悬浮「预览」面包屑，见 build 尾部 overlay；

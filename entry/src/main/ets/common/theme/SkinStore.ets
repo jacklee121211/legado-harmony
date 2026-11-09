@@ -47,6 +47,9 @@ const SKIN_SCALE_KEY: string = 'readerSkinElemScale';
 /** AppStorage/PersistentStorage 键：信息窗·边框配置表（2026-11-10，JSON map：key → 配置对象） */
 const SKIN_BORDER_KEY: string = 'readerSkinElemBorder';
 
+/** AppStorage/PersistentStorage 键：外观状态旗（2026-11-12，'0'=默认外观 / '1'=自定义外观） */
+const SKIN_CUSTOM_FLAG_KEY: string = 'readerSkinStateCustom';
+
 /** 单元素素材库容量上限（2026-11-08 用户拍板：最多 5 张，1-5 排序，弹窗内删除，删除后自动前移补位） */
 export const SKIN_LIB_MAX: number = 5;
 
@@ -127,6 +130,7 @@ export class SkinStore {
     PersistentStorage.persistProp<string>(SKIN_POSX_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_SCALE_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_BORDER_KEY, '{}');
+    PersistentStorage.persistProp<string>(SKIN_CUSTOM_FLAG_KEY, '0');
     SkinStore.registerBuiltin(SkinStore.builtinCodePack());
     if (context !== undefined && context !== null) {
       SkinStore.appContext = context;
@@ -256,6 +260,7 @@ export class SkinStore {
    * 写后由 AppStorage 持久化链路自动落盘。）
    */
   static setElemSel(key: string, sel: SkinElemSel | null): void {
+    SkinStore.touchCustom();
     const arr: SkinElemSel[] = SkinStore.elemSels();
     const out: SkinElemSel[] = [];
     for (let i = 0; i < arr.length; i++) {
@@ -273,6 +278,9 @@ export class SkinStore {
    * 一键整套方案：把某个包的 五组元素 写进选择表（信息窗传统一个选择写 top+bottom 两个键，
    * 跃显单键；2026-11-07）。
    * packId = '' ⇒ 按键清空全部组（默认外观），不动其它键。
+   * ⚠️ 2026-11-12 用户拍板：**预设方案卡片行已下线**（将来按规范后的预设包重加），
+   * 本接口保留待用——届时需定义"填充是否带参数重置"契约；'' 分支当前由
+   * 面板「默认外观 = 全部重置」（applyDefaultLook）继续使用。
    */
   static applyPresetPack(packId: string): void {
     const keys: string[] = [
@@ -306,6 +314,44 @@ export class SkinStore {
   }
 
   // ══════════════════════════════════════════════════════════════════════════
+  // 外观状态旗（2026-11-12 用户拍板）：状态只有 默认外观 / 自定义外观 两态。
+  // '0' = 默认外观 / '1' = 自定义外观。任何参数写动作经 touchCustom 自动翻 '1'
+  // （单点埋在各 setter 内，防遗漏）；「默认外观 = 全部重置」完成后由面板显式写 '0'；
+  // Preferences 路径（等比平铺/趴伏位置）不走 SkinStore setter，由面板补写旗子。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 当前是否「自定义外观」态（面板渲染唯一读法） */
+  static isCustomState(): boolean {
+    return AppStorage.get<string>(SKIN_CUSTOM_FLAG_KEY) === '1';
+  }
+
+  /** 显式写状态旗（true = 自定义外观；false 仅「默认外观全重置」完成后调用） */
+  static setCustomState(custom: boolean): void {
+    AppStorage.setOrCreate<string>(SKIN_CUSTOM_FLAG_KEY, custom ? '1' : '0');
+  }
+
+  /** 参数写动作统一入口（各 setter 内调用）：自动切「自定义外观」 */
+  private static touchCustom(): void {
+    if (!SkinStore.isCustomState()) {
+      SkinStore.setCustomState(true);
+    }
+  }
+
+  /**
+   * 参数表全部归零（2026-11-12「默认外观 = 全部重置」口径）：图层/微调/增高/横位/大小
+   * 清空（缺 key = 各自默认值），边框整表清空（elemBorder 缺 key = 默认关）。
+   * 不碰选择表（面板配合 applyPresetPack('') 清）、呈现开关与状态旗（面板收口写）。
+   */
+  static resetAllParams(): void {
+    AppStorage.setOrCreate<string>(SKIN_LAYER_KEY, '{}');
+    AppStorage.setOrCreate<string>(SKIN_OFFSET_KEY, '{}');
+    AppStorage.setOrCreate<string>(SKIN_SIZE_KEY, '{}');
+    AppStorage.setOrCreate<string>(SKIN_POSX_KEY, '{}');
+    AppStorage.setOrCreate<string>(SKIN_SCALE_KEY, '{}');
+    AppStorage.setOrCreate<string>(SKIN_BORDER_KEY, '{}');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
   // 元素图层排布（2026-11-08 用户拍板）：五元素各设图层 1~4，**1=最顶**，默认全 1。
   // 同层冲突时按固定优先序渲染（SKIN_TIE_ORDER，SkinCore）：跃显 > 信息窗·传统 > 框 > 留白带
   // ⇒ 默认状态下信息窗/绝对显示区域皮肤覆盖在上下留白之上。
@@ -331,6 +377,7 @@ export class SkinStore {
 
   /** 写元素图层（越界收敛 1~4；只动本 key，不殃及其它元素） */
   static setElemLayer(key: string, layer: number): void {
+    SkinStore.touchCustom();
     let map = {} as Record<string, number>;
     const raw: string | undefined = AppStorage.get<string>(SKIN_LAYER_KEY);
     if (raw !== undefined && raw !== null && raw !== '') {
@@ -378,6 +425,7 @@ export class SkinStore {
 
   /** 写单元素偏移（越界收敛 ±50；只动本 key） */
   static setElemOffsetY(key: string, vp: number): void {
+    SkinStore.touchCustom();
     const map: Record<string, number> = SkinStore.elemOffsetYMap();
     map[key] = Math.max(-SkinStore.OFFSET_LIMIT_VP,
       Math.min(SkinStore.OFFSET_LIMIT_VP, Math.round(vp)));
@@ -502,6 +550,7 @@ export class SkinStore {
 
   /** 写元素尺寸增量（越界收敛；只动本 key） */
   static setElemSize(key: string, dw: number, dh: number): void {
+    SkinStore.touchCustom();
     const raw: string | undefined = AppStorage.get<string>(SKIN_SIZE_KEY);
     let map = {} as Record<string, SkinElemSize>;
     if (raw !== undefined && raw !== null && raw !== '') {
@@ -547,6 +596,7 @@ export class SkinStore {
 
   /** 写单元素横向位置（收敛 0~100；只动本 key） */
   static setElemPosX(key: string, pct: number): void {
+    SkinStore.touchCustom();
     const map: Record<string, number> = SkinStore.elemPosXMap();
     map[key] = Math.max(0, Math.min(100, Math.round(pct)));
     AppStorage.setOrCreate<string>(SKIN_POSX_KEY, JSON.stringify(map));
@@ -585,6 +635,7 @@ export class SkinStore {
 
   /** 写单元素大小百分比（收敛 −100~100；只动本 key） */
   static setElemScale(key: string, pct: number): void {
+    SkinStore.touchCustom();
     const map: Record<string, number> = SkinStore.elemScaleMap();
     map[key] = Math.max(-100, Math.min(100, Math.round(pct)));
     AppStorage.setOrCreate<string>(SKIN_SCALE_KEY, JSON.stringify(map));
@@ -637,6 +688,7 @@ export class SkinStore {
 
   /** 写元素边框配置（各字段收敛限值；只动本 key） */
   static setElemBorder(key: string, cfg: SkinElemBorder): void {
+    SkinStore.touchCustom();
     const raw: string | undefined = AppStorage.get<string>(SKIN_BORDER_KEY);
     let map = {} as Record<string, SkinElemBorder>;
     if (raw !== undefined && raw !== null && raw !== '') {
