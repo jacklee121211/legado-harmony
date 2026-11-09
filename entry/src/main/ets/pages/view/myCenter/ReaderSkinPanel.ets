@@ -15,10 +15,15 @@
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { Haptics } from '../../../common/utils/Haptics';
 import MySetConstants from '../../../common/constants/MySetConstants';
-import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio } from '../../../common/theme/SkinCore';
-import { SkinElemSel, SkinElemSize, SkinStore } from '../../../common/theme/SkinStore';
+import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio,
+  SKIN_BORDER_STYLE_SOLID, SKIN_BORDER_STYLE_DASHED,
+  SKIN_BORDER_WIDTH_MIN_VP, SKIN_BORDER_WIDTH_MAX_VP,
+  SKIN_BORDER_RADIUS_MIN_VP, SKIN_BORDER_RADIUS_MAX_VP } from '../../../common/theme/SkinCore';
+import { SkinElemBorder, SkinElemSel, SkinElemSize, SkinStore, SKIN_BORDER_DEFAULT } from '../../../common/theme/SkinStore';
+import { ReaderBgPalette } from '../Reader/ReaderBgPalette';
 import ImmersiveMaterialUtil, { MaterialColumnModifier } from '../../../common/utils/ImmersiveMaterialUtil';
 import UiMotion from '../../../common/utils/UiMotion';
 import { PreferencesUtil } from '@pura/harmony-utils';
@@ -42,7 +47,7 @@ struct SkinInfoDialog {
         .fontSize(18)
         .fontWeight(FontWeight.Bold)
 
-      Text('它只换阅读页的"外观层"：正文区边框、信息窗底板（传统=包裹 / 跃显=趴伏贴纸）、上下留白带。'
+      Text('它只换阅读页的"外观层"：正文区边框、信息窗（传统=包裹 / 边框=线框 / 跃显=趴伏小图标）、上下留白带。'
         + '每个元素可以单独选预制款式或导入本机图片，也可以选「无」＝那块透出阅读页真实背景。')
         .fontSize(14)
         .lineHeight(22)
@@ -248,6 +253,307 @@ struct SkinElementSpecDialog {
   }
 }
 
+/** 素材缩略图内容边界缓存（src → 裁好的 PixelMap；模块级，面板反复重建时免重复解码） */
+const SKIN_THUMB_CACHE: Map<string, image.PixelMap> = new Map();
+
+/**
+ * 求素材的「实际内容」PixelMap（2026-11-10 用户拍板：缩略图按实际内容大小统一显示，不按裁剪大小）：
+ * 解码（长边限 256px）→ readPixelsToBuffer 扫 alpha 通道求非透明内容 bbox → `PixelMap.crop`
+ * 只留内容部分。仅显示层裁剪，**文件不动**；纯不透明图（JPG，全图 alpha=255）与全透明图
+ * 都回落原图。⚠️ BGRA_8888 / RGBA_8888 两种字节序的 alpha 都在第 4 字节（index 3）⇒ 通用。
+ * 解码失败抛给调用方（缩略图组件回落旧口径 Cover 显示原图）。
+ */
+async function skinThumbContent(src: string): Promise<image.PixelMap> {
+  const cached: image.PixelMap | undefined = SKIN_THUMB_CACHE.get(src);
+  if (cached !== undefined && cached !== null) {
+    return cached;
+  }
+  const isrc: image.ImageSource = image.createImageSource(src);
+  const info: image.ImageInfo = await isrc.getImageInfo();
+  const cap: number = 256;
+  const scale: number = Math.min(1, cap / Math.max(info.size.width, info.size.height));
+  const want: image.Size = {
+    width: Math.max(1, Math.round(info.size.width * scale)),
+    height: Math.max(1, Math.round(info.size.height * scale))
+  };
+  const opt: image.DecodingOptions = { desiredSize: want };
+  const pm: image.PixelMap = await isrc.createPixelMap(opt);
+  const pi: image.ImageInfo = await pm.getImageInfo();
+  const w: number = pi.size.width;
+  const h: number = pi.size.height;
+  const buf: ArrayBuffer = new ArrayBuffer(w * h * 4);
+  await pm.readPixelsToBuffer(buf);
+  const bytes: Uint8Array = new Uint8Array(buf);
+  // 扫 alpha 求内容 bbox（阈值 8：滤掉抗锯齿半透明噪点）
+  let minX: number = w;
+  let minY: number = h;
+  let maxX: number = -1;
+  let maxY: number = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (bytes[(y * w + x) * 4 + 3] > 8) {
+        if (x < minX) {
+          minX = x;
+        }
+        if (x > maxX) {
+          maxX = x;
+        }
+        if (y < minY) {
+          minY = y;
+        }
+        if (y > maxY) {
+          maxY = y;
+        }
+      }
+    }
+  }
+  if (maxX < 0) {
+    SKIN_THUMB_CACHE.set(src, pm);
+    return pm;
+  }
+  const bw: number = maxX - minX + 1;
+  const bh: number = maxY - minY + 1;
+  if (bw >= w * 0.98 && bh >= h * 0.98) {
+    // 内容几乎铺满 = 无透明边可裁（JPG 常态），直接用原图
+    SKIN_THUMB_CACHE.set(src, pm);
+    return pm;
+  }
+  const region: image.Region = { x: minX, y: minY, size: { width: bw, height: bh } };
+  // ⚠️ SDK 证据（@ohos.multimedia.image.d.ts:5669，@since 9）：`crop(region): Promise<void>`
+  // 是**就地裁剪**——裁的是 pm 自己，不返回新图（CropEditorDialog 同款用法）
+  await pm.crop(region);
+  SKIN_THUMB_CACHE.set(src, pm);
+  return pm;
+}
+
+/**
+ * 素材库缩略图（2026-11-10 改版）：按「实际内容」显示——异步取内容边界 PixelMap 后
+ * 统一方格 Contain 等比显示（内容完整可见、不被元素裁剪形状截断）；解码中显示占位灰块、
+ * 失败回落旧口径（原图 Cover）。选中描边沿用旧样式。
+ */
+@Component
+struct SkinLibThumb {
+  /** 素材 file:// 路径 */
+  @Prop src: string = ''
+  /** 是否当前选中（描边加粗变深） */
+  @Prop selected: boolean = false
+  @State private pm: image.PixelMap | null = null
+  @State private failed: boolean = false
+
+  aboutToAppear(): void {
+    skinThumbContent(this.src).then((p: image.PixelMap): void => {
+      this.pm = p;
+    }).catch((_e: Object): void => {
+      this.failed = true;
+    });
+  }
+
+  build() {
+    if (this.pm !== null) {
+      Image(this.pm)
+        .width(40)
+        .height(40)
+        .borderRadius(8)
+        .objectFit(ImageFit.Contain)
+        .draggable(false)
+        .border({
+          width: this.selected ? 2 : 1,
+          color: this.selected ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.15)'
+        })
+    } else if (this.failed) {
+      // 解码失败兜底：旧口径（原图中心裁剪）
+      Image(this.src)
+        .width(40)
+        .height(40)
+        .borderRadius(8)
+        .objectFit(ImageFit.Cover)
+        .draggable(false)
+        .border({
+          width: this.selected ? 2 : 1,
+          color: this.selected ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.15)'
+        })
+    } else {
+      Column()
+        .width(40)
+        .height(40)
+        .borderRadius(8)
+        .backgroundColor('rgba(0,0,0,0.06)')
+        .border({ width: 1, color: 'rgba(0,0,0,0.15)' })
+    }
+  }
+}
+
+/**
+ * 边框线色取色弹窗（2026-11-10 用户拍板）：@CustomDialog + DialogHost 唯一出口
+ * （结构与 SkinElementSpecDialog 同款：options 给 systemMaterial，组件内不再画背板）。
+ * 内嵌 `ReaderBgPalette`（无极调色盘）+ R/G/B 三条滑条 + 不透明度滑条（0~100），
+ * 「保存」组合成 #AARRGGBB 回调（00 = 全透明 / FF = 不透明）；草稿态本地 @State，取消即丢弃。
+ */
+@CustomDialog
+struct SkinBorderColorDialog {
+  controller?: CustomDialogController
+  /** 初始色（#AARRGGBB / #RRGGBB） */
+  initColor: string = '#80B0AFA8'
+  onConfirm: (color: string) => void = (_c: string): void => {}
+  @State private dr: number = 176
+  @State private dg: number = 175
+  @State private db: number = 168
+  /** 不透明度（0~100 百分比；存储时换算成 #AA） */
+  @State private da: number = 50
+
+  aboutToAppear(): void {
+    const c: string = this.initColor;
+    if (c.startsWith('#') && (c.length === 7 || c.length === 9)) {
+      const body: string = c.substring(c.length - 6);
+      const aHex: string = c.length === 9 ? c.substring(1, 3) : 'FF';
+      const r: number = parseInt(body.substring(0, 2), 16);
+      const g: number = parseInt(body.substring(2, 4), 16);
+      const b: number = parseInt(body.substring(4, 6), 16);
+      const a: number = parseInt(aHex, 16);
+      if (!isNaN(r)) {
+        this.dr = r;
+      }
+      if (!isNaN(g)) {
+        this.dg = g;
+      }
+      if (!isNaN(b)) {
+        this.db = b;
+      }
+      if (!isNaN(a)) {
+        this.da = Math.round(a / 255 * 100);
+      }
+    }
+  }
+
+  private hex2(n: number): string {
+    const v: number = Math.max(0, Math.min(255, Math.round(n)));
+    const s: string = v.toString(16);
+    return s.length < 2 ? '0' + s : s;
+  }
+
+  private draftHex(): string {
+    return '#' + this.hex2(this.da / 100 * 255) + this.hex2(this.dr)
+      + this.hex2(this.dg) + this.hex2(this.db);
+  }
+
+  @Builder
+  private sliderRow(label: string, value: number, maxV: number, onSet: (v: number) => void) {
+    Row({ space: 6 }) {
+      Text(label)
+        .fontSize(12)
+        .width(24)
+        .fontColor($r('app.color.color_black_65'))
+      Slider({ value: value, min: 0, max: maxV, step: 1, style: SliderStyle.InSet })
+        .selectedColor('#007DFF')
+        .blockSize({ width: 20, height: 20 })
+        .width('100%')
+        .showTips(false)
+        .onChange((v: number, _mode: SliderChangeMode) => {
+          Haptics.tick();
+          onSet(Math.round(v));
+        })
+      Text(String(value))
+        .fontSize(12)
+        .width(30)
+        .textAlign(TextAlign.End)
+        .fontColor($r('app.color.color_black_65'))
+    }
+  }
+
+  build() {
+    Column({ space: 14 }) {
+      Text('边框线色')
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.color_black_88'))
+
+      Row({ space: 10 }) {
+        Column()
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .backgroundColor(this.draftHex())
+          .borderWidth(1)
+          .borderColor('rgba(0,0,0,0.25)')
+        Text(this.draftHex())
+          .fontSize(13)
+          .fontColor($r('app.color.color_black_88'))
+        Blank()
+        Text('不透明度 0~100')
+          .fontSize(11)
+          .fontColor($r('app.color.color_black_45'))
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 14 }) {
+        ReaderBgPalette({
+          paletteR: this.dr,
+          paletteG: this.dg,
+          paletteB: this.db,
+          onPick: (r: number, g: number, b: number): void => {
+            this.dr = r;
+            this.dg = g;
+            this.db = b;
+          },
+          onCommit: (): void => {
+            // 抬手不落盘 —— 确认权在「保存」（与 ReaderCustomColorBlock 同口径）
+          }
+        })
+        Column({ space: 4 }) {
+          this.sliderRow('R', this.dr, 255, (v: number): void => {
+            this.dr = v;
+          })
+          this.sliderRow('G', this.dg, 255, (v: number): void => {
+            this.dg = v;
+          })
+          this.sliderRow('B', this.db, 255, (v: number): void => {
+            this.db = v;
+          })
+        }
+        .layoutWeight(1)
+        .height(116)
+        .justifyContent(FlexAlign.SpaceBetween)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+
+      this.sliderRow('不透明度', this.da, 100, (v: number): void => {
+        this.da = v;
+      })
+
+      Row({ space: 12 }) {
+        Button('取消')
+          .fontSize(14)
+          .fontColor($r('app.color.color_black_88'))
+          .backgroundColor('rgba(0,0,0,0.08)')
+          .borderRadius(20)
+          .height(40)
+          .layoutWeight(1)
+          .onClick(() => {
+            Haptics.tap();
+            DialogHost.closeCurrent();
+          })
+        Button('保存')
+          .fontSize(14)
+          .fontColor(Color.White)
+          .backgroundColor('#007DFF')
+          .borderRadius(20)
+          .height(40)
+          .layoutWeight(1)
+          .onClick(() => {
+            Haptics.tap();
+            this.onConfirm(this.draftHex());
+          })
+      }
+      .width('100%')
+    }
+    .padding(20)
+    .width('100%')
+    .alignItems(HorizontalAlign.Center)
+  }
+}
+
 /** 元素规格说明数据（规格方法 + 生图提示词模板；只给方法不给例子，防侵权） */
 interface SkinSpec {
   title: string;
@@ -259,6 +565,8 @@ interface SkinSpec {
 interface SkinGroupDef {
   title: string;
   keys: string[];
+  /** 组形态（缺省 = asset 素材选择制）；'border' = 信息窗·边框（配置制：线型/粗细/颜色，无素材行） */
+  kind?: string;
 }
 
 /**
@@ -266,11 +574,22 @@ interface SkinGroupDef {
  * ⚠️ 独立子组件持有自己的输入文本状态 —— 父面板 ForEach 的 key **不含**偏移值
  * （否则每敲一个字符整卡重建、输入框丢焦点，2026-11-05 弹窗同类的教训）。
  * 提交收敛 ±50vp；0 = 元素原位，正 = 下移（渲染层 skinOffY 消费）。
+ * 2026-11-10 扩展：min/max/stepSize/showInput 四个可选参数（默认值 = 原行为，存量调用零影响）——
+ * 信息窗·边框的线粗/圆角用「纯步进」（showInput=false）：那两张卡片的 key 含 bordersRaw，
+ * 输入框逐字符提交会触发整卡重建丢焦点（同一教训），小值域用 −/+ 点按即可。
  */
 @Component
 struct OffsetStepper {
   /** 初始值（vp） */
   @Prop value: number = 0
+  /** 收敛下限（默认 -50，存量行为不变） */
+  @Prop min: number = -50
+  /** 收敛上限（默认 50，存量行为不变） */
+  @Prop max: number = 50
+  /** 单步步长（默认 1，存量行为不变） */
+  @Prop stepSize: number = 1
+  /** 是否显示直接输入框（默认 true；false = 纯 −/+ 步进 + 数值展示） */
+  @Prop showInput: boolean = true
   /** 提交回调（必填形参 + 默认空实现，规避 ArkTS「可选函数形参误判」坑） */
   onCommit: (v: number) => void = (_v: number): void => {}
   @State private text: string = '0'
@@ -280,12 +599,12 @@ struct OffsetStepper {
   }
 
   private clampV(n: number): number {
-    return Math.max(-50, Math.min(50, Math.round(n)));
+    return Math.max(this.min, Math.min(this.max, Math.round(n)));
   }
 
   private step(delta: number): void {
     const cur: number = parseInt(this.text, 10);
-    const v: number = this.clampV((isNaN(cur) ? 0 : cur) + delta);
+    const v: number = this.clampV((isNaN(cur) ? 0 : cur) + delta * this.stepSize);
     this.text = String(v);
     this.onCommit(v);
   }
@@ -302,21 +621,30 @@ struct OffsetStepper {
           Haptics.tap();
           this.step(-1);
         })
-      TextInput({ text: this.text })
-        .width(58)
-        .height(28)
-        .fontSize(12)
-        .textAlign(TextAlign.Center)
-        .padding({ left: 4, right: 4 })
-        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)')
-        .borderRadius(8)
-        .onChange((v: string) => {
-          this.text = v;
-          const n: number = parseInt(v, 10);
-          if (!isNaN(n)) {
-            this.onCommit(this.clampV(n));
-          }
-        })
+      if (this.showInput) {
+        TextInput({ text: this.text })
+          .width(58)
+          .height(28)
+          .fontSize(12)
+          .textAlign(TextAlign.Center)
+          .padding({ left: 4, right: 4 })
+          .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)')
+          .borderRadius(8)
+          .onChange((v: string) => {
+            this.text = v;
+            const n: number = parseInt(v, 10);
+            if (!isNaN(n)) {
+              this.onCommit(this.clampV(n));
+            }
+          })
+      } else {
+        Text(this.text)
+          .fontSize(12)
+          .textAlign(TextAlign.Center)
+          .width(34)
+          .height(28)
+          .fontColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.85)' : 'rgba(0,0,0,0.75)')
+      }
       Text('+')
         .fontSize(14)
         .fontColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.72)' : 'rgba(0,0,0,0.62)')
@@ -370,6 +698,10 @@ export struct ReaderSkinPanel {
   @StorageProp('readerSkinElemOffsetY') offsetsRaw: string = '{}'
   /** 增宽/增高表（原始 JSON；统一总线，2026-11-08 接入观察） */
   @StorageProp('readerSkinElemSize') sizesRaw: string = '{}'
+  /** 信息窗·边框配置表（原始 JSON；统一总线，2026-11-10 接入观察） */
+  @StorageProp('readerSkinElemBorder') bordersRaw: string = '{}'
+  /** 横向位置表（原始 JSON；统一总线，2026-11-10 接入观察，跃显滑条消费） */
+  @StorageProp('readerSkinElemPosX') posXRaw: string = '{}'
 
   /** 图层观察态解析（1~4，缺省 1）——渲染唯一读法 */
   private layerOf(key: string): number {
@@ -426,6 +758,48 @@ export struct ReaderSkinPanel {
       return 0;
     }
   }
+  /** 边框配置观察态解析（缺省 = 默认配置）——渲染唯一读法（SkinStore.elemBorder 同口径收敛） */
+  private borderOf(key: string): SkinElemBorder {
+    const d: SkinElemBorder = SKIN_BORDER_DEFAULT;
+    const out: SkinElemBorder = {
+      on: d.on, style: d.style, widthVp: d.widthVp, color: d.color, radiusVp: d.radiusVp
+    };
+    try {
+      const map = JSON.parse(this.bordersRaw) as Record<string, SkinElemBorder>;
+      const v: SkinElemBorder | undefined = map[key];
+      if (v === undefined || v === null) {
+        return out;
+      }
+      out.on = v.on === true;
+      out.style = v.style === SKIN_BORDER_STYLE_DASHED
+        ? SKIN_BORDER_STYLE_DASHED : SKIN_BORDER_STYLE_SOLID;
+      out.widthVp = typeof v.widthVp === 'number'
+        ? Math.max(SKIN_BORDER_WIDTH_MIN_VP, Math.min(SKIN_BORDER_WIDTH_MAX_VP, Math.round(v.widthVp)))
+        : out.widthVp;
+      out.color = typeof v.color === 'string' && v.color.length > 0 ? v.color : out.color;
+      out.radiusVp = typeof v.radiusVp === 'number'
+        ? Math.max(SKIN_BORDER_RADIUS_MIN_VP, Math.min(SKIN_BORDER_RADIUS_MAX_VP, Math.round(v.radiusVp)))
+        : out.radiusVp;
+      return out;
+    } catch (e) {
+      return out;
+    }
+  }
+
+  /** 横向位置观察态解析（0~100%，缺省 50 居中）——渲染唯一读法 */
+  private posXOf(key: string): number {
+    try {
+      const map = JSON.parse(this.posXRaw) as Record<string, number>;
+      const v: number | undefined = map[key];
+      if (v === undefined || v === null) {
+        return 50;
+      }
+      return Math.max(0, Math.min(100, Math.round(v)));
+    } catch (e) {
+      return 50;
+    }
+  }
+
   /** 手势条高度：滚动内容底部让位悬浮 dock（2026-11-06 用户反馈「底部留白卡到 dock 点不到」） */
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0
 
@@ -435,25 +809,33 @@ export struct ReaderSkinPanel {
     this.skinLeanPos = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number;
   }
 
-  /** 元素组定义（信息窗拆「传统=包裹」与「跃显=趴伏」两行，2026-11-07；传统一组写 top+bottom 两键） */
+  /** 元素组定义（信息窗拆「传统=包裹」「边框=线框」「跃显=趴伏」三行，2026-11-10；传统一组写 top+bottom 两键） */
   private groups(): SkinGroupDef[] {
     return [
       { title: '正文区域', keys: [SkinElementKey.TEXT_FRAME] },
       { title: '信息窗·传统（包裹）', keys: [SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM] },
+      { title: '信息窗·边框', keys: [SkinElementKey.INFOBAR_BORDER], kind: 'border' },
       { title: '信息窗·跃显（趴伏）', keys: [SkinElementKey.INFOBAR_LEAN] },
       { title: '顶部留白', keys: [SkinElementKey.BAND_TOP] },
       { title: '底部留白', keys: [SkinElementKey.BAND_BOTTOM] }
     ];
   }
 
-  /** 是否信息窗家族组（传统 + 跃显；设置关信息窗时一并禁用） */
+  /** 是否信息窗家族组（传统 + 边框 + 跃显；设置关信息窗时一并禁用） */
   private isInfoDef(def: SkinGroupDef): boolean {
-    return def.keys[0] === SkinElementKey.INFOBAR_BG_TOP || def.keys[0] === SkinElementKey.INFOBAR_LEAN;
+    return def.keys[0] === SkinElementKey.INFOBAR_BG_TOP
+      || def.keys[0] === SkinElementKey.INFOBAR_BORDER
+      || def.keys[0] === SkinElementKey.INFOBAR_LEAN;
   }
 
   /** 是否跃显组（唯一单键的信息窗组，带趴伏位置切换） */
   private isLeanDef(def: SkinGroupDef): boolean {
     return def.keys[0] === SkinElementKey.INFOBAR_LEAN;
+  }
+
+  /** 是否边框组（配置型：无素材 chips/素材库行，走 borderSection 专属渲染） */
+  private isBorderDef(def: SkinGroupDef): boolean {
+    return def.keys[0] === SkinElementKey.INFOBAR_BORDER;
   }
 
   /** 元素规格（2026-11-08 用户拍板）：画布口径 + 生图提示词模板（只给方法，不给例子） */
@@ -487,16 +869,30 @@ export struct ReaderSkinPanel {
           + '其余透明。禁止实心胶囊色块。'
       };
     }
+    if (k === SkinElementKey.INFOBAR_BORDER) {
+      return {
+        title: '信息窗 · 边框 · 规格说明',
+        spec: '用途：围绕信息窗一圈的线框装饰（可选实线/虚线），与传统底板（包裹）、跃显（趴伏）'
+          + '可同时开启或单独开启。\n'
+          + '可调：线型（实线/虚线）、线粗（1~10vp）、圆角（0~50vp，0 = 直角）、'
+          + '线色（色盘 + 不透明度 0~100，透明度 40~70 线稿质感最自然，不易压字）。\n'
+          + '渲染范围：与信息窗底板同宽（正文区宽左右外扩约 16vp）、高度为信息窗行高，'
+          + '支持增宽/增高/上下微调/图层。\n'
+          + '本元素是纯配置线框（code 通道），不需要生成图片素材。',
+        prompt: '（本元素为纯配置线框，无需生成图片素材——直接在面板调线型/粗细/颜色即可。）'
+      };
+    }
     if (k === SkinElementKey.INFOBAR_LEAN) {
       return {
         title: '信息窗 · 跃显（趴伏） · 规格说明',
-        spec: '用途：不包裹信息窗的趴伏小贴纸——素材底缘贴住信息窗边缘，'
-          + '看起来像趴在信息窗上打盹的小家伙（可选趴在上方或下方）。\n'
-          + '画布：横版，宽高比 5:1（推荐 1200×240），透明底 PNG。\n'
-          + '构图：趴伏主体贴住画面底缘、头部微微抬起；无框、无描边、无背景、无影子；'
-          + '简洁扁平线稿风。导入时自动按 5:1 中心裁剪，主体请放低、放满。',
-        prompt: '趴伏小[主体]贴纸，比例5:1，透明背景，扁平简洁线稿风格，[配色]。'
-          + '身体贴住画面底缘，头部微微抬起，像趴在桌沿上打盹。无背景、无框、无影子。'
+        spec: '用途：不包裹信息窗的趴伏小图标——图标底缘贴住信息窗边缘（可选趴在上方或下方），'
+          + '横向位置用滑条随意调，想放左放右放中间都行。\n'
+          + '画布：正方形，比例 1:1（推荐 480×480），透明底 PNG。\n'
+          + '构图：主体完整可辨、居中或贴底缘；无框、无描边、无背景、无影子；简洁扁平线稿风。\n'
+          + '导入时按 1:1 框选（框得越紧，屏上图标显得越大）；渲染边长固定约 48vp，'
+          + '素材库缩略图按实际内容显示（透明边自动裁掉）。',
+        prompt: '正方形小[主体]贴纸，比例1:1，透明背景，扁平简洁线稿风格，[配色]。'
+          + '主体完整居中或贴住底缘，像趴在桌沿上打盹。无背景、无框、无影子。'
       };
     }
     if (k === SkinElementKey.BAND_TOP || k === SkinElementKey.BAND_BOTTOM) {
@@ -548,6 +944,75 @@ export struct ReaderSkinPanel {
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_LEAN_POS, pos);
     this.getUIContext().getPromptAction().showToast(
       { message: pos === 0 ? '跃显已放到信息窗上方' : '跃显已放到信息窗下方' });
+  }
+
+  // ── 信息窗·边框（2026-11-10 用户拍板）：配置型元素，写入口统一走 SkinStore.setElemBorder ──
+
+  /** 边框启用开关（on = false 不渲染，默认关；与传统底板/跃显相互独立可同开） */
+  private setBorderOn(def: SkinGroupDef, on: boolean): void {
+    const c: SkinElemBorder = this.borderOf(def.keys[0]);
+    SkinStore.setElemBorder(def.keys[0], {
+      on: on, style: c.style, widthVp: c.widthVp, color: c.color, radiusVp: c.radiusVp
+    });
+    this.getUIContext().getPromptAction().showToast(
+      { message: on ? '边框已开启，进阅读页生效' : '边框已关闭，进阅读页生效' });
+  }
+
+  /** 边框线型（0 = 实线 / 1 = 虚线） */
+  private setBorderStyle(def: SkinGroupDef, style: number): void {
+    const c: SkinElemBorder = this.borderOf(def.keys[0]);
+    SkinStore.setElemBorder(def.keys[0], {
+      on: c.on, style: style, widthVp: c.widthVp, color: c.color, radiusVp: c.radiusVp
+    });
+  }
+
+  /** 边框线粗（vp，1~10；纯步进提交，不加 toast 防连点刷屏） */
+  private setBorderWidth(def: SkinGroupDef, widthVp: number): void {
+    const c: SkinElemBorder = this.borderOf(def.keys[0]);
+    SkinStore.setElemBorder(def.keys[0], {
+      on: c.on, style: c.style, widthVp: widthVp, color: c.color, radiusVp: c.radiusVp
+    });
+  }
+
+  /** 边框圆角（vp，0~50） */
+  private setBorderRadius(def: SkinGroupDef, radiusVp: number): void {
+    const c: SkinElemBorder = this.borderOf(def.keys[0]);
+    SkinStore.setElemBorder(def.keys[0], {
+      on: c.on, style: c.style, widthVp: c.widthVp, color: c.color, radiusVp: radiusVp
+    });
+  }
+
+  /** 边框线色（取色弹窗「保存」回调，#AARRGGBB） */
+  private applyBorderColor(def: SkinGroupDef, color: string): void {
+    const c: SkinElemBorder = this.borderOf(def.keys[0]);
+    SkinStore.setElemBorder(def.keys[0], {
+      on: c.on, style: c.style, widthVp: c.widthVp, color: color, radiusVp: c.radiusVp
+    });
+    this.getUIContext().getPromptAction().showToast({ message: '线色已更新，进阅读页生效' });
+  }
+
+  /** 打开边框线色取色弹窗（@CustomDialog + DialogHost 唯一出口；每次新建 controller——弹窗参数不支持动态更新） */
+  private openBorderColorDialog(def: SkinGroupDef): void {
+    DialogHost.open(new CustomDialogController({
+      builder: SkinBorderColorDialog({
+        initColor: this.borderOf(def.keys[0]).color,
+        onConfirm: (c: string): void => {
+          DialogHost.closeCurrent()
+          this.applyBorderColor(def, c)
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '88%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        DialogHost.closeCurrent()
+      }
+    }))
   }
 
   /** 图层排布写入口（2026-11-08 用户拍板）：1=最顶 4=最底，默认全 1；
@@ -951,10 +1416,13 @@ export struct ReaderSkinPanel {
     }))
   }
 
-  /** 该组是否有「增宽/增高」行（用户拍板：只有 信息窗·传统 与 正文区域/框） */
+  /** 该组是否有「增宽/增高」行（2026-11-08 拍板；2026-11-10 扩围：+ 信息窗·边框 + 上下留白带） */
   private hasSizeRow(def: SkinGroupDef): boolean {
     return def.keys[0] === SkinElementKey.TEXT_FRAME
-      || def.keys[0] === SkinElementKey.INFOBAR_BG_TOP;
+      || def.keys[0] === SkinElementKey.INFOBAR_BG_TOP
+      || def.keys[0] === SkinElementKey.INFOBAR_BORDER
+      || def.keys[0] === SkinElementKey.BAND_TOP
+      || def.keys[0] === SkinElementKey.BAND_BOTTOM;
   }
 
   /** 写增宽（增高读观察态现值不动） */
@@ -1079,7 +1547,7 @@ export struct ReaderSkinPanel {
   infoWinDisabledCard() {
     Column({ space: 8 }) {
       Row() {
-        Text('信息窗（传统 / 跃显）')
+        Text('信息窗（传统 / 边框 / 跃显）')
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.subTextColor())
@@ -1090,7 +1558,7 @@ export struct ReaderSkinPanel {
       }
       .width('100%')
 
-      Text('已在 我的-设置 中关闭「阅读器信息窗」；打开该开关后才能设置信息窗皮肤（传统 / 跃显）。')
+      Text('已在 我的-设置 中关闭「阅读器信息窗」；打开该开关后才能设置信息窗皮肤（传统 / 边框 / 跃显）。')
         .fontSize(12)
         .fontColor(this.subTextColor())
         .width('100%')
@@ -1102,7 +1570,232 @@ export struct ReaderSkinPanel {
     .opacity(0.75)
   }
 
-  /** 单个元素组：标题 + 当前来源 + chip 行；withLeanPos = 跃显组追加「趴伏位置」切换 */
+  /** 上下微调行（组通用，2026-11-10 从 groupSection 抽出：边框组复用同一套） */
+  @Builder
+  offsetRow(def: SkinGroupDef) {
+    // 上下微调（2026-11-08）：以元素原位为 0，±50vp，正=下移；阅读页进场读一次（不热切）。
+    Scroll() {
+      Row({ space: 8 }) {
+        Text('上下微调')
+          .fontSize(12)
+          .fontColor(this.subTextColor())
+        OffsetStepper({
+          value: this.offsetOf(def.keys[0]),
+          onCommit: (v: number): void => {
+            SkinStore.setElemOffsetY(def.keys[0], v);
+          }
+        })
+        Text('0=原位 · 正=下移（vp）')
+          .fontSize(10)
+          .fontColor(this.subTextColor())
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .width('100%')
+    .align(Alignment.Start)
+  }
+
+  /** 增宽/增高行（组通用，2026-11-10 从 groupSection 抽出 + 扩围门禁） */
+  @Builder
+  sizeRow(def: SkinGroupDef) {
+    // 增宽/增高（2026-11-08 拍板；2026-11-10 扩围到边框与上下留白带）：对称增减（中心不动），
+    // ±50vp；留白带增高在渲染层向正文方向生长。
+    if (this.hasSizeRow(def)) {
+      Scroll() {
+        Row({ space: 8 }) {
+          Text('增宽')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          OffsetStepper({
+            value: this.sizeDwOf(def.keys[0]),
+            onCommit: (v: number): void => {
+              this.setSizeW(def, v)
+            }
+          })
+          Text('增高')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          OffsetStepper({
+            value: this.sizeDhOf(def.keys[0]),
+            onCommit: (v: number): void => {
+              this.setSizeH(def, v)
+            }
+          })
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .align(Alignment.Start)
+    }
+  }
+
+  /** 图层行（组通用，2026-11-10 从 groupSection 抽出） */
+  @Builder
+  layerRow(def: SkinGroupDef) {
+    // 图层排布（2026-11-08）：1=最顶 4=最底，默认全 1；真交叉时由它定上下。
+    Scroll() {
+      Row({ space: 8 }) {
+        Text('图层')
+          .fontSize(12)
+          .fontColor(this.subTextColor())
+        ForEach([1, 2, 3, 4], (n: number) => {
+          this.selChip(String(n), this.layerOf(def.keys[0]) === n, (): void => {
+            this.setGroupLayer(def, n)
+          })
+        }, (n: number) => String(n) + '_' + String(this.layerOf(def.keys[0])))
+        Text('1=最顶，4=最底')
+          .fontSize(10)
+          .fontColor(this.subTextColor())
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .width('100%')
+    .align(Alignment.Start)
+  }
+
+  /**
+   * 信息窗·边框组（2026-11-10 用户拍板）：**配置型**组——无素材 chips/素材库行，
+   * 行内直接给线框配置（启用/线型/线粗/圆角/线色）+ 复用上下微调/增宽增高/图层三行。
+   * ⚠️ 线粗/圆角用「纯步进」（showInput=false）：本卡 ForEach key 含 bordersRaw（驱动
+   * 启用/线型/色块刷新），输入框逐字符提交会触发整卡重建丢焦点（统一总线规范教训）。
+   */
+  @Builder
+  borderSection(def: SkinGroupDef) {
+    Column({ space: 8 }) {
+      Row() {
+        Text(def.title)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.textColor())
+        SymbolGlyph($r('sys.symbol.info_circle'))
+          .fontSize(14)
+          .fontColor([this.subTextColor()])
+          .onClick(() => {
+            Haptics.tap();
+            this.openElementSpecDialog(def)
+          })
+        Blank()
+        Text(this.borderOf(def.keys[0]).on ? '已开启' : '未开启')
+          .fontSize(11)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+
+      // 启用开关（配置型元素：显式开/关，默认关 = 老用户零变化；与传统/跃显可同开）
+      Row({ space: 8 }) {
+        Text('边框')
+          .fontSize(12)
+          .fontColor(this.subTextColor())
+        this.selChip('关', !this.borderOf(def.keys[0]).on, (): void => {
+          this.setBorderOn(def, false)
+        })
+        this.selChip('开', this.borderOf(def.keys[0]).on, (): void => {
+          this.setBorderOn(def, true)
+        })
+        Text('与传统底板 / 跃显可同开')
+          .fontSize(10)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+
+      // 线型（实线 / 虚线）
+      Row({ space: 8 }) {
+        Text('线型')
+          .fontSize(12)
+          .fontColor(this.subTextColor())
+        this.selChip('实线', this.borderOf(def.keys[0]).style === SKIN_BORDER_STYLE_SOLID, (): void => {
+          this.setBorderStyle(def, SKIN_BORDER_STYLE_SOLID)
+        })
+        this.selChip('虚线', this.borderOf(def.keys[0]).style === SKIN_BORDER_STYLE_DASHED, (): void => {
+          this.setBorderStyle(def, SKIN_BORDER_STYLE_DASHED)
+        })
+      }
+      .width('100%')
+
+      // 线粗（1~10vp，步进 1）+ 圆角（0~50vp，步进 2）
+      Scroll() {
+        Row({ space: 8 }) {
+          Text('线粗')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          OffsetStepper({
+            value: this.borderOf(def.keys[0]).widthVp,
+            min: SKIN_BORDER_WIDTH_MIN_VP,
+            max: SKIN_BORDER_WIDTH_MAX_VP,
+            showInput: false,
+            onCommit: (v: number): void => {
+              this.setBorderWidth(def, v)
+            }
+          })
+          Text('圆角')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          OffsetStepper({
+            value: this.borderOf(def.keys[0]).radiusVp,
+            min: SKIN_BORDER_RADIUS_MIN_VP,
+            max: SKIN_BORDER_RADIUS_MAX_VP,
+            stepSize: 2,
+            showInput: false,
+            onCommit: (v: number): void => {
+              this.setBorderRadius(def, v)
+            }
+          })
+          Text('0=直角 · 单位 vp')
+            .fontSize(10)
+            .fontColor(this.subTextColor())
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .align(Alignment.Start)
+
+      // 线色（#AARRGGBB：色盘 + RGB + 不透明度，取色弹窗产出）
+      Row({ space: 8 }) {
+        Text('线色')
+          .fontSize(12)
+          .fontColor(this.subTextColor())
+        Column()
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .backgroundColor(this.borderOf(def.keys[0]).color)
+          .border({ width: 1, color: 'rgba(0,0,0,0.25)' })
+          .onClick(() => {
+            Haptics.tap();
+            this.openBorderColorDialog(def)
+          })
+        Text(this.borderOf(def.keys[0]).color)
+          .fontSize(11)
+          .fontColor(this.subTextColor())
+        Text('点按色块取色')
+          .fontSize(10)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+
+      this.offsetRow(def)
+      this.sizeRow(def)
+      this.layerRow(def)
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
+  }
+
+  /** 单个元素组：标题 + 当前来源 + chip 行；withLeanPos = 跃显组追加「横向位置/趴伏位置」切换 */
   @Builder
   groupSection(def: SkinGroupDef, withLeanPos: boolean) {
     Column({ space: 8 }) {
@@ -1159,16 +1852,11 @@ export struct ReaderSkinPanel {
               .fontColor(this.subTextColor())
             ForEach(SkinStore.customLib(def.keys[0]), (p: string, i: number) => {
               Stack({ alignContent: Alignment.BottomEnd }) {
-                Image(p)
-                  .width(40)
-                  .height(40)
-                  .borderRadius(8)
-                  .objectFit(ImageFit.Cover)
-                  .border({
-                    width: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p ? 2 : 1,
-                    color: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p
-                      ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.15)'
-                  })
+                // 2026-11-10 改版：缩略图按「实际内容」显示（内容边界检测，统一方格 Contain）
+                SkinLibThumb({
+                  src: p,
+                  selected: this.isCustomSel(def.keys) && this.groupSel(def.keys)?.customPath === p
+                })
                 Text(String(i + 1))
                   .fontSize(9)
                   .fontColor('#fff')
@@ -1193,91 +1881,33 @@ export struct ReaderSkinPanel {
         .align(Alignment.Start)
       }
 
-      // 上下微调（2026-11-08）：以元素原位为 0，±50vp，正=下移；阅读页进场读一次（不热切）。
-      // 2026-11-08 溢出整治：横向可滑（chips 行同款）
-      Scroll() {
-        Row({ space: 8 }) {
-          Text('上下微调')
-            .fontSize(12)
-            .fontColor(this.subTextColor())
-          OffsetStepper({
-            value: this.offsetOf(def.keys[0]),
-            onCommit: (v: number): void => {
-              SkinStore.setElemOffsetY(def.keys[0], v);
-            }
-          })
-          Text('0=原位 · 正=下移（vp）')
-            .fontSize(10)
-            .fontColor(this.subTextColor())
-        }
-        .alignItems(VerticalAlign.Center)
-      }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .width('100%')
-      .align(Alignment.Start)
+      // 上下微调 / 增宽增高 / 图层（2026-11-10 抽成组通用 builder：边框组复用同一套，避免两处口径分叉）
+      this.offsetRow(def)
+      this.sizeRow(def)
+      this.layerRow(def)
 
-      // 增宽/增高（2026-11-08 用户拍板）：信息窗·传统 与 正文区域（框）专用，
-      // 对称增减（中心不动），±50vp；用户传入图片想高矮胖瘦自己调节。
-      // 2026-11-08 溢出整治：横向可滑（chips 行同款），「对称缩放」尾注按用户要求删除
-      if (this.hasSizeRow(def)) {
-        Scroll() {
-          Row({ space: 8 }) {
-            Text('增宽')
-              .fontSize(12)
-              .fontColor(this.subTextColor())
-            OffsetStepper({
-              value: this.sizeDwOf(def.keys[0]),
-              onCommit: (v: number): void => {
-                this.setSizeW(def, v)
-              }
-            })
-            Text('增高')
-              .fontSize(12)
-              .fontColor(this.subTextColor())
-            OffsetStepper({
-              value: this.sizeDhOf(def.keys[0]),
-              onCommit: (v: number): void => {
-                this.setSizeH(def, v)
-              }
-            })
-          }
-          .alignItems(VerticalAlign.Center)
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .width('100%')
-        .align(Alignment.Start)
-      }
-
-      // 图层排布（2026-11-08）：1=最顶 4=最底，默认全 1；信息窗/框与留白真交叉时由它定上下。
-      // 2026-11-08 溢出整治：横向可滑（chips 行同款）
-      Scroll() {
-        Row({ space: 8 }) {
-          Text('图层')
-            .fontSize(12)
-            .fontColor(this.subTextColor())
-          ForEach([1, 2, 3, 4], (n: number) => {
-            this.selChip(String(n), this.layerOf(def.keys[0]) === n, (): void => {
-              this.setGroupLayer(def, n)
-            })
-          }, (n: number) => String(n) + '_' + String(this.layerOf(def.keys[0])))
-          Text('1=最顶，4=最底')
-            .fontSize(10)
-            .fontColor(this.subTextColor())
-        }
-        .alignItems(VerticalAlign.Center)
-      }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .width('100%')
-      .align(Alignment.Start)
-
-      // 跃显组专属：趴伏位置（0=信息窗上方 / 1=下方，规范 §2.3 锚点公式）
+      // 跃显组专属：横向位置（2026-11-10 方形改版：0=条左缘 / 100=条右缘，默认 50 居中）+ 趴伏位置
       if (withLeanPos) {
+        Row({ space: 8 }) {
+          Text('横向位置')
+            .fontSize(12)
+            .fontColor(this.subTextColor())
+          Slider({ value: this.posXOf(def.keys[0]), min: 0, max: 100, step: 1, style: SliderStyle.OutSet })
+            .selectedColor('rgba(0,0,0,0.55)')
+            .blockSize({ width: 20, height: 20 })
+            .width(150)
+            .onChange((value: number, mode: SliderChangeMode) => {
+              // 抬手/点按才落盘——拖动中写盘会触发卡片重建打断拖动（统一总线规范）
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                Haptics.tick();
+                SkinStore.setElemPosX(def.keys[0], Math.round(value));
+              }
+            })
+          Text('0=条左缘 · 100=条右缘（%），进阅读页生效')
+            .fontSize(10)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
         Row({ space: 8 }) {
           Text('趴伏位置')
             .fontSize(12)
@@ -1390,12 +2020,15 @@ export struct ReaderSkinPanel {
           .width('100%')
 
         ForEach(this.groups(), (def: SkinGroupDef) => {
-          // 2026-11-07：设置里关闭了「阅读器信息窗」⇒ 信息窗家族（传统+跃显）整体禁用：
-          // 只在传统行位置出一张禁用说明卡（文案覆盖两行），跃盛行不出现 —— chip 全部摸不到。
+          // 2026-11-07：设置里关闭了「阅读器信息窗」⇒ 信息窗家族（传统+边框+跃显）整体禁用：
+          // 只在传统行位置出一张禁用说明卡（文案覆盖三行），边框/跃盛行不出现 —— chip 全部摸不到。
           if (this.isInfoDef(def) && !this.infoWinOn) {
-            if (!this.isLeanDef(def)) {
+            if (!this.isLeanDef(def) && !this.isBorderDef(def)) {
               this.infoWinDisabledCard()
             }
+          } else if (this.isBorderDef(def)) {
+            // 边框组 = 配置型（无素材 chips），走专属 section（2026-11-10）
+            this.borderSection(def)
           } else {
             this.groupSection(def, this.isLeanDef(def))
           }
@@ -1405,10 +2038,12 @@ export struct ReaderSkinPanel {
           + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : '')
           // 2026-11-08 统一规范：key 拼**会驱动 UI 的**观察串（选择/图层/素材库）——
           // 任一表写盘 ⇒ key 变 ⇒ 卡片确定性重建。
-          // ⚠️ offsetsRaw/sizesRaw **故意不进 key**（修输入框失焦）：这两张表只被
-          // OffsetStepper（自持文本状态）消费，页面上没有第二处显示；进 key = 每敲
-          // 一个字整卡重建 ⇒ 输入框丢焦点。与 layersRaw 孤儿变量教训互为两面：
-          // 需要驱动 UI 的表才进 key；自持组件消费的表禁止进 key（统一规范 §3.1）。
+          // 2026-11-10 增 bordersRaw（驱动边框组的启用/线型/色块刷新）；
+          // ⚠️ offsetXxx 表不进 key 的同款口径：offsetsRaw/sizesRaw/posXRaw **故意不进 key**
+          // （修输入框失焦）：这几张表只被 OffsetStepper/Slider（自持状态）消费，页面上
+          // 没有第二处显示；进 key = 每敲一个字整卡重建 ⇒ 输入框丢焦点。与 layersRaw
+          // 孤儿变量教训互为两面：需要驱动 UI 的表才进 key；自持组件消费的表禁止进 key。
+          + (this.isBorderDef(def) ? '_B' + this.bordersRaw : '')
           + '_L' + this.layersRaw
           + '_Lib' + this.libsRaw)
       }

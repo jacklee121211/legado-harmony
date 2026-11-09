@@ -11,7 +11,8 @@
  *     （`ReaderSkinPanel.importCustom()` 落到 `filesDir/skins/custom/lib`）；
  *   · `readerSkinCustomLib` 整张素材库表 —— 同上，全是本机路径。
  * ⇒ 本模块只同步"**能对着包名重建**"的部分：元素选择里的 `sourcePack + asset + color…`
- *   （预制包在两端 HAP 的 rawfile 里都有）、图层、上下微调、增宽增高、三个呈现开关。
+ *   （预制包在两端 HAP 的 rawfile 里都有）、图层、上下微调、增宽增高、三个呈现开关；
+ *   2026-11-10 快照 v2 再增：信息窗·边框整套（`bd`，配置型无素材）与跃显横向位置（`leanX`）。
  *
  * ══════════════════════════════════════════════════════════════════════════
  * 二、对端算法（用户 2026-11-09 拍板的口径，"双向校验 + 无冗余"）
@@ -38,13 +39,18 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PreferencesUtil } from '@pura/harmony-utils';
 import MySetConstants from '../constants/MySetConstants';
-import { SkinElemSel, SkinElemSize, SkinStore } from './SkinStore';
-import { SkinElementKey, SkinSlice } from './SkinCore';
+import { SkinElemBorder, SkinElemSel, SkinElemSize, SkinStore,
+  SKIN_BORDER_DEFAULT } from './SkinStore';
+import { SkinElementKey, SkinSlice, SKIN_BORDER_STYLE_DASHED } from './SkinCore';
 
 const TAG: string = 'SkinCont';
 const DOMAIN: number = 0x0000;
 
-/** 参与接续的元素（与阅读页实际渲染的 6 个区域元素对齐；图标族 P3 未启用，不参与） */
+/**
+ * 参与接续的元素（与阅读页实际渲染的 6 个**素材型**区域元素对齐；图标族 P3 未启用，不参与）。
+ * ⚠️ 信息窗·边框（2026-11-10）是**配置型**元素（无素材选择），不走本表——
+ * 它的整套配置（on/线型/线粗/线色/圆角 + 图层/微调/尺寸）走 SkinPortable.bd 单独字段。
+ */
 const SYNC_KEYS: string[] = [
   SkinElementKey.BAND_TOP,
   SkinElementKey.BAND_BOTTOM,
@@ -84,9 +90,33 @@ export interface SkinPortableElem {
   dh: number;
 }
 
+/**
+ * 信息窗·边框的可迁移状态（2026-11-10 快照 v2 新增）：**配置型**元素（无素材选择），
+ * 整套配置 + 图层/微调/尺寸一并带走。
+ */
+export interface SkinPortableBorder {
+  /** 是否启用（false = 不渲染；v1 快照无此字段 ⇒ 对端对齐为「关」） */
+  on: boolean;
+  /** 线型：0 = 实线 / 1 = 虚线 */
+  st: number;
+  /** 线粗（vp，1~10） */
+  w: number;
+  /** 线色（#AARRGGBB，采集/解析统一转小写，签名大小写不敏感） */
+  c: string;
+  /** 圆角（vp，0~50） */
+  r: number;
+  /** 图层 1~4（1=最顶） */
+  l: number;
+  /** 上下微调 vp（±50） */
+  y: number;
+  /** 增宽 / 增高 vp */
+  dw: number;
+  dh: number;
+}
+
 /** 一份可迁移的皮肤状态 */
 export interface SkinPortable {
-  /** 版本号（将来字段变化时据此兼容） */
+  /** 版本号（将来字段变化时据此兼容；v2 = 增 leanX / bd，旧端解析忽略新字段） */
   v: number;
   /** 皮肤总开关 `SET_READER_SKIN_ON` */
   on: boolean;
@@ -94,6 +124,10 @@ export interface SkinPortable {
   tile: boolean;
   /** 跃显趴伏位置 `SET_READER_SKIN_LEAN_POS`（0/1） */
   lean: number;
+  /** 跃显横向位置百分比（0~100，默认 50 居中；`readerSkinElemPosX`，2026-11-10 v2 新增） */
+  leanX: number;
+  /** 信息窗·边框整套（2026-11-10 v2 新增；v1 快照无此字段 ⇒ 对端对齐为「关」） */
+  bd: SkinPortableBorder | null;
   /** 逐元素状态（顺序 = SYNC_KEYS） */
   elems: SkinPortableElem[];
 }
@@ -109,8 +143,12 @@ export interface SkinAlignResult {
 }
 
 export class SkinContinuity {
-  /** 当前皮肤格式版本（与 `SkinCore.SKIN_FORMAT_VERSION` 解耦：这是"便携快照"的版本） */
-  static readonly PORTABLE_VERSION: number = 1;
+  /**
+   * 当前皮肤格式版本（与 `SkinCore.SKIN_FORMAT_VERSION` 解耦：这是"便携快照"的版本）。
+   * v2（2026-11-10）：增 `leanX`（跃显横向位置）与 `bd`（信息窗·边框整套）——
+   * 旧端（v1）解析忽略新字段（parse 宽松），新端收 v1 快照按"无边框/居中"对齐。
+   */
+  static readonly PORTABLE_VERSION: number = 2;
 
   // ══════════════════════════════════════════════════════════════════════════
   // 采集 / 归一化 / 签名
@@ -127,7 +165,29 @@ export class SkinContinuity {
       on: SkinContinuity.skinOn(),
       tile: PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean,
       lean: PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number,
+      leanX: SkinStore.elemPosX(SkinElementKey.INFOBAR_LEAN),
+      bd: SkinContinuity.readBorder(),
       elems: elems
+    };
+    return out;
+  }
+
+  /** 采集信息窗·边框（2026-11-10 v2）：配置 + 图层/微调/尺寸一并带走（颜色统一转小写进签名） */
+  private static readBorder(): SkinPortableBorder {
+    const cfg: SkinElemBorder = SkinStore.elemBorder(SkinElementKey.INFOBAR_BORDER);
+    const layer: number = SkinStore.elemLayer(SkinElementKey.INFOBAR_BORDER);
+    const offY: number = SkinStore.elemOffsetY(SkinElementKey.INFOBAR_BORDER);
+    const size: SkinElemSize = SkinStore.elemSize(SkinElementKey.INFOBAR_BORDER);
+    const out: SkinPortableBorder = {
+      on: cfg.on,
+      st: cfg.style === SKIN_BORDER_STYLE_DASHED ? 1 : 0,
+      w: cfg.widthVp,
+      c: cfg.color.toLowerCase(),
+      r: cfg.radiusVp,
+      l: layer,
+      y: offY,
+      dw: size !== undefined && size !== null ? size.dw : 0,
+      dh: size !== undefined && size !== null ? size.dh : 0
     };
     return out;
   }
@@ -175,12 +235,20 @@ export class SkinContinuity {
     parts.push(p.on ? 'on1' : 'on0');
     parts.push(p.tile ? 'tile1' : 'tile0');
     parts.push('lean' + p.lean);
+    // 跃显横向位置（v2）：v1 快照缺字段 ⇒ 归一为默认 50（居中），两端签名仍可比
+    parts.push('leanX' + (p.leanX === undefined || p.leanX === null ? 50 : p.leanX));
     for (let i = 0; i < p.elems.length; i++) {
       const e: SkinPortableElem = p.elems[i];
       parts.push(e.k + ',' + (e.has ? '1' : '0') + ',' + e.t + ',' + e.a + ',' + e.sp + ','
         + e.co + ',' + e.ce + ',' + e.st + ',' + e.sr + ',' + e.sb + ',' + e.sl + ','
         + e.l + ',' + e.y + ',' + e.dw + ',' + e.dh);
     }
+    // 信息窗·边框（v2）：**关态归一为 '-'**——边框不渲染时线粗/颜色等细节不影响观感，
+    // 折叠进 '-' 可避免"两端都没开边框但因残余配置不同而假报不一致"，v1 快照（无 bd）
+    // 也天然落在同一形态；开态才比完整配置。
+    parts.push('bd' + (p.bd === undefined || p.bd === null || !p.bd.on ? '-'
+      : '1,' + p.bd.st + ',' + p.bd.w + ',' + p.bd.c + ',' + p.bd.r
+        + ',' + p.bd.l + ',' + p.bd.y + ',' + p.bd.dw + ',' + p.bd.dh));
     return parts.join('|');
   }
 
@@ -274,11 +342,35 @@ export class SkinContinuity {
         elems.push(empty);
       }
     }
+    // ── v2 字段（旧端 v1 快照缺省 ⇒ leanX 归一 50 居中 / bd = null ⇒ apply 对齐为「关」）──
+    const leanX: number = raw.leanX === undefined || raw.leanX === null
+      ? 50
+      : Math.max(0, Math.min(100, SkinContinuity.num(raw.leanX)));
+    let bd: SkinPortableBorder | null = null;
+    if (raw.bd !== undefined && raw.bd !== null) {
+      const b: SkinPortableBorder = raw.bd as SkinPortableBorder;
+      if (b !== undefined && b !== null) {
+        bd = {
+          on: b.on === true,
+          st: SkinContinuity.num(b.st) === 1 ? 1 : 0,
+          w: Math.max(1, Math.min(10, SkinContinuity.num(b.w))),
+          c: typeof b.c === 'string' && b.c.length > 0
+            ? b.c.toLowerCase() : SKIN_BORDER_DEFAULT.color.toLowerCase(),
+          r: Math.max(0, Math.min(50, SkinContinuity.num(b.r))),
+          l: Math.max(1, Math.min(4, SkinContinuity.num(b.l))),
+          y: SkinContinuity.num(b.y),
+          dw: SkinContinuity.num(b.dw),
+          dh: SkinContinuity.num(b.dh)
+        };
+      }
+    }
     const out: SkinPortable = {
       v: SkinContinuity.num(raw.v),
       on: raw.on === true,
       tile: raw.tile === true,
       lean: SkinContinuity.num(raw.lean) >= 1 ? 1 : 0,
+      leanX: leanX,
+      bd: bd,
       elems: SkinContinuity.sortByKeys(elems)
     };
     return out;
@@ -329,7 +421,9 @@ export class SkinContinuity {
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, p.on);
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_TILE, p.tile);
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_LEAN_POS, p.lean);
-    // ② 逐元素：选择 + 图层 + 微调 + 尺寸（全部走 SkinStore 的唯一写入口）
+    // ② 跃显横向位置（v2 字段；v1 快照 parse 归一为默认 50 居中，两端观感一致）
+    SkinStore.setElemPosX(SkinElementKey.INFOBAR_LEAN, p.leanX);
+    // ③ 逐元素：选择 + 图层 + 微调 + 尺寸（全部走 SkinStore 的唯一写入口）
     for (let i = 0; i < p.elems.length; i++) {
       const e: SkinPortableElem = p.elems[i];
       if (e.has) {
@@ -350,6 +444,25 @@ export class SkinContinuity {
       SkinStore.setElemLayer(e.k, e.l);
       SkinStore.setElemOffsetY(e.k, e.y);
       SkinStore.setElemSize(e.k, e.dw, e.dh);
+    }
+    // ④ 信息窗·边框（v2 字段；配置型元素，不走 elems）：
+    //    源端关/无（bd = null 或 on=false）⇒ 对端也对齐为「关」+ 参数归默认，保证观感一致；
+    //    源端开 ⇒ 整套配置 + 图层/微调/尺寸照搬。
+    const d: SkinElemBorder = SKIN_BORDER_DEFAULT;
+    if (p.bd !== undefined && p.bd !== null) {
+      SkinStore.setElemBorder(SkinElementKey.INFOBAR_BORDER, {
+        on: p.bd.on, style: p.bd.st, widthVp: p.bd.w, color: p.bd.c, radiusVp: p.bd.r
+      });
+      SkinStore.setElemLayer(SkinElementKey.INFOBAR_BORDER, p.bd.l);
+      SkinStore.setElemOffsetY(SkinElementKey.INFOBAR_BORDER, p.bd.y);
+      SkinStore.setElemSize(SkinElementKey.INFOBAR_BORDER, p.bd.dw, p.bd.dh);
+    } else {
+      SkinStore.setElemBorder(SkinElementKey.INFOBAR_BORDER, {
+        on: false, style: d.style, widthVp: d.widthVp, color: d.color, radiusVp: d.radiusVp
+      });
+      SkinStore.setElemLayer(SkinElementKey.INFOBAR_BORDER, 1);
+      SkinStore.setElemOffsetY(SkinElementKey.INFOBAR_BORDER, 0);
+      SkinStore.setElemSize(SkinElementKey.INFOBAR_BORDER, 0, 0);
     }
   }
 
