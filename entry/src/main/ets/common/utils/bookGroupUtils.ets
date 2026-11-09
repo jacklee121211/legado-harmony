@@ -251,7 +251,11 @@ class bookGroupUtils{
       //   于是"隐藏分组的书"会以陈旧值混进父级的「共N本」：
       //   实测把 `13`（内含 1 本）隐藏后，根级批量 `1` 仍显示 **共9本**（应 8）；
       //   DB `book_groups id=11 show=0 bookIds=[68]` ⇒ 正是这条陈旧列。
+      // 2026-11-10：隐私域的「隐藏」= 在隐藏子树里（GroupStore.hiddenIds），
+      // 不能只看自身 show —— 父分组隐藏后，show 仍为 true 的子分组也属于隐私内容。
+      const gid: number = group.groupId ?? -1
       const hiddenGroup: boolean = !group.show
+        || (gid > 0 && GroupStore.hiddenIds().indexOf(gid) >= 0)
       const skipByDomain: boolean = scope === 'privacy' ? !hiddenGroup : hiddenGroup
       if (group.groupId === undefined || skipByDomain) {
         group.bookIds = []

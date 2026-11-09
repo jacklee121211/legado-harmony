@@ -30,6 +30,7 @@ import bookGroupUtils from '../../../../common/utils/bookGroupUtils'
 import { GroupMutation } from '../../../../common/group/GroupMutation'
 import { GroupTree } from '../../../../common/group/GroupTree'
 import { FilteredTree } from '../../../../common/group/FilteredTree'
+import { GroupStore } from '../../../../common/group/GroupStore'
 import ShelfPrefs from '../../../../common/utils/ShelfPrefs'
 import { resolveCoverSource, resolveBookCover } from '../../../../common/utils/CoverSource'
 // P4-U1（2026-11-02）：分组+书籍同域滚动的双轨开关
@@ -336,7 +337,6 @@ export default struct BookContentRefresh {
       }
       const tree: GroupTree = FilteredTree.build(all)
       this.tree = tree
-      const wantShow: boolean = !this.privacyModeOn
       let chips: PathChip[] = []
       let groupParent: number = id
       if (privacyRoot) {
@@ -354,9 +354,9 @@ export default struct BookContentRefresh {
           }
         }
       }
-      // 域过滤：正常域显示 show=true，隐私域显示 show=false（隐藏分组子树）。
+      // 域过滤：正常域显示 show=true；隐私域显示**隐藏子树**（含父隐藏、自身仍 show=true 的子分组）。
       const childGroupsRaw: BookGroups[] = tree.childrenOf(groupParent)
-        .filter((g: BookGroups): boolean => !!g.show === wantShow)
+        .filter((g: BookGroups): boolean => this.privacyModeOn ? this.inHiddenTree(g) : !!g.show)
       // 2026-11-01：剔除孤儿分组（父级缺失/自环），避免子分组行里出现重复同名行
       const childGroups: BookGroups[] = childGroupsRaw.filter((g: BookGroups): boolean => !tree.isOrphan(g))
       const childIds: number[] = []
@@ -480,14 +480,20 @@ export default struct BookContentRefresh {
   /** 当前分组的树快照（供子卡片算格子 / 面包屑 `pathOf` 用） */
   private tree: GroupTree | null = null
 
+  /** 是否在隐藏子树内（隐私域的分组可见性；父隐藏时自身 show 仍可能为 true） */
+  private inHiddenTree(g: BookGroups): boolean {
+    const gid: number = g.groupId ?? -1
+    return gid > 0 && GroupStore.hiddenIds().indexOf(gid) >= 0
+  }
+
   /** 子分组卡片的 2×2 格子：子分组在前（三层叠）、书在后（真实封面），最多 4 格 */
   private cellsOf(g: BookGroups): FolderCell[] {
     const out: FolderCell[] = []
     const gid: number = g.groupId ?? -1
-    const wantShow: boolean = !this.privacyModeOn
     if (this.tree !== null) {
       for (const k of this.tree.childrenOf(gid)) {
-        if (!!k.show !== wantShow || out.length >= 4) {
+        const visible = this.privacyModeOn ? this.inHiddenTree(k) : !!k.show
+        if (!visible || out.length >= 4) {
           continue
         }
         // 子分组没有自定义封面时给默认封面（新建链路未写 coverUrl ⇒ 首层空白）

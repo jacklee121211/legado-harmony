@@ -41,6 +41,7 @@ import ShelfPrefs from '../common/utils/ShelfPrefs';
 import { OuterScreen } from '../common/utils/OuterScreen';
 import { ShelfRefresh } from '../common/shelf/ShelfRefresh';
 import { PrivacyLock } from '../common/privacy/PrivacyLock';
+import { GroupStore } from '../common/group/GroupStore';
 
 /**
  * ── T13/D-16：避让区 / 屏幕尺寸换算改用 `UIContext` 开关 ─────────────────────
@@ -479,6 +480,10 @@ export default class EntryAbility extends UIAbility {
     // 建表先于首屏完成时该信号也无害（挂载后首次查询本就能查到）。
     DbUtil.initDB(this.context).then(async () => {
       await DataBase.initAllTable()
+      // 2026-11-10：建表后先把分组树/隐藏集合加载进真源，再广播首屏刷新。
+      // 否则冷启动瞬间的查询（继续阅读/统计/WiFi）读到 hiddenIds=[]，分组级隐藏会漏过滤；
+      // 这是 normal 可见性唯一的「早于书架首查」兜底点。
+      await GroupStore.reload()
       // 2026-11-03（B1）：刷新信号统一走门面（唯一写点），行为等价（仍是加一）
       ShelfRefresh.groups()
     })

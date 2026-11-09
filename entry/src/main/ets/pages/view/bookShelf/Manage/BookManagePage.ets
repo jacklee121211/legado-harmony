@@ -248,10 +248,12 @@ export default struct BookManagePage {
         if ((g.groupId ?? -1) === pid) {
           continue
         }
-        // 2026-11-10：按域取分组——正常域只列可见分组；隐私域只列 show=false 的隐藏分组。
-        //   （旧口径"隐藏分组不进批量管理树"在隐私域反转：隐私域本来就只管理隐私内容。）
-        const skipByDomain: boolean = privacy ? g.show : !g.show
-        if (skipByDomain) {
+        // 2026-11-10：按**隐藏子树**取分组——父分组隐藏后，自身 show 仍为 true 的子分组
+        // 也属于隐私内容；只看 g.show 会让它在正常批量管理里漏出来。
+        const gid: number = g.groupId ?? -1
+        const inHiddenTree: boolean = !g.show
+          || (gid > 0 && GroupStore.hiddenIds().indexOf(gid) >= 0)
+        if (privacy ? !inHiddenTree : inHiddenTree) {
           continue
         }
         kept.push(g)
@@ -1335,7 +1337,12 @@ export default struct BookManagePage {
     // 2026-11-10：域过滤——正常域只分享 show=true 分组；隐私域只分享隐藏分组。
     const source: BookGroups[] = (this.allGroupsForCount.length > 0
       ? this.allGroupsForCount : this.bookGroups)
-      .filter((g: BookGroups): boolean => privacy ? !g.show : g.show)
+      .filter((g: BookGroups): boolean => {
+        const gid: number = g.groupId ?? -1
+        const hidden: boolean = !g.show
+          || (gid > 0 && GroupStore.hiddenIds().indexOf(gid) >= 0)
+        return privacy ? hidden : !hidden
+      })
     const groupIds: number[] = []
     if (source.length > 0) {
       const tree: GroupTree = this.treeOf(source)
