@@ -2230,12 +2230,14 @@ fetch('/book?id='+id).then(function(r){return r.text()}).then(render);
      */
     private static async handleSyncGet(client: socket.TCPSocketConnection, id: number): Promise<void> {
         try {
-            const arr: Books[] = await booksDao.getBookByIds([id]);
-            if (arr.length === 0) {
+            // 2026-11-10：按 id 直取也必须过正常域可见性——否则配对网页可用 /sync?id=N
+            // 读到隐藏书的章节标题/进度（与 /read、/cover 同口径）。
+            const book: Books | null = await WifiBookServer.bookById(id);
+            if (book === null) {
                 WifiBookServer.respond(client, 200, 'application/json; charset=utf-8', WifiBookServer.textBytes(JSON.stringify({ ok: false })));
                 return;
             }
-            const name: string = arr[0].bookName ?? '';
+            const name: string = book.bookName ?? '';
             // v2 手机槽；没有（ts<=0）则回退读 v1 老键里"手机写的那份"
             let pos: SyncPos = syncConfig.readPhonePos(name);
             if (pos.ts <= 0) {
@@ -2294,12 +2296,12 @@ fetch('/book?id='+id).then(function(r){return r.text()}).then(render);
                 WifiBookServer.respondJson(client, false, 'bad params');
                 return;
             }
-            const arr: Books[] = await booksDao.getBookByIds([bid]);
-            if (arr.length === 0) {
+            const book: Books | null = await WifiBookServer.bookById(bid);
+            if (book === null) {
                 WifiBookServer.respondJson(client, false, 'book not found');
                 return;
             }
-            const name: string = arr[0].bookName ?? '';
+            const name: string = book.bookName ?? '';
             if (name === '') {
                 WifiBookServer.respondJson(client, false, 'book not found');
                 return;
