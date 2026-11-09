@@ -42,6 +42,7 @@
 import DbUtil from '../../common/utils/DbUtil'
 import AppDatabaseUtil from '../AppDatabaseUtil'
 import { ColumnInfo, ColumnType } from '../types/ColumnInfo'
+import booksDao from './BooksDao'
 
 const TABLE: string = 'readDaily'
 
@@ -173,22 +174,26 @@ class ReadDailyDao {
     return DbUtil.rdbStore !== undefined
   }
 
-  /** 周期 → WHERE 子句 */
+  /** 周期 → WHERE 子句（并统一叠加正常域可见性；统计不得包含隐私域/已删书） */
   private where(p: ReadPeriod): string {
-    if (p === undefined || p === null) {
-      return '1 = 1'
+    let cond: string = '1 = 1'
+    if (p !== undefined && p !== null) {
+      const mode: string = p.mode ?? 'all'
+      if (mode === 'day') {
+        cond = `dayKey = '${safeKey(p.from)}'`
+      } else if (mode === 'month' || mode === 'year') {
+        cond = `dayKey LIKE '${safeKey(p.from)}-%'`
+      } else if (mode === 'range') {
+        cond = `dayKey >= '${safeKey(p.from)}' AND dayKey <= '${safeKey(p.to)}'`
+      }
     }
-    const mode: string = p.mode ?? 'all'
-    if (mode === 'day') {
-      return `dayKey = '${safeKey(p.from)}'`
+    // 2026-11-10：readDaily 只存 bookId，必须按正常域可见性过滤（hide / 隐藏分组 / 已删书）。
+    // 口径复用 BooksDao.buildVisibilityClause，禁止在统计里再手写一套。
+    const vis: string[] = booksDao.buildVisibilityClause('normal')
+    if (vis.length > 0) {
+      cond += ` AND bookId IN (SELECT id FROM books WHERE ${vis.join(' AND ')})`
     }
-    if (mode === 'month' || mode === 'year') {
-      return `dayKey LIKE '${safeKey(p.from)}-%'`
-    }
-    if (mode === 'range') {
-      return `dayKey >= '${safeKey(p.from)}' AND dayKey <= '${safeKey(p.to)}'`
-    }
-    return '1 = 1'
+    return cond
   }
 
   /**
@@ -343,7 +348,8 @@ class ReadDailyDao {
     }
     try {
       const rows = await DbUtil.querySqlForList<ReadDayRow>(
-        `SELECT DISTINCT dayKey FROM ${TABLE} ORDER BY dayKey DESC LIMIT 400`, COL_DAY)
+        `SELECT DISTINCT dayKey FROM ${TABLE} WHERE ${this.where({ mode: 'all', from: '', to: '' })} ` +
+        `ORDER BY dayKey DESC LIMIT 400`, COL_DAY)
       if (rows.length === 0) {
         return 0
       }
@@ -391,7 +397,8 @@ class ReadDailyDao {
     }
     try {
       const rows = await DbUtil.querySqlForList<ReadAccRow>(
-        `SELECT IFNULL(SUM(seconds), 0) AS seconds FROM ${TABLE}`, COL_ACC)
+        `SELECT IFNULL(SUM(seconds), 0) AS seconds FROM ${TABLE} ` +
+        `WHERE ${this.where({ mode: 'all', from: '', to: '' })}`, COL_ACC)
       return rows.length > 0 && (rows[0].seconds ?? 0) > 0
     } catch (e) {
       return false

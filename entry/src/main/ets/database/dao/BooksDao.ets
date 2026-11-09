@@ -328,7 +328,14 @@ class BooksDao {
    *              （fail-safe：域状态异常时宁可少显示，也不把隐私内容漏进正常域）；
    * · all     —— 空数组（内部写操作/回滚快照/移动解散专用）。
    */
-  private buildVisibilityClause(scope: BookScope): string[] {
+  /**
+   * 可见性域 → WHERE 片段（SQL 唯一拼装点）。
+   *
+   * 2026-11-10：由 private 放宽为 public —— `ReadDailyDao` 的阅读统计聚合
+   * 必须复用同一口径（它的 `readDaily` 只有 bookId，用 `bookId IN (SELECT id FROM books WHERE ...)`
+   * 过滤隐藏/删除书），禁止再手写第二套 hide/bookGroup 条件。
+   */
+  buildVisibilityClause(scope: BookScope): string[] {
     const out: string[] = [];
     if (scope === 'all') {
       return out;
