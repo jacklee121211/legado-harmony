@@ -15,6 +15,7 @@ import { Haptics } from '../../../../../common/utils/Haptics';
 import { MaterialColumnModifier } from '../../../../../common/utils/ImmersiveMaterialUtil';
 import { NightMode } from '../../../../../common/utils/NightMode';
 import { PrivacyLock, PrivacyLockType } from '../../../../../common/privacy/PrivacyLock';
+import { PrivacyGesturePad } from './PrivacyGesturePad';
 
 /** 内部小态 */
 enum LockStage {
@@ -40,9 +41,18 @@ export struct PrivacyLockManagerDialog {
   @State private newInput2: string = ''
   @State private titleInput: string = ''
   @State private nextType: PrivacyLockType = 'pin'
+  /** 重置/换方式的目标类型（验证旧口令后确定） */
+  @State private pendingType: PrivacyLockType = 'pin'
+  /** true = 换方式（toast/标题不同）；false = 重置密码 */
+  @State private fromSwitch: boolean = false
+  /** 手势新码第一遍 + 当前处于第几遍（0/1） */
+  @State private resetFirst: string = ''
+  @State private resetStage: number = 0
+  @State private padResetTick: number = 0
   @State private errMsg: string = ''
   @State private busy: boolean = false
   private dark: boolean = NightMode.isDarkSurface()
+  private readonly ACCENT: string = '#2F6BFF'
 
   aboutToAppear(): void {
     this.titleInput = PrivacyLock.title();
@@ -56,10 +66,16 @@ export struct PrivacyLockManagerDialog {
     return this.dark ? 'rgba(248,249,250,0.5)' : 'rgba(0,0,0,0.5)';
   }
 
+  private currentType(): PrivacyLockType {
+    return PrivacyLock.lockType() === 'gesture' ? 'gesture' : 'pin'
+  }
+
   private stageTitle(): string {
     switch (this.stage) {
       case LockStage.RESET_OLD: return '重置密码 · 验证当前密码';
-      case LockStage.RESET_NEW: return '重置密码 · 输入新密码';
+      case LockStage.RESET_NEW: return this.fromSwitch
+        ? `更换解锁方式 · 设置${this.pendingType === 'gesture' ? '新手势' : '新 PIN'}`
+        : '重置密码 · 设置新密码';
       case LockStage.SWITCH_TYPE: return `更换解锁方式（当前：${PrivacyLock.lockType() === 'gesture' ? '手势' : 'PIN'}）`;
       case LockStage.CLEAR_CONFIRM: return '清除密码';
       case LockStage.RENAME: return '修改隐私模式名称';
@@ -74,34 +90,75 @@ export struct PrivacyLockManagerDialog {
     this.oldInput = '';
     this.newInput = '';
     this.newInput2 = '';
+    this.resetFirst = '';
+    this.resetStage = 0;
+    this.padResetTick++;
     this.stage = s;
   }
 
-  /** 重置：验证旧密码 ⇒ 进新密码步 */
-  private async verifyOldThenNew(): Promise<void> {
-    if (this.busy) {
-      return;
-    }
-    const ok: boolean = await PrivacyLock.verify(this.oldInput.trim());
-    if (!ok) {
-      this.errMsg = '当前密码不正确';
-      return;
-    }
-    this.errMsg = '';
+  /** 校验通过后进入「设置新码」；重置=沿用原类型，换方式=目标类型 */
+  private enterNewCodeStage(): void {
+    this.pendingType = this.stage === LockStage.SWITCH_TYPE ? this.nextType : this.currentType();
+    this.fromSwitch = this.stage === LockStage.SWITCH_TYPE;
     this.newInput = '';
     this.newInput2 = '';
+    this.resetFirst = '';
+    this.resetStage = 0;
+    this.errMsg = '';
+    this.padResetTick++;
     this.stage = LockStage.RESET_NEW;
   }
 
-  /** 重置：两次新密码一致 ⇒ 落盘 */
-  private async commitReset(): Promise<void> {
+  /** 当前口令校验（PIN 文本 / 手势盘共用） */
+  private async verifyCurrent(code: string): Promise<void> {
     if (this.busy) {
       return;
     }
+    const v: string = code.trim();
+    if (v.length === 0) {
+      return;
+    }
+    this.busy = true;
+    let ok: boolean = false;
+    try {
+      ok = await PrivacyLock.verify(v);
+    } catch (e) {
+      console.error('PrivacyLockManager verify failed: ' + JSON.stringify(e));
+    }
+    this.busy = false;
+    if (!ok) {
+      this.errMsg = '当前密码不正确';
+      this.oldInput = '';
+      this.padResetTick++;
+      return;
+    }
+    this.enterNewCodeStage();
+  }
+
+  /** 写新码（PIN / 手势共用） */
+  private async commitNewCode(code: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await PrivacyLock.setLock(this.pendingType, code);
+      this.busy = false;
+      this.onChanged(this.fromSwitch ? '解锁方式已更换' : '密码已重置');
+    } catch (e) {
+      this.busy = false;
+      this.errMsg = '保存失败，请重试';
+      this.padResetTick++;
+      console.error('PrivacyLockManager setLock failed: ' + JSON.stringify(e));
+    }
+  }
+
+  /** PIN 新码：两次一致且 4~8 位数字 */
+  private commitPinNew(): void {
     const a: string = this.newInput.trim();
     const b: string = this.newInput2.trim();
-    if (a.length < 4) {
-      this.errMsg = '至少 4 位';
+    if (a.length < 4 || a.length > 8 || /^[0-9]+$/.test(a) === false) {
+      this.errMsg = 'PIN 需为 4~8 位数字';
       return;
     }
     if (a !== b) {
@@ -110,26 +167,31 @@ export struct PrivacyLockManagerDialog {
       this.newInput2 = '';
       return;
     }
-    this.busy = true;
-    await PrivacyLock.setLock(PrivacyLock.lockType() === 'gesture' ? 'gesture' : 'pin', a);
-    this.busy = false;
-    this.onChanged('密码已重置');
+    this.commitNewCode(a);
   }
 
-  /** 换方式：验证当前口令 ⇒ 以同口令换类型落盘 */
-  private async commitSwitch(): Promise<void> {
-    if (this.busy) {
+  /** 手势新码：第一遍/第二遍 */
+  private finishGestureNew(code: string): void {
+    if (code.length < 4) {
+      this.errMsg = '至少连接 4 个点';
+      this.padResetTick++;
       return;
     }
-    const ok: boolean = await PrivacyLock.verify(this.oldInput.trim());
-    if (!ok) {
-      this.errMsg = '当前密码不正确';
+    if (this.resetStage === 0) {
+      this.resetFirst = code;
+      this.resetStage = 1;
+      this.errMsg = '';
+      this.padResetTick++;
       return;
     }
-    this.busy = true;
-    await PrivacyLock.setLock(this.nextType, this.oldInput.trim());
-    this.busy = false;
-    this.onChanged('解锁方式已更换');
+    if (code !== this.resetFirst) {
+      this.errMsg = '两次手势不一致，请重新绘制';
+      this.resetFirst = '';
+      this.resetStage = 0;
+      this.padResetTick++;
+      return;
+    }
+    this.commitNewCode(code);
   }
 
   /** 清除确认 */
@@ -190,15 +252,6 @@ export struct PrivacyLockManagerDialog {
 
       // ── RESET_OLD / SWITCH_TYPE（共用：当前密码 + 提交）──
       if (this.stage === LockStage.RESET_OLD || this.stage === LockStage.SWITCH_TYPE) {
-        TextInput({ placeholder: '请输入当前密码', text: this.oldInput })
-          .type(InputType.Password)
-          .maxLength(8)
-          .width('100%')
-          .fontSize(15)
-          .onChange((v: string) => {
-            this.oldInput = v;
-            this.errMsg = '';
-          })
         if (this.stage === LockStage.SWITCH_TYPE) {
           Row({ space: 10 }) {
             Text('PIN 密码').fontSize(13)
@@ -225,34 +278,76 @@ export struct PrivacyLockManagerDialog {
               })
           }
         }
+        if (this.currentType() === 'gesture') {
+          Text('请绘制当前手势').fontSize(12).fontColor(this.sub())
+          PrivacyGesturePad({
+            padSize: 240,
+            accentColor: this.ACCENT,
+            resetTick: this.padResetTick,
+            disabled: this.busy,
+            onComplete: (code: string): void => {
+              this.verifyCurrent(code);
+            },
+            onShort: (): void => {
+              this.errMsg = '至少连接 4 个点';
+              this.padResetTick++;
+            }
+          })
+        } else {
+          TextInput({ placeholder: '请输入当前 PIN', text: this.oldInput })
+            .type(InputType.Number)
+            .maxLength(8)
+            .width('100%')
+            .fontSize(15)
+            .onChange((v: string) => {
+              this.oldInput = v;
+              this.errMsg = '';
+            })
+          Button(this.stage === LockStage.RESET_OLD ? '下一步' : '确认更换')
+            .fontSize(14).width('100%').height(42)
+            .enabled(!this.busy)
+            .onClick(() => {
+              this.verifyCurrent(this.oldInput);
+            })
+        }
         if (this.errMsg !== '') {
           Text(this.errMsg).fontSize(12).fontColor('rgba(220,60,60,0.9)').width('100%')
         }
-        Button(this.stage === LockStage.RESET_OLD ? '下一步' : '确认更换')
-          .fontSize(14).width('100%').height(42)
-          .onClick(() => {
-            if (this.stage === LockStage.RESET_OLD) {
-              this.verifyOldThenNew();
-            } else {
-              this.commitSwitch();
-            }
-          })
       }
 
       // ── RESET_NEW ──
       if (this.stage === LockStage.RESET_NEW) {
-        TextInput({ placeholder: '请输入新密码', text: this.newInput })
-          .type(InputType.Password).maxLength(8).width('100%').fontSize(15)
-          .onChange((v: string) => { this.newInput = v; this.errMsg = ''; })
-        TextInput({ placeholder: '请再次输入新密码', text: this.newInput2 })
-          .type(InputType.Password).maxLength(8).width('100%').fontSize(15)
-          .onChange((v: string) => { this.newInput2 = v; this.errMsg = ''; })
+        if (this.pendingType === 'gesture') {
+          Text(this.resetStage === 0 ? '请绘制新手势' : '请再次绘制新手势')
+            .fontSize(12).fontColor(this.sub())
+          PrivacyGesturePad({
+            padSize: 240,
+            accentColor: this.ACCENT,
+            resetTick: this.padResetTick,
+            disabled: this.busy,
+            onComplete: (code: string): void => {
+              this.finishGestureNew(code);
+            },
+            onShort: (): void => {
+              this.errMsg = '至少连接 4 个点';
+              this.padResetTick++;
+            }
+          })
+        } else {
+          TextInput({ placeholder: '请输入新 PIN', text: this.newInput })
+            .type(InputType.Number).maxLength(8).width('100%').fontSize(15)
+            .onChange((v: string) => { this.newInput = v; this.errMsg = ''; })
+          TextInput({ placeholder: '请再次输入新 PIN', text: this.newInput2 })
+            .type(InputType.Number).maxLength(8).width('100%').fontSize(15)
+            .onChange((v: string) => { this.newInput2 = v; this.errMsg = ''; })
+          Button(this.fromSwitch ? '确认更换' : '确认重置')
+            .fontSize(14).width('100%').height(42)
+            .enabled(!this.busy)
+            .onClick(() => { this.commitPinNew(); })
+        }
         if (this.errMsg !== '') {
           Text(this.errMsg).fontSize(12).fontColor('rgba(220,60,60,0.9)').width('100%')
         }
-        Button('确认重置')
-          .fontSize(14).width('100%').height(42)
-          .onClick(() => { this.commitReset(); })
       }
 
       // ── CLEAR_CONFIRM ──

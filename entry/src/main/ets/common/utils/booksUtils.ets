@@ -97,7 +97,12 @@ class booksUtils{
     }
 
     // ⚠️ 必须 await：紧接着要用"这些 id 已不在表里"作为封面引用计数的前提
-    await BooksDao.deleteBook(bookId)
+    const deleted: boolean = await BooksDao.deleteBook(bookId)
+    if (!deleted) {
+      // 2026-11-10：DAO 失败返回 false（内部 catch 吞异常）——抛给调用方，
+      // 否则「删除成功」toast 会在根本没删行时弹出来。
+      throw new Error('delBooksById: deleteBook failed')
+    }
     // 删行之后清理派生数据（失败只记日志，不影响删除本身 —— 本方法无返回值语义）
     for (const n of names) {
       await bookRename.purge(n)
