@@ -47,6 +47,33 @@ export class BooksMutation {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
+  // 隐私模式 · 书级隐藏（2026-11-09 P1，设计 docs/隐私模式-立项设计-2026-11-09.md §1）
+  // `books.hide` 列的**唯一写入口**（与分组域 GroupMutation.setVisible 对称）；
+  // 刷新语义与上方口径一致：调用方在业务动作收尾统一 `ShelfRefresh.books()`。
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /** 单本隐藏/恢复（hide 列全列 update；SQL 批量版见 `setHideMany`） */
+  static async setHide(bookId: number, hide: boolean): Promise<void> {
+    await BooksMutation.setHideMany([bookId], hide)
+  }
+
+  /**
+   * 批量隐藏/恢复：一次 in 查询取行 → 逐行置 hide → 全列 update。
+   * hide 不在 partialUpdate 白名单（先例 fileSize，Books.ets 字段注释）⇒ 全列写。
+   */
+  static async setHideMany(bookIds: number[], hide: boolean): Promise<void> {
+    const ids: number[] = (bookIds ?? []).filter((id: number): boolean => id > 0)
+    if (ids.length === 0) {
+      return
+    }
+    const books = await booksDao.getBookByIds(ids)
+    for (const book of books) {
+      book.hide = hide
+      await booksDao.update(book)
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
   // 2026-11-03（B4 收尾）：把原先散在 UI 里的三类 `booksUtil.*` 写调用也收进来。
   //   这三类的**重活**仍在适配器 `booksUtils` 里（删书要清封面文件 + 以书名为键的进度/设置/
   //   书签、移书要维护 `book_groups.bookIds` 映射），本类只做"唯一出口"，不再重复实现细节。

@@ -25,6 +25,8 @@ import { NightMode, ShelfColors } from '../../../common/utils/NightMode'
 // ── Symbol 点击动效令牌 + 全局震动反馈（2026-09-25 新增）──────────────────────
 import UiMotion, { runJellyClick } from '../../../common/utils/UiMotion'
 import { Haptics } from '../../../common/utils/Haptics'
+import { PrivacyLock } from '../../../common/privacy/PrivacyLock'
+import { PrivacyUnlockDialog } from './components/dialog/PrivacyUnlockDialog'
 import { importableExts } from '../../../common/format/FormatFlags'
 // ── 个性化插件屏（2026-10-10 新增）───────────────────────────────────────────
 // 2026-11-02 第 26 轮（B⑤）：按 id 现查书籍（移动至需要"此刻"所在分组，不能依赖快照）
@@ -132,6 +134,10 @@ export default struct IndexShelf {
     // ⚠️ 本项**只在「分组」状态下出现**（见 `visibleMoreList()`）⇒ 数组下标与
     //   `changeTheme()` 的 case 不再一一对应，所以分发改成**按标题**匹配。
     new IconTitleVo(undefined, '分组管理', $r('sys.symbol.folder')),
+    // ── 2026-11-09：隐私模式入口（隐私模式 P2，设计 docs/隐私模式-立项设计 §2）─────
+    // 位置：最近/全部 → 批量管理下方；分组 → 分组管理下方（`visibleMoreList` 排序保证）。
+    // 标题按 `PrivacyLock.title()` 动态取（设置页/密码管理可改），图标 eye_slash。
+    new IconTitleVo(undefined, PrivacyLock.title(), $r('sys.symbol.eye_slash')),
   ]
 
   /**
@@ -741,7 +747,47 @@ export default struct IndexShelf {
           console.error('openGroupManageDialog failed: ' + e.message)
         })
         break
+      // ── 2026-11-09：隐私模式入口（隐私模式 P2）────────────────────────────────
+      // 标题动态（privacyTitle），按前缀匹配防改名后 case 失联。
+      default:
+        if (title === PrivacyLock.title() || title === IndexShelf.DEFAULT_PRIVACY_TITLE) {
+          this.enterPrivacyMode()
+        }
+        break
     }
+  }
+
+  /** 隐私模式默认标题（与 PrivacyLock.DEFAULT_TITLE 同值；避免引依赖环的本地镜像） */
+  private static readonly DEFAULT_PRIVACY_TITLE: string = '隐私模式'
+
+  /**
+   * 进入隐私模式（2026-11-09 P2）：打开解锁层（内部按是否已设口令自动进
+   * 选择器/验证态；通过后 PrivacyStore.setMode(true)，书架域随 @StorageProp 切换）。
+   * ⚠️ 打开瞬间 new 新 controller（SDK：弹窗参数不支持动态更新，工程统一口径）。
+   */
+  private enterPrivacyMode(): void {
+    Haptics.tap();
+    const surface = new MaterialColumnModifier(NightMode.isDarkSurface() ? '#2C2C2E' : Color.White, true);
+    const controller = new CustomDialogController({
+      builder: PrivacyUnlockDialog({
+        surface: surface,
+        onClose: (): void => {
+          controller.close()
+        }
+      }),
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        controller.close()
+      }
+    })
+    controller.open()
   }
 
   // ══════════════════════════════════════════════════════════════════════════

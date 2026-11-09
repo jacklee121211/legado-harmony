@@ -131,6 +131,20 @@ export class Books {
    *    只经 `insert` / `update`（全列）写入 —— 与导入路径一致。
    */
   fileSize?: number = 0
+  /**
+   * 隐私模式 · 书籍隐藏标记（2026-11-09 新增，隐私模式 P1）。
+   *
+   * 语义：`hide = true`（DB 1）的书在**正常域**不可见（列表/计数/搜索/最近全部排除），
+   * 在**隐私模式域**可见。分组级隐藏沿用 `book_groups.show`（GroupMutation.setVisible），
+   * 书级隐藏的**唯一写入口**是 `BooksMutation.setHide()`（与分组口径对称，页面禁止直接改字段）。
+   *
+   * ⚠️ 声明成**可选**（`?`）：工程内多处 `Books` 字面量不带该字段（先例 fileSize?: number）；
+   *    读取处一律 `?? false` 兜底。
+   * ⚠️ 本列**不进** `BooksDao.getPartialColumn()` 白名单（与 fileSize 同理），只经
+   *    `insert` / `update`（全列）写入 —— `setHide` 走全列 update。
+   * 列迁移：`BooksDao.initBooksTable()` 的 `ensureColumn('hide', ...)`（先例 finishedTime/fileSize）。
+   */
+  hide?: boolean = false
 }
 
 export class bookShelfImport {

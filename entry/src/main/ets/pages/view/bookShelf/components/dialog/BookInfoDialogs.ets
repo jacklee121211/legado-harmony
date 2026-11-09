@@ -1,4 +1,4 @@
-import { buttonList } from '../../../../../componets/dataList/buttonList'
+import { buttonList } from '../../../../../componets/dataList/buttonList'
 import { BooksMutation } from '../../../../../common/books/BooksMutation'
 import { Haptics } from '../../../../../common/utils/Haptics';
 import { Books } from '../../../../../database/entities/Books'
@@ -73,6 +73,10 @@ export default struct BookInfoDialogs{
     // 想恢复入口：把 `new buttonList(3,'加入书单',$r('sys.symbol.book'))` 插回本数组
     //   第 3 位即可（`buttonClick` 的 case 3 分支仍然完好）。
     //   注意该项的 id 是 3，其它项 id 不变 ⇒ 恢复不会影响置顶/移动/删除/分享的绑定。
+    // ── 2026-11-09：新增「隐藏」（隐私模式 P1，设计 docs/隐私模式-立项设计 §4）─────
+    // 位置：删除**前面**（用户拍板：一行从四个按钮变五个）；id=7（3 已被历史书单占用）。
+    // 隐私模式下本弹窗由调用方控制（见 `isPrivacyMode`），本数组在 aboutToAppear 重建。
+    new buttonList(7,'隐藏',$r('sys.symbol.eye_slash')),
     new buttonList(4,'删除',$r('sys.symbol.trash')),
     new buttonList(6,'分享',$r('sys.symbol.share'))
   ]
@@ -429,6 +433,11 @@ export default struct BookInfoDialogs{
         break;
       case 4 :
         this.openChildDialog(this.bookDelDialog); break;
+      // ── 2026-11-09：隐私模式 P1「隐藏」（设计 docs/隐私模式-立项设计 §4）─────────
+      // 确认弹窗（与删除同款 confirmDialogExample）→ BooksMutation.setHide → 刷新广播。
+      // 隐藏后本书从正常域消失，弹窗链整条关闭（与删除同语义，不恢复父弹窗——对象已不可见）。
+      case 7 :
+        this.openChildDialog(this.bookHideDialog); break;
       case 6 :
         this.shareSingle(); break;
     }
@@ -491,6 +500,44 @@ export default struct BookInfoDialogs{
   deleteGroup() {
     this.deleteBook()
     this.cancel()
+  }
+
+  // ── 2026-11-09：隐私模式 P1「隐藏」确认弹窗 + 动作 ─────────────────────────
+  // 与删除同构（confirmDialogExample），但语义是可逆的：隐藏后走正常域消失。
+  bookHideDialog: CustomDialogController | null = new CustomDialogController({
+    builder: confirmDialogExample({
+      confirm: (): void => { this.hideBook() },
+      delCache: this.delCache,
+      cancel: (): void => {
+        this.bookHideDialog?.close()
+        this.childDialogClosed()
+      }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Center,
+    gridCount: 4,
+    customStyle: false,
+    cornerRadius: 25,
+    cancel: (): void => {
+      this.bookHideDialog?.close()
+      this.childDialogClosed()
+    }
+  })
+
+  hideBook() {
+    this.doHideBook()
+    this.cancel()
+  }
+
+  async doHideBook() {
+    if (this.bookData.id) {
+      BooksMutation.setHide(this.bookData.id, true)
+    }
+    setTimeout((): void => {
+      ShelfRefresh.books()
+      this.controller?.close()
+    }, 200)
+    showMessage('已隐藏，可在隐私模式中查看')
   }
 
 

@@ -11,6 +11,7 @@ import fs from '@ohos.file.fs';
 // 诊断打点（2026-10-12）：`getLastReadBook()` 的书名键/命中行
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { GroupStore } from '../../common/group/GroupStore';
+import { PrivacyStore } from '../../common/privacy/PrivacyStore';
 
 /**
  * 「分类页签合并」迁移的一次性标志（Preferences 键）。
@@ -171,6 +172,9 @@ class BooksDao {
       // 2026-10-19 排序面板「文件大小」用；缺它会直接导致书架查询闪退
       // （`getColumnIndex` 返回 -1 的连锁，修复见 `DbUtil.parseResultSet`）。
       await this.ensureColumn('fileSize', 'INTEGER NOT NULL DEFAULT 0')
+      // 2026-11-09 隐私模式 P1：书级隐藏标记（0=正常域可见，1=仅隐私域可见）。
+      // 缺列时 `hide=0` 全量可见 ⇒ 与升级前行为一致，天然向后兼容。
+      await this.ensureColumn('hide', 'INTEGER NOT NULL DEFAULT 0')
       await AppDatabaseUtil.existsTable(this.TABLE_NAME)
       return
     } catch (err) {
@@ -295,6 +299,19 @@ class BooksDao {
     const hiddenIds: number[] = GroupStore.hiddenIds();
     if (hiddenIds.length > 0) {
       whereClause.push(`bookGroup NOT IN (${hiddenIds.join(',')})`);
+    }
+
+    // ── 隐私模式域过滤（2026-11-09 P1，唯一 WHERE 来源，设计 docs/隐私模式-立项设计 §1）──
+    // 每次查询现读 PrivacyStore（与 hiddenIds 同模式）：
+    //   正常域：隐藏书（hide=1）一律不可见 —— 最近/全部/搜索/计数全局生效（用户拍板 §10-2）；
+    //   隐私域：只看隐私内容（hide=1 的书 + 隐藏分组的书），正常书不可见。
+    // 注意：域切换由 PrivacyStore.setMode 单点驱动；本类不做任何写操作。
+    if (PrivacyStore.isOn()) {
+      const privacyGroupIds: number[] = hiddenIds;
+      whereClause.push(`(hide = 1${privacyGroupIds.length > 0
+        ? ` OR bookGroup IN (${privacyGroupIds.join(',')})` : ''})`);
+    } else {
+      whereClause.push('hide = 0');
     }
 
     if (type !== undefined) {

@@ -40,6 +40,7 @@ import ShelfPrefs from '../common/utils/ShelfPrefs';
 // PuraX 外屏「极简阅读」形态判定（2026-10-24）：全工程唯一的形态判断入口
 import { OuterScreen } from '../common/utils/OuterScreen';
 import { ShelfRefresh } from '../common/shelf/ShelfRefresh';
+import { PrivacyLock } from '../common/privacy/PrivacyLock';
 
 /**
  * ── T13/D-16：避让区 / 屏幕尺寸换算改用 `UIContext` 开关 ─────────────────────
@@ -497,6 +498,9 @@ export default class EntryAbility extends UIAbility {
     //    与设置页真实状态脱节（用户实测反馈的联动断点之一）。
     AppStorage.setOrCreate(MySetConstants.SET_INFO_WIN,
       PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean);
+    // ── 隐私模式锁状态灌值（2026-11-09 P2，OfflineMode.init 同款总线）────────────
+    //    解锁层/书架 chip/设置页订阅 privacyLockEnabled / privacyTitle 两键。
+    PrivacyLock.init();
     // ── 「音量键翻页」默认值一次性迁移（2026-10-19）─────────────────────────────
     //    该开关默认由「关」改成「开」，但只对新装用户生效；老用户（升级安装）保持原来的「关」。
     //    幂等：迁移过的机器靠 Preferences 标记跳过 ⇒ 以后版本更新不会覆盖用户配置。
