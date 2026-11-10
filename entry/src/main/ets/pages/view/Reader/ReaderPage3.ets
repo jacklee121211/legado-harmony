@@ -364,6 +364,17 @@ const READ_MODE_OPTIONS: number[] =
  * ⚠️ PDF 不走这里：PDF 仍走它自己的 `pdfScale()`（满宽/双指缩放）。
  */
 const READER_ZOOM: number = 1;
+/**
+ * 「左右点按互换」接管 ReaderKit 点击时，是否再叠 `monopolizeEvents(true)` 事件独占。
+ *
+ * ⚠️ 2026-11-11 真机 A/B（M80 / 仿真档）实测结论：**必须保持 false**。
+ *   独占闸接在内容 Stack 上时，"按住 → 拖动 → 抬手"的仿真拖拽翻页会被整段吃掉
+ *   （同一 `uinput -T -g` 手势：开关关 ⇒ 正常翻一页；开关开且独占 ⇒ 无翻页、
+ *    也无 `tapSwap: flipPage` 日志）。只保留父级 `priorityGesture` 一道时，
+ *   点按接管正常、拖拽仍归引擎。要复测独占方案，只改这一个常量。
+ */
+const TAP_SWAP_MONOPOLIZE: boolean = false;
+
 /** 按书保存阅读方式的 Preferences 键前缀 */
 const READ_MODE_KEY_PREFIX: string = 'ReaderMode_';
 /** 滚动模式下写进度的最小间隔（ms）——滚动回调很密，落盘必须节流 */
@@ -9841,7 +9852,12 @@ oAnimInitNode 配套） */
       // 首先响应，则本次交互只允许此组件上设置的事件响应，窗口内其他组件上的事件不会响应」
       // —— 本项目实测过"单靠 priorityGesture 不够"（下拉 pan 14 次里仍有 1 次被引擎抢到），
       // 所以点击接管时再叠一道，保证引擎内置点击不会同帧也响应。开关关 = false = 默认值。
-      .monopolizeEvents(this.tapSwapTakeover())
+      // ⚠️⚠️ 2026-11-11 真机 A/B 实测（M80 / 仿真）：把本闸接在**外层内容 Stack** 上时，
+      //   「按住 → 拖动 → 抬手」的仿真拖拽翻页被整段吃掉（同一手势：开关关 = 正常翻页，
+      //   开关开 = 既不翻页也没有 `tapSwap: flipPage` 日志）——独占一旦生效，本次交互内
+      //   引擎内部的 pan 也不响应。⇒ 默认**关**（`TAP_SWAP_MONOPOLIZE=false`），
+      //   只保留 priorityGesture 一道；需要复测时改这一个常量即可。
+      .monopolizeEvents(TAP_SWAP_MONOPOLIZE && this.tapSwapTakeover())
 
       // 下拉覆盖层（垫层 + 全局变暗 + 提示），见 `BookmarkPullHint()`
       this.BookmarkPullHint()
