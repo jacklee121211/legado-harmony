@@ -38,7 +38,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { QqGroup, QQ_GROUP_CODE } from '../../common/utils/QqGroup';
 import { showMessage } from '../../componets/common/promptShow';
 import { Gonggao } from './Gonggao';
-import { GONGGAO_ACTION_JOIN_GROUP, GONGGAO_ITEMS } from './GonggaoData';
+import { GONGGAO_ACTION_JOIN_GROUP } from './GonggaoData';
 
 const TAG: string = 'Gonggao';
 
@@ -55,9 +55,15 @@ export class GonggaoDialog {
   /** 弹窗圆角（规范 §2.2：与 options.cornerRadius 同值，内容层也要补一份） */
   static readonly DIALOG_CORNER: number = 20;
 
-  /** 当前是否有公告内容（没有就不该打开 —— 两个入口都先问这个） */
+  /**
+   * 当前是否有公告内容（没有就不该打开 —— 两个入口都先问这个）。
+   *
+   * 2026-11-11：改由 `Gonggao.hasContent()` 统一判（**版本匹配 + 本版开关 + 非空**）——
+   * 旧实现只看数组长度，会把上一版的公告拿给用户看（本版没配公告时尤其明显）。
+   * 判定单一通路仍在 `Gonggao`，这里只是转发。
+   */
   static hasContent(): boolean {
-    return GONGGAO_ITEMS.length > 0;
+    return Gonggao.hasContent();
   }
 
   /**

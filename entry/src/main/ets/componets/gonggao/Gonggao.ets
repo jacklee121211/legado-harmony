@@ -9,13 +9,19 @@
  *   ②「这个模块可以一键开关，这样部分版本不需要开启模块，就关掉，不会影响用户」
  *     ⇒ 下面 `ENABLED` 一个常量，`false` 即整体失效。
  *
- * ── 三条判定（`shouldShow()`，顺序即优先级）──────────────────────────────────
+ * ── 判定（`shouldShow()`，顺序即优先级）──────────────────────────────────────
  *   ① `ENABLED === false` ⇒ 永不弹（开发者总闸；已装机的用户也不受影响）；
- *   ② 内容数组为空（`GONGGAO_ITEMS.length === 0`）⇒ 永不弹（等于"本版不发公告"）；
- *   ③ 取不到当前版本号 ⇒ 永不弹（宁可漏弹，也不能因为读不到版本号就每次冷启都弹）；
- *   ④ 本地没有"已展示版本"记录 ⇒ 弹（= 新装第一次进入）；
- *   ⑤ 记录 ≠ 当前版本号 ⇒ 弹（= 升级后的第一次进入）；
- *   ⑥ 记录 === 当前版本号 ⇒ 不弹（= 同一个版本内只弹一次）。
+ *   ② `GONGGAO_SET_VERSION !== 当前 versionName` ⇒ 永不弹（2026-11-11 新增：
+ *     「本版没配公告」；取不到版本号也走这条兜底）；
+ *   ③ `GONGGAO_SET_ENABLED === false` ⇒ 永不弹（2026-11-11 新增：**按版本关公告**，
+ *     内容与图片保留，下个版本改回 true 即可复用）；
+ *   ④ 内容数组为空（`GONGGAO_ITEMS.length === 0`）⇒ 永不弹（兜底口径，保留）；
+ *   ⑤ 本地没有"已展示版本"记录 ⇒ 弹（= 新装第一次进入）；
+ *   ⑥ 记录 ≠ 当前版本号 ⇒ 弹（= 升级后的第一次进入）；
+ *   ⑦ 记录 === 当前版本号 ⇒ 不弹（= 同一个版本内只弹一次）。
+ *
+ *   两个宿主开窗前统一问 `hasContent()`（= ②③④ 同时成立），
+ *   ⇒ 手动入口「关于我们 → 更新公告」不会再把上一版的公告拿出来。
  *
  * ── 落盘通道与取证（与工程既有模块同一套，不另造）────────────────────────────
  *   · `PreferencesUtil.getSync / putSync / hasSync / deleteSync`
@@ -48,7 +54,7 @@ import { PreferencesUtil } from '@pura/harmony-utils';
 // 系统隐私声明（隐私政策）的签署状态 —— 公告门禁（2026-11-05 新增，见下方 privacyConsentReady）
 import { privacyManager } from '@kit.AppGalleryKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { GONGGAO_ITEMS } from './GonggaoData';
+import { GONGGAO_ITEMS, GONGGAO_SET_ENABLED, GONGGAO_SET_VERSION } from './GonggaoData';
 
 const TAG: string = 'Gonggao';
 
@@ -148,18 +154,70 @@ export class Gonggao {
 
   /**
    * 当前安装包的版本号（`AppScope/app.json5` 的 `versionName`，如 `3.0.13`）。
-   * 读取失败返回空串 —— 调用方据此**不弹**（见 `shouldShow()` 第 ③ 条）。
+   * 读取失败返回空串 —— 调用方据此**不弹**（见 `shouldShow()` 的版本闸门）。
+   *
+   * 2026-11-11：加内存缓存 —— 新增的两道闸（版本绑定 / 本版开关）会让本方法在冷启动、
+   * onPageShow、看门狗重试里被反复问到；`getBundleInfoForSelfSync` 是跨进程查询，
+   * 同一个进程内版本号又不可能变，问一次就够（两次真机日志里的值一致，安全）。
    */
   static currentVersion(): string {
+    if (Gonggao.versionResolved) {
+      return Gonggao.cachedVersion;
+    }
+    let out: string = '';
     try {
       const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
       const name: string = info.versionName;
-      return (typeof name === 'string') ? name : '';
+      out = (typeof name === 'string') ? name : '';
     } catch (e) {
       hilog.warn(0x0000, TAG, 'currentVersion failed: %{public}s', String(e));
-      return '';
+      out = '';
     }
+    Gonggao.cachedVersion = out;
+    Gonggao.versionResolved = true;
+    return out;
+  }
+
+  /** `currentVersion()` 的内存缓存（见其注释） */
+  private static cachedVersion: string = '';
+  private static versionResolved: boolean = false;
+
+  /**
+   * 数据里的「本版公告」是否属于当前安装包：
+   * `GONGGAO_SET_VERSION`（`GonggaoData.ets` 生成块）必须与 `versionName` **逐字相同**。
+   *
+   * 为什么用"精确相等"而不是"大于等于"：公告是**按版本写的一次性内容**，跨版本复用它
+   * 就会变成"老版本文案弹给新版本用户"；要复用就复制一份改 `GONGGAO_SET_VERSION`。
+   */
+  static versionMatches(): boolean {
+    const current: string = Gonggao.currentVersion();
+    if (current.length === 0) {
+      return false;
+    }
+    return GONGGAO_SET_VERSION === current;
+  }
+
+  /**
+   * 本版是否有可看的公告（版本匹配 + 本版开启 + 内容非空）。
+   *
+   * 两个宿主开窗前都问它：
+   *   · `pages/Index.ets` 自动弹（`openGonggaoDialog` 里再兜一次）；
+   *   · `pages/view/myCenter/about/AboutPage.ets` 手动「更新公告」——
+   *     2026-11-11 之前它只判"数组非空"，会把上一版公告拿出来给用户看。
+   */
+  static hasContent(): boolean {
+    if (!Gonggao.versionMatches()) {
+      hilog.info(0x0000, TAG,
+        'hasContent: version mismatch, setVersion=%{public}s current=%{public}s',
+        GONGGAO_SET_VERSION, Gonggao.currentVersion());
+      return false;
+    }
+    if (!GONGGAO_SET_ENABLED) {
+      hilog.info(0x0000, TAG, 'hasContent: disabled for current version');
+      return false;
+    }
+    return GONGGAO_ITEMS.length > 0;
   }
 
   /**
@@ -168,6 +226,21 @@ export class Gonggao {
    */
   static shouldShow(): boolean {
     if (!Gonggao.ENABLED) {
+      return false;
+    }
+    // ── ⑦ 本版公告绑定：数据里的 version 必须等于安装包 versionName（2026-11-11 新增）──────
+    //    为什么要有它：以前"只改文案没升版本号 ⇒ 老用户看不到"是完全静默的；
+    //    现在显式判、显式打日志，且**没给本版配公告 = 本版不弹**（不再拿上一版内容顶）。
+    if (!Gonggao.versionMatches()) {
+      hilog.info(0x0000, TAG,
+        'shouldShow: setVersion=%{public}s current=%{public}s -> version mismatch, skip',
+        GONGGAO_SET_VERSION, Gonggao.currentVersion());
+      return false;
+    }
+    // ── ⑧ 本版公告开关（2026-11-11 新增，用户要求「按当前版本开启或关闭」）──────────
+    //    关掉 = 内容与图片都留在文件里，只是本版不弹；下个版本改回 true 即可复用。
+    if (!GONGGAO_SET_ENABLED) {
+      hilog.info(0x0000, TAG, 'shouldShow: disabled for current version -> skip');
       return false;
     }
     // 没内容就别弹（等于"本版不发公告"，也是一种不必发版的关停方式）

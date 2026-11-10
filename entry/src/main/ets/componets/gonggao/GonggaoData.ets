@@ -24,11 +24,21 @@
  *   ⚠️ `$rawfile('...')` 里的路径**写错会直接编译报错**（资源不存在），这比运行时空白好排查。
  *
  * ── 什么时候弹（判定全在 `Gonggao.ets`，这里是结论）──────────────────────────
+ *   · 数据里的 `GONGGAO_SET_VERSION` 必须等于安装包的 `versionName`，否则**本版不弹**
+ *     （= 「本版没配公告」；日志会写 `version mismatch`，不再静默）；
+ *   · `GONGGAO_SET_ENABLED = false` ⇒ **本版关闭公告**（内容保留，下个版本能直接复用）；
  *   · 新装后第一次进入  → 弹；
  *   · 版本号（`AppScope/app.json5` 的 versionName）变了之后的第一次进入 → 弹；
  *   · **同一个版本号内只弹一次**，之后不再出现（即：只改文案、没升版本号 ⇒ 老用户看不到；
  *     调试请把 `Gonggao.IGNORE_FLAG_FOR_DEBUG` 临时置 `true`，或调 `Gonggao.debugReset()`）。
- *   · 把 `GONGGAO_ITEMS` 清成空数组 `[]` ⇒ 判定层直接判定"没内容"，永不弹（不发版也能关）。
+ *   · 把 `GONGGAO_ITEMS` 清成空数组 `[]` ⇒ 判定层直接判定"没内容"，永不弹（兜底口径，保留）。
+ *
+ * ── ⚠️ 生成块（2026-11-11 起）：**这一段由 `tools/version-manager`（127.0.0.1:8791）写** ──
+ *   `// ==GENERATED-BEGIN==` 与 `// ==GENERATED-END==` 之间的三行数据可以整段替换；
+ *   生成块**以外**的（本文件头的说明、`GonggaoItem` 类型、三个全局常量）是手写区，
+ *   工具只做"块内替换"，不会覆盖手写区。改公告优先用那个页面；
+ *   手改也可以，只要保持三个导出名不变（`GONGGAO_SET_VERSION` / `GONGGAO_SET_ENABLED` / `GONGGAO_ITEMS`）。
+ *   设计口径见 `docs/公告-版本管理器融合-设计-2026-11-11.md`。
  */
 export interface GonggaoItem {
   /** 小标题（空串 = 不显示） */
@@ -73,8 +83,17 @@ export const GONGGAO_OK_TEXT: string = '我知道了';
 /**
  * ★ 公告内容（改这里）★ 一个对象 = 一页；数组顺序 = 左右滑动顺序。
  *
- * 下面两条是**可直接替换的示例**：第 1 条演示长文上下滚动，第 2 条演示配图 + 多页。
+ * 下面这条是**可直接替换的示例**（V3.2.1 实际公告）：演示长文 + 可点按钮；
+ * 配图写法见文件头（`$rawfile('gonggao/x.png')` / `$r('app.media.x')`）。
  */
+
+// ==GENERATED-BEGIN== 本段由 tools/version-manager 生成，勿手改（改公告请用 http://127.0.0.1:8791）
+/** 本版公告绑定的版本号：必须与 `AppScope/app.json5` 的 versionName 逐字相同，否则本版不弹 */
+export const GONGGAO_SET_VERSION: string = '3.2.1';
+
+/** 本版公告开关：false = 内容保留但本版不弹（下个版本可原样复用） */
+export const GONGGAO_SET_ENABLED: boolean = true;
+
 export const GONGGAO_ITEMS: GonggaoItem[] = [
   {
     title: 'V3.2.1版本',
@@ -94,3 +113,4 @@ export const GONGGAO_ITEMS: GonggaoItem[] = [
     action: GONGGAO_ACTION_JOIN_GROUP
   }
 ];
+// ==GENERATED-END==
