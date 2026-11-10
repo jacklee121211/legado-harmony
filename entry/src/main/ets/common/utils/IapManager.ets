@@ -2,13 +2,16 @@ import { iap } from '@kit.IAPKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { VipManager } from './VipManager';
 
 /**
  * IAP 接入层（2026-09-28 阶段2）。
  *
  * ── 契约（官方文档 + SDK 声明取证）──────────────────────────────────────
- * · 商品：`miaoyue_vip_permanent`（AGC 非消耗型商品，9.9 元永久）。
+ * · 商品：`miaoyue_vip_permanent`（AGC 非消耗型商品，**永久**）。
+ *   ⚠️ **价格只存在于 AGC 商品配置里**，代码不自持价格；
+ *   自绘价格牌用 `queryPriceText()` 取 AGC 真价（改价无需发版）。
  *   —— `@hms.core.iap.d.ts`：ProductType.NONCONSUMABLE / PurchaseQueryType.CURRENT_ENTITLEMENT
  * · VIP 事实源 = `queryPurchases(CURRENT_ENTITLEMENT)`（已购非消耗型商品清单，
  *   按设备上的华为账号记账），本地 Preferences 仅缓存（VipManager）。
@@ -36,6 +39,55 @@ interface OrderPayloadLite {
 }
 
 export class IapManager {
+  /**
+   * AGC 显示价进程内缓存（一次成功查询后不再请求，避免命中 `FREQUENT_CALLS` 1001860004）
+   */
+  private static cachedPrice: string = '';
+
+  /**
+   * 查 AGC 上的**商品显示价**（含税，按当前华为账号服务地）—— 给自绘价格牌用。
+   *
+   * 官方口径（documentId `guides/…/IAP_Kit（应用内支付服务）/开发准备/配置商品信息/配置商品信息`）：
+   * 「在客户端调用购买接口时，只需传入此处配置的商品ID和商品类型，IAP Kit会根据用户当前的
+   *   账号服务地自动展示对应国家/地区的商品信息（包括商品价格、商品名称等），
+   *   **无需开发者处理**因账号所在服务地变动带来的商品价格适配问题。」
+   * ⇒ 收银台价 = AGC 配置价；我们自绘的价格牌必须用**同一个值**，否则改价后 UI 就是谎报。
+   *
+   * 取值为 `Product.localPrice`（SDK：`@since 4.1.0(11)`；同名的 `price` 已
+   * `@deprecated since 4.1.0(11) @useinstead iap.Product#localPrice`）。
+   *
+   * 失败一律返回 `''`（未授权 1001860002 / 未登录 1001860050 / 地区未上架 1001860007 /
+   * 网络 1001860005 …），由调用方用 `VipManager.PRICE_FALLBACK` 兜底 —— **绝不抛给 UI**，
+   * 也绝不阻塞开通流程。
+   */
+  static async queryPriceText(context: common.UIAbilityContext): Promise<string> {
+    if (IapManager.cachedPrice.length > 0) {
+      return IapManager.cachedPrice;
+    }
+    try {
+      const param: iap.QueryProductsParameter = {
+        productType: iap.ProductType.NONCONSUMABLE,
+        productIds: [VipManager.PRODUCT_ID]
+      };
+      const list: iap.Product[] = await iap.queryProducts(context, param);
+      for (const p of list) {
+        if (p.id === VipManager.PRODUCT_ID) {
+          const local: string = p.localPrice ?? '';
+          if (local.length > 0) {
+            IapManager.cachedPrice = local;
+            hilog.info(0x0000, 'IAP', `price from AGC: ${local}`);
+            return local;
+          }
+        }
+      }
+      hilog.warn(0x0000, 'IAP', 'queryProducts returned no localPrice, use fallback');
+    } catch (e) {
+      const be = e as BusinessError;
+      hilog.warn(0x0000, 'IAP', `queryPriceText failed: ${be.code} ${be.message ?? ''}`);
+    }
+    return '';
+  }
+
   /**
    * 刷新 VIP 状态：查华为服务器已购记录。
    * ⚠️ **只升不降**（2026-09-28）：查询到已购才置 true，查不到**绝不**清除本地位——

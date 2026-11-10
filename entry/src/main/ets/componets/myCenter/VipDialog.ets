@@ -2,7 +2,7 @@
  * 「VIP 购买」弹窗（2026-09-28 新增）。
  *
  * ── 需求（用户）──────────────────────────────────────────────────────────
- * · 统一材质弹窗（与更多材质/字体管理同款配方），介绍 VIP 特有功能 + 9.9 永久；
+ * · 统一材质弹窗（与更多材质/字体管理同款配方），介绍 VIP 特有功能 + 价格；
  * · 免费用户点锁定功能（导入/下载字体、更多材质、更多方案、自定义颜色）
  *   直接弹本窗；未登录**不强制先登录**——开通跟系统华为账号走（IAP 收银台内置）。
  * · 文案要求：说清楚解锁了什么能力（见下方特权清单）。
@@ -10,7 +10,12 @@
  * ── 阶段边界 ─────────────────────────────────────────────────────────────
  * 阶段1（本文件）：UI + 状态展示；「立即开通」暂为占位提示。
  * 阶段2：接 IAP（queryEnvironmentStatus → queryProducts → createPurchase →
- *   queryPurchases 恢复），商品 miaoyue_vip_permanent（非消耗型，9.9 永久）。
+ *   queryPurchases 恢复），商品 miaoyue_vip_permanent（非消耗型，永久）。
+ *
+ * ── 价格牌（2026-11-06）──────────────────────────────────────────────────
+ * ⚠️ **不要再把价格写死在这里**。实收价由 AGC 商品配置决定，改价即时生效；
+ * 本窗自绘的价格牌改为打开时向 AGC 查真价（`IapManager.queryPriceText`），
+ * 查不到才用 `VipManager.PRICE_FALLBACK` 兜底。见 `loadPrice()`。
  */
 import { common } from '@kit.AbilityKit';
 import { Haptics } from '../../common/utils/Haptics'
@@ -83,8 +88,37 @@ export struct VipDialog {
   /** 内容层底色修饰器（`readerPanel` 为 false 时**什么都不做**） */
   private panelBg: AttributeModifier<ColumnAttribute> = new VipPanelBg(false, false)
 
+  /**
+   * 价格牌文案（2026-11-06）：初值 = 兜底常量，`loadPrice()` 查到 AGC 真价后覆盖。
+   * 改 AGC 价格后**不需要改这里、也不需要发版**。
+   */
+  @State priceText: string = VipManager.PRICE_FALLBACK
+
   aboutToAppear(): void {
     this.panelBg = new VipPanelBg(this.readerPanel, this.dark)
+    this.loadPrice()
+  }
+
+  /**
+   * 价格牌取 AGC 真价（`iap.queryProducts` → `Product.localPrice`）。
+   * 关闭开关 / 查询失败 / 取不到上下文 ⇒ **保持兜底常量**，绝不阻塞或抛给 UI。
+   * 一键回退：`VipManager.PRICE_FROM_AGC = false`。
+   */
+  private loadPrice(): void {
+    if (!VipManager.PRICE_FROM_AGC) {
+      return
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+      IapManager.queryPriceText(ctx).then((p: string) => {
+        if (p.length > 0) {
+          this.priceText = p
+        }
+      }).catch(() => {
+      })
+    } catch (e) {
+      // 取宿主上下文失败等：保持兜底价
+    }
   }
 
   /** VIP 特权清单（用户要求"说清楚解锁了什么能力"；2026-10-01 新增自定义主题
@@ -173,9 +207,9 @@ export struct VipDialog {
       .borderRadius(12)
       .backgroundColor(this.dark ? 'rgba(248, 249, 250, 0.08)' : 'rgba(19, 19, 19, 0.05)')
 
-      // 价格
+      // 价格（2026-11-06：文案来自 AGC 真价，不再硬编码；见 `loadPrice()`）
       Row() {
-        Text('¥9.9')
+        Text(this.priceText)
           .fontSize(28)
           .fontWeight(700)
           .fontColor('#ff6600')

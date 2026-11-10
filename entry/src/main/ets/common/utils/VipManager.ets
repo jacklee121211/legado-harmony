@@ -5,16 +5,39 @@ import { PreferencesUtil } from '@pura/harmony-utils';
  *
  * ── 职责边界 ──────────────────────────────────────────────────────────────
  * · VIP 的**事实源**是华为 IAP 服务器：非消耗型商品 `miaoyue_vip_permanent`
- *   （9.9 元永久），阶段2 接入后以 `iap.queryPurchases(CURRENT_ENTITLEMENT)`
- *   查询为准；本地 Preferences 只缓存最近一次结果，加速启动。
+ *   （永久，**价格只在 AGC 商品配置里**），阶段2 接入后以
+ *   `iap.queryPurchases(CURRENT_ENTITLEMENT)` 查询为准；本地 Preferences 只缓存
+ *   最近一次结果，加速启动。
  * · 登录态只负责「我的」页头像昵称展示，与 VIP 判定**解耦**——
  *   IAP 记账跟的是设备上的华为账号，不强制先登录 app 内账号。
  * · 隐藏功能（EdgeTTS / 标定模式 / 听书入口）走既有 `ListenUnlock`，与本类无关；
  *   解锁入口已从「我的」页改名迁到测试账户表单（见 TestAccountDialog）。
  */
 export class VipManager {
-  /** 沙盒商品 ID（AGC 非消耗型商品，9.9 元永久） */
+  /**
+   * 沙盒商品 ID（AGC 非消耗型商品，永久）。
+   * ⚠️ **价格不在代码里**：AGC 商品管理里改价即时生效，客户端只传本 ID。
+   */
   static readonly PRODUCT_ID: string = 'miaoyue_vip_permanent';
+
+  /**
+   * 价格牌兜底文案（2026-11-06 新增）。
+   *
+   * 为什么需要它：`VipDialog` 的价格牌是**自绘**的，而实收价由 AGC 商品配置决定
+   * （官方：客户端只传商品ID，IAP Kit 按账号服务地展示对应价格）。
+   * 两边一旦不同步，就会出现"弹窗写 ¥9.9、收银台收 ¥19.9"的谎报。
+   *
+   * 现在的取值顺序：`IapManager.queryPriceText()` 查 AGC 真价 → 查不到才用本常量。
+   * ⇒ **改 AGC 价格时顺手同步这里**；它只兜底，不参与下单。
+   */
+  static readonly PRICE_FALLBACK: string = '¥19.9';
+
+  /**
+   * 价格牌数据源开关（**一键回退用**）：
+   * · true  = 打开弹窗时向 AGC 查真价（改价**无需发版**，官方推荐口径）
+   * · false = 只用 `PRICE_FALLBACK`（回到"硬编码价格"的老行为）
+   */
+  static readonly PRICE_FROM_AGC: boolean = true;
 
   /** Preferences 键：VIP 解锁缓存位（事实源在 IAP） */
   private static readonly KEY_VIP: string = 'VipUnlocked';
