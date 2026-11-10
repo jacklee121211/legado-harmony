@@ -477,6 +477,20 @@ async function listImages() {
   }
 }
 
+/** 正文里的图片占位符（`[img:gonggao/x.png]` 独占一行）→ 路径数组；与 App 侧
+ *  `GonggaoContent.ets` 的解析规则逐条一致（工具与 App 共用一套约定）。 */
+function bodyImageTokens(body) {
+  const out = [];
+  for (const line of String(body || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (t.length > 6 && t.startsWith('[img:') && t.endsWith(']')) {
+      const p = t.slice(5, -1).trim();
+      if (p) out.push(p);
+    }
+  }
+  return out;
+}
+
 /** 公告体检（error 会拦住保存/提交） */
 function lintGonggao(payload, ctx) {
   const warn = [];
@@ -499,6 +513,18 @@ function lintGonggao(payload, ctx) {
     (it.images || []).forEach((im, j) => {
       if (im.type === 'rawfile' && !existsSync(path.join(GONGGAO_IMG_ROOT, im.path))) {
         add('error', `第 ${n} 页第 ${j + 1} 张图在工程里找不到：rawfile/${im.path}（$rawfile 路径写错会编译报错）`);
+      }
+    });
+    // 正文里的 `[img:...]` 占位符：动态 $rawfile 不参与编译期 rawfile 检查 ⇒ 必须在这里拦住
+    const tokens = bodyImageTokens(it.body);
+    tokens.forEach((p, j) => {
+      if (!existsSync(path.join(GONGGAO_IMG_ROOT, p))) {
+        add('error', `第 ${n} 页正文里第 ${j + 1} 个图片占位符找不到文件：rawfile/${p}`);
+      }
+    });
+    (it.images || []).forEach((im) => {
+      if (im.type === 'rawfile' && tokens.includes(im.path)) {
+        add('warn', `第 ${n} 页：rawfile/${im.path} 既写在正文占位符里、又挂在 images 数组里 ⇒ 弹窗里会出现两张`);
       }
     });
     if (String(it.body || '').length > 2000) add('warn', `第 ${n} 页正文 ${String(it.body).length} 字，弹窗里会很长，建议拆成多页`);
@@ -682,7 +708,8 @@ async function removeGonggaoImage(relPath) {
   const p = String(relPath || '').trim();
   if (!p.startsWith('gonggao/') || p.includes('..')) return { ok: false, output: '非法路径' };
   const cur = parseGonggao(await readFile(GONGGAO_ETS, 'utf8'));
-  const used = cur.items.some((it) => (it.images || []).some((im) => im.type === 'rawfile' && im.path === p));
+  const used = cur.items.some((it) => (it.images || []).some((im) => im.type === 'rawfile' && im.path === p))
+    || cur.items.some((it) => bodyImageTokens(it.body).includes(p));
   if (used) return { ok: false, output: '这张图还被本版公告引用，先把它从页面上移除再删文件' };
   const abs = path.join(GONGGAO_IMG_ROOT, p);
   if (!existsSync(abs)) return { ok: false, output: '文件不存在' };

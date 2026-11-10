@@ -628,6 +628,46 @@ function switchTab(which) {
 
 function imUrl(im) { return im && im.type === 'rawfile' ? '/api/gonggao/image?p=' + encodeURIComponent(im.path) : ''; }
 function imLabel(im) { return !im ? '' : (im.type === 'rawfile' ? String(im.path).replace(/^gonggao\//, '') : 'app.media.' + im.name); }
+
+/* 正文里的图片占位符 `[img:gonggao/x.png]`（独占一行）——与 App 侧 GonggaoContent.ets 同一套约定 */
+function gTokens(body) {
+  const out = [];
+  for (const line of String(body || '').split('\n')) {
+    const t = line.trim();
+    if (t.length > 6 && t.startsWith('[img:') && t.endsWith(']')) {
+      const p = t.slice(5, -1).trim();
+      if (p) out.push(p);
+    }
+  }
+  return out;
+}
+function gHasTokenLine(line) {
+  const t = String(line || '').trim();
+  return t.length > 6 && t.startsWith('[img:') && t.endsWith(']');
+}
+/** 正文 → 富文本 HTML（文字块与图片块交替；文本块保留换行，靠容器 white-space:pre-wrap） */
+function gRichHtml(body) {
+  const parts = [];
+  let buf = [];
+  let has = false;
+  const flush = () => {
+    if (has && buf.length) parts.push(`<div>${esc(buf.join('\n'))}</div>`);
+    buf = [];
+    has = false;
+  };
+  for (const line of String(body || '').split('\n')) {
+    if (gHasTokenLine(line)) {
+      const p = line.trim().slice(5, -1).trim();
+      flush();
+      parts.push(`<img class="gi" src="/api/gonggao/image?p=${encodeURIComponent(p)}" />`);
+      continue;
+    }
+    buf.push(line);
+    has = true;
+  }
+  flush();
+  return parts.join('') || '<span style="color:var(--fg-3)">（无正文）</span>';
+}
 function gPayload() {
   return {
     version: gVersion, enabled: gEnabled,
@@ -665,7 +705,13 @@ function gSetEnabled(v) { gEnabled = !!v; gMetaText(); gRenderSim(); gRefreshPre
 function gRenderPages() {
   const lib = ((G && G.images) || []).map(im => `<option value="${esc(im.path)}">${esc(im.name)}（${Math.round(im.size / 1024)} KB）</option>`).join('');
   $('gPages').innerHTML = gPages.map((p, i) => {
-    const chips = (p.images || []).map((im, j) => {
+    const tokens = gTokens(p.body);
+    const tokChips = tokens.map((tp, j) => `<div class="gimg">
+        <img src="/api/gonggao/image?p=${encodeURIComponent(tp)}" />
+        <span title="${esc(tp)}">${esc(String(tp).replace(/^gonggao\//, ''))}</span>
+        <button class="ib del" onclick="gRemoveToken(${i},${j})" title="从正文里移除这个占位符">✕</button>
+      </div>`).join('');
+    const legacyChips = (p.images || []).map((im, j) => {
       const u = imUrl(im);
       const inner = u ? `<img src="${u}" />` : `<div style="height:62px;display:grid;place-items:center;color:var(--fg-3);font-size:10px">media</div>`;
       return `<div class="gimg">${inner}<span title="${esc(imLabel(im))}">${esc(imLabel(im))}</span>`
@@ -673,7 +719,7 @@ function gRenderPages() {
     }).join('');
     return `<div class="gpage">
       <div class="gpage-hd"><b>第 ${i + 1} 页</b>
-        <span class="hint" style="margin:0">${(p.images || []).length} 张图 · ${(p.body || '').length} 字</span>
+        <span class="hint" style="margin:0">${tokens.length} 张内嵌图${(p.images || []).length ? ' · ' + (p.images || []).length + ' 张旧配图' : ''} · ${(p.body || '').length} 字</span>
         <span class="spacer"></span>
         <button class="ib" onclick="gMove(${i},-1)" ${i === 0 ? 'disabled' : ''} title="上移">↑</button>
         <button class="ib" onclick="gMove(${i},1)" ${i === gPages.length - 1 ? 'disabled' : ''} title="下移">↓</button>
@@ -683,16 +729,20 @@ function gRenderPages() {
         <div class="grow"><label class="fld">小标题（可空）</label><input type="text" value="${esc(p.title)}" oninput="gField(${i},'title',this.value)" /></div>
         <div class="grow"><label class="fld">灰色小字（可空，如日期）</label><input type="text" value="${esc(p.date)}" oninput="gField(${i},'date',this.value)" /></div>
       </div>
-      <label class="fld" style="margin-top:12px">正文（纯文本；换行直接回车；不支持富文本 / Markdown）</label>
-      <textarea rows="8" oninput="gField(${i},'body',this.value)">${esc(p.body)}</textarea>
-      <label class="fld" style="margin-top:12px">配图（按顺序纵向排列；宽撑满、圆角）</label>
-      <div class="gimgs">${chips || '<span class="hint" style="margin:0">没有配图</span>'}</div>
+      <label class="fld" style="margin-top:12px">正文（纯文本；换行直接回车；不支持富文本 / Markdown）
+        <span style="color:var(--fg-3)">— 下面「上传图片 / 从已有图选」会在<b>光标处</b>插入 <code>[img:…]</code>，图片就穿插在这里</span></label>
+      <textarea rows="10" id="gBody${i}" oninput="gField(${i},'body',this.value)">${esc(p.body)}</textarea>
+      <label class="fld" style="margin-top:12px">正文内嵌图片（按占位符在正文里出现的顺序）</label>
+      <div class="gimgs">${tokChips || '<span class="hint" style="margin:0">还没有内嵌图片：点下面的按钮，会插到正文光标处</span>'}</div>
       <div class="bar tight">
-        <button class="btn ghost" style="padding:5px 11px;font-size:12px" onclick="gPickFile(${i})">＋ 上传图片</button>
-        <select class="gsel" onchange="gAddExisting(${i}, this.value); this.value=''">
-          <option value="">从已有图选…</option>${lib}
+        <button class="btn ghost" style="padding:5px 11px;font-size:12px" onclick="gPickFile(${i})">＋ 上传图片（插到光标处）</button>
+        <select class="gsel" onchange="gInsertExisting(${i}, this.value); this.value=''">
+          <option value="">从已有图选（插到光标处）…</option>${lib}
         </select>
       </div>
+      ${(p.images || []).length ? `<label class="fld" style="margin-top:12px">旧格式配图（images 数组，仍会追加在正文末尾）</label>
+      <div class="gimgs">${legacyChips}</div>
+      <div class="bar tight"><button class="btn ghost" style="padding:5px 11px;font-size:12px" onclick="gMigrateImages(${i})">把旧配图全部转成正文内嵌</button></div>` : ''}
       <div class="verrow" style="margin-top:12px">
         <div class="grow"><label class="fld">按钮文案（可空 = 没有按钮）</label><input type="text" value="${esc(p.actionText)}" oninput="gField(${i},'actionText',this.value)" /></div>
         <div class="grow"><label class="fld">按钮动作</label>
@@ -712,11 +762,10 @@ function gRenderPhone() {
   if (!p) {
     box.innerHTML = '<div class="gt">公告</div><div class="gb" style="color:var(--fg-3)">（没有内容）</div><div class="gok">我知道了</div>';
   } else {
-    const imgs = (p.images || []).map(im => imUrl(im)
-      ? `<img class="gi" src="${imUrl(im)}" />`
-      : `<div class="gact">[媒体资源 ${esc(imLabel(im))}]</div>`).join('');
+    // 正文里的图片占位符由 gRichHtml 就地渲染；旧 images 数组仍在正文之后追加
     box.innerHTML = `<div class="gt">公告</div>
-      <div class="gb">${p.title ? `<div class="gt2">${esc(p.title)}</div>` : ''}${p.date ? `<div class="gd">${esc(p.date)}</div>` : ''}${esc(p.body)}${imgs}
+      <div class="gb">${p.title ? `<div class="gt2">${esc(p.title)}</div>` : ''}${p.date ? `<div class="gd">${esc(p.date)}</div>` : ''}${gRichHtml(p.body)}
+      ${(p.images || []).map(im => imUrl(im) ? `<img class="gi" src="${imUrl(im)}" />` : `<div class="gact">[媒体资源 ${esc(imLabel(im))}]</div>`).join('')}
       ${p.actionText ? `<div class="gact">${esc(p.actionText)}</div>` : ''}</div>
       <div class="gok">我知道了</div>`;
   }
@@ -759,7 +808,7 @@ function gRenderHist() {
         ? `<div class="gimgrow">${(it.images || []).map(im => imUrl(im) ? `<img src="${imUrl(im)}" />` : `<span class="tag">${esc(imLabel(im))}</span>`).join('')}</div>`
         : '';
       return `<div style="margin-top:8px"><b>第 ${j + 1} 页</b>${it.title ? ' · ' + esc(it.title) : ''}${it.date ? ' · ' + esc(it.date) : ''}`
-        + `<div class="ghbody">${esc(it.body || '')}</div>${imgs}</div>`;
+        + `<div class="ghbody">${gRichHtml(it.body || '')}</div>${imgs}</div>`;
     }).join('');
     return `<div class="ghrow"><details><summary>
         <b>${esc(e.version || '—')}</b>
@@ -804,11 +853,62 @@ function gMove(i, d) {
   gRenderPages(); gRenderPhone(); gRefreshPreview();
 }
 function gDelImg(i, j) { if (!gPages[i]) return; gPages[i].images.splice(j, 1); gRenderPages(); gRenderPhone(); gRefreshPreview(); }
-function gAddExisting(i, p) {
-  if (!p || !gPages[i]) return;
-  gPages[i].images.push({ type: 'rawfile', path: p });
-  gRenderPages(); gRenderPhone(); gRefreshPreview();
+
+/** 在正文光标处插入 `[img:path]`（独占一行）——图片就能穿插在文字中间 */
+function gInsertToken(i, p) {
+  if (!gPages[i] || !p) return;
+  const b = String(gPages[i].body || '');
+  const ta = document.getElementById('gBody' + i);
+  let s = b.length;
+  let e = b.length;
+  if (ta && typeof ta.selectionStart === 'number') { s = ta.selectionStart; e = ta.selectionEnd; }
+  const before = b.slice(0, s);
+  const after = b.slice(e);
+  const lead = (before.length === 0 || before.endsWith('\n')) ? '' : '\n';
+  const tail = (after.length === 0 || after.startsWith('\n')) ? '' : '\n';
+  const token = lead + '[img:' + p + ']' + tail;
+  gPages[i].body = before + token + after;
+  gRenderPages(); gRenderPhone(); gRenderSim(); gRefreshPreview(); gMetaText();
+  const ta2 = document.getElementById('gBody' + i);
+  if (ta2) {
+    ta2.focus();
+    const pos = (before + token).length;
+    ta2.selectionStart = pos;
+    ta2.selectionEnd = pos;
+  }
 }
+function gInsertExisting(i, p) { if (p) gInsertToken(i, p); }
+/** 从正文里删掉第 j 个图片占位符（只删那一行） */
+function gRemoveToken(i, j) {
+  if (!gPages[i]) return;
+  const lines = String(gPages[i].body || '').split('\n');
+  const targets = [];
+  lines.forEach((line, k) => { if (gHasTokenLine(line)) targets.push(k); });
+  const k = targets[j];
+  if (k === undefined) return;
+  lines.splice(k, 1);
+  gPages[i].body = lines.join('\n');
+  gRenderPages(); gRenderPhone(); gRenderSim(); gRefreshPreview(); gMetaText();
+}
+/** 旧格式：把 images 数组里的 rawfile 图片搬到正文末尾（每条一个占位符），然后清空数组 */
+function gMigrateImages(i) {
+  const p = gPages[i];
+  if (!p || !(p.images || []).length) return;
+  const raws = (p.images || []).filter(im => im.type === 'rawfile').map(im => im.path);
+  const mediaLeft = (p.images || []).filter(im => im.type !== 'rawfile');
+  if (raws.length) {
+    let body = String(p.body || '').replace(/\s+$/, '');
+    body += (body.length ? '\n\n' : '') + raws.map(x => `[img:${x}]`).join('\n');
+    p.body = body;
+  }
+  p.images = mediaLeft;
+  gRenderPages(); gRenderPhone(); gRenderSim(); gRefreshPreview(); gMetaText();
+  toast(mediaLeft.length ? 'err' : 'ok', '已转换',
+    mediaLeft.length
+      ? `rawfile 图已转成正文内嵌；还有 ${mediaLeft.length} 个 media 资源留在数组里（它们没法用占位符表示）`
+      : '旧配图已全部转成正文内嵌，保存后生效');
+}
+
 function gPickFile(i) { gPickTarget = i; $('gFile').value = ''; $('gFile').click(); }
 async function gOnFile(inp) {
   const f = inp.files && inp.files[0];
@@ -825,9 +925,9 @@ async function gOnFile(inp) {
   const up = await api('/api/gonggao/upload', { name: f.name, dataBase64: b64 });
   if (!up.ok) { toast('err', '上传失败', esc(up.output || '')); return; }
   if (!gPages[idx]) return;
-  gPages[idx].images.push({ type: 'rawfile', path: up.path });
-  await gRefetch(true);
-  toast('ok', '已上传', esc(up.output || ''));
+  await gRefetch(true);          // 先把图片库刷新出来（保留正在编辑的内容）
+  gInsertToken(idx, up.path);    // 再插到正文光标处
+  toast('ok', '已上传并插入正文', esc(up.output || ''));
 }
 async function gDelFile(p) {
   if (!confirm('删除图片文件 rawfile/' + p + ' ？\n\n（只在没有任何一页引用它时才会成功）')) return;

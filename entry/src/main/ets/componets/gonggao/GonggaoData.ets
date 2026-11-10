@@ -23,6 +23,26 @@
  *   显示规则：宽度自动撑满弹窗内容区、高度按原图比例，圆角 12；多张按顺序纵向排列。
  *   ⚠️ `$rawfile('...')` 里的路径**写错会直接编译报错**（资源不存在），这比运行时空白好排查。
  *
+ * ── 图片穿插在文字中间（2026-11-11 新增，用户要求）────────────────────────
+ *   `images` 数组永远画在正文**之后**（旧行为）。要让图片出现在段落之间，就在 `body` 里
+ *   **单独占一行**写占位符（两端可有空格）：
+ *
+ *       '第一段文字\n' +
+ *       '\n' +
+ *       '[img:gonggao/1.png]\n' +
+ *       '\n' +
+ *       '第二段文字'
+ *
+ *   规则（实现见同目录 `GonggaoContent.ets` 文件头）：
+ *     · 只有**独占一行**才当图片块，写在句子中间不解析（避免误伤正文方括号）；
+ *     · 路径是 `resources/rawfile/` 下的相对路径，不带 `$rawfile(` 也不带引号；
+ *     · 其余行按原顺序拼回文本块，空行保留 ⇒ 排版是「文字 / 图片 / 文字」交替；
+ *     · 动态 `$rawfile(路径)` 依据：SDK `component/common.d.ts`
+ *       `declare function $rawfile(value: string): Resource;`（参数是运行期 string）；
+ *     · 代价：动态路径**不参与编译期 rawfile 检查** ⇒ 图片是否存在由版本管理器
+ *       保存前的体检兜底（`tools/version-manager`）。
+ *   ⚠️ 用占位符后，同一张图就**不要**再写进 `images` 数组，否则会出现两张。
+ *
  * ── 什么时候弹（判定全在 `Gonggao.ets`，这里是结论）──────────────────────────
  *   · 数据里的 `GONGGAO_SET_VERSION` 必须等于安装包的 `versionName`，否则**本版不弹**
  *     （= 「本版没配公告」；日志会写 `version mismatch`，不再静默）；
@@ -45,7 +65,11 @@ export interface GonggaoItem {
   title: string;
   /** 灰色小字：日期 / 版本号等（空串 = 不显示） */
   date: string;
-  /** 正文：长文自动换行 + 上下滚动，换行用 `\n` */
+  /**
+   * 正文：长文自动换行 + 上下滚动。
+   * 换行用 `\n`；单独一行的 `[img:gonggao/x.png]` 会被渲染成图片块（图片可穿插在文字中间，
+   * 见文件头「图片穿插在文字中间」与 `GonggaoContent.ets`）。
+   */
   body: string;
   /** 配图：`$rawfile('gonggao/x.png')` 或 `$r('app.media.x')`；空数组 = 不显示 */
   images: ResourceStr[];

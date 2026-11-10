@@ -34,6 +34,8 @@ import { ThemeColor } from '../../common/constants/Theme';
 import { ThemeItem } from '../../common/model/Theme';
 import { NightMode } from '../../common/utils/NightMode';
 import { GonggaoItem, GONGGAO_DIALOG_TITLE, GONGGAO_ITEMS, GONGGAO_OK_TEXT } from './GonggaoData';
+// 正文分段（2026-11-11）：`[img:gonggao/x.png]` 独占一行 ⇒ 图片块，可穿插在文字中间
+import { splitGonggaoBody, GonggaoBlock } from './GonggaoContent';
 
 /** 指示点：未选中（亮/暗两档） */
 const DOT_IDLE_LIGHT: string = 'rgba(0, 0, 0, 0.15)';
@@ -121,19 +123,34 @@ export default struct GonggaoPage {
             .margin({ top: 4 })
         }
 
-        if (item.body !== '') {
-          Text(item.body)
-            .fontSize(FontConstants.ITEM)
-            .fontWeight(FontConstants.W_BODY)
-            // 0.85/0.9 而非纯黑纯白：长文整段纯黑在弹窗里偏硬，看一眼会累
-            .fontColor(this.dark() ? 'rgba(248, 249, 250, 0.9)' : 'rgba(0, 0, 0, 0.85)')
-            .lineHeight(22)
-            .width('100%')
-            .textAlign(TextAlign.Start)
-            .margin({ top: 12 })
-        }
+        // ── 正文 + 内嵌图片（2026-11-11 新增，用户要求「图片不要永远在最底部」）──────
+        //   规则见 `GonggaoContent.ets` 文件头：`[img:gonggao/x.png]` **独占一行** ⇒ 图片块，
+        //   其余行按原顺序拼回文本块（空行不丢）⇒ 排版是「文字 / 图片 / 文字」交替。
+        //   `$rawfile(动态路径)` 的依据：SDK `component/common.d.ts` 原文
+        //   `declare function $rawfile(value: string): Resource;`（参数就是运行期 string），
+        //   工程先例见 `ShareGuideTip.ets:38` / `CoverSource.ets:151` / `ReaderTexture.ets:185`。
+        ForEach(splitGonggaoBody(item.body), (seg: GonggaoBlock) => {
+          if (seg.kind === 'image') {
+            Image($rawfile(seg.path))
+              .width('100%')
+              .borderRadius(12)
+              .objectFit(ImageFit.Contain)
+              .margin({ top: 12 })
+          } else {
+            Text(seg.text)
+              .fontSize(FontConstants.ITEM)
+              .fontWeight(FontConstants.W_BODY)
+              // 0.85/0.9 而非纯黑纯白：长文整段纯黑在弹窗里偏硬，看一眼会累
+              .fontColor(this.dark() ? 'rgba(248, 249, 250, 0.9)' : 'rgba(0, 0, 0, 0.85)')
+              .lineHeight(22)
+              .width('100%')
+              .textAlign(TextAlign.Start)
+              .margin({ top: 12 })
+          }
+        }, (seg: GonggaoBlock) => `${seg.kind}_${seg.path}_${seg.text.length}`)
 
-        // 配图：宽度撑满内容区、高度按原图比例；多张纵向排列
+        // 配图（**旧格式** `images: [...]`：正文占位符出现之前的数据）—— 仍追加在正文之后。
+        // 新内容请用正文里的 `[img:...]`；工具里可一键把旧数组转成正文内嵌。
         ForEach(item.images, (img: ResourceStr) => {
           Image(img)
             .width('100%')
