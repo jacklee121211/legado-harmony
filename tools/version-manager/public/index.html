@@ -877,6 +877,8 @@ gRefetch().catch(() => { /* 服务没起时静默 */ });
 
 $('ver').addEventListener('input', e => { ver = e.target.value; dirty = true; $('codeb').textContent = 'versionCode = ' + fmt(codeOf(ver)); refreshPreview(); });
 refetch().catch(e => { $('repo').textContent = '无法连接本地服务：' + e; });
+// 深链：地址栏带 #gonggao 直接打开公告页签（也方便截图/分享当前视图）
+if (location.hash === '#gonggao') switchTab('gonggao');
 </script>
 </body>
 </html>
