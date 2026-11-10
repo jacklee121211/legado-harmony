@@ -142,16 +142,20 @@ export const SKIN_FORMAT_VERSION: number = 1;
 /**
  * 接续是否走**资产通道**传"相册导入的自定义素材"（2026-11-13 新增，接续缺口 A）。
  *
- * ⚠️ 默认 **false**，原因与依据：
- * · 开启后分布式数据对象（DDO）形状从「只有 `bookAsset`」变成
- *   「`bookAsset` + `skinAssets`（`commonType.Assets`，SDK `@ohos.data.commonType.d.ts:150-156`
- *   `type Assets = Array<Asset>`，`@since 11`；DDO 侧官方「从 API version 20 开始，支持资产
- *   类型数组同步」，documentId `guides/…/分布式数据对象跨设备数据同步_(ArkTS)`）」；
- * · 这是**双机行为**，本地/单机无法验证（AGENTS §3：不可本地验证的改动默认保留旧实现）；
- * · 关闭时源端不采集、不加属性、对端不声明该属性 ⇒ 与旧版本**逐字节一致**。
- * ⇒ 真机双端验完（步骤见 `docs/主题皮肤系统-设计规范与交接-2026-11-06.md` §7.1）再翻 true。
+ * ⚠️ 默认值：**true（2026-11-13 真机双端实测通过：手机 SGT-AL10 API26 → 平板 MRO-W00 API24）**。
+ * 实测日志（`docs/日志.md` 01:54:42）：源端 `buildSkinAssets: staged 1/1` → 对端
+ * `stageSkinAssets: 1/1 ready` → `align: APPLIED verify=ok … cust=1 degraded=0`，
+ * 平板阅读页出现与手机**同一张相册图**，信息窗位置/子项一致。
+ * · 关闭时的语义：源端不采集、不对端声明槽位 ⇒ 与旧版本**逐字节一致**；
+ * · 开启后的形状变化：DDO 多出 `skinAsset0..5` 六个**单资产根属性**
+ *   （`commonType.Asset`，SDK `@ohos.data.commonType.d.ts:91-147`）。
+ *   ⚠️ **不要改成 `commonType.Assets` 数组属性** —— 真机两轮实测：数组写法下资产*对象*
+ *   能过河（name/path/size 都有）但**文件本体不过河**（`fs.accessSync` 恒 false）；
+ *   单资产根属性写法一次通过。官方同口径：「如需同步多个资产，可将每个资产作为分布式
+ *   数据对象的一个根属性实现」。
+ * · 回退：改回 `false` 重新打包即可（单行开关，书文件通道零改动）。
  */
-export const SKIN_ASSET_TRANSFER_ENABLED: boolean = false;
+export const SKIN_ASSET_TRANSFER_ENABLED: boolean = true;
 
 /** TEXT_FRAME 的默认四周冗余（vp）——数值依据见 SkinSlot.insetExtraVp 注释 */
 export const SKIN_FRAME_INSET_EXTRA_VP_DEFAULT: number = 16;

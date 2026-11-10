@@ -159,7 +159,24 @@ export interface ContinuePayload {
  */
 interface ContinueDataObject {
   bookAsset: commonType.Asset;
-  skinAssets?: commonType.Assets;
+  /**
+   * 皮肤自定义素材：**一图一个根属性**（`skinAsset0..5`），不是数组。
+   *
+   * ⚠️ 2026-11-13 真机两轮实测（两台真机，日志 `docs/日志.md` 01:49:58 / 01:53:09）：
+   *  · 写成 `skinAssets: commonType.Assets` 数组（官方声明 API20+ 支持）时，
+   *    **资产对象过河了、文件没过来** —— 对端能读到 `name/path/uri/size`（9.35MB），
+   *    但 `fs.accessSync(该 path)` 为 false ⇒ 文件本体没同步到本机；
+   *    （两次对照：`skinAssets=[]` 时连对象都拿不到；`skinAssets=undefined` 时对象到了、文件没到）
+   *  · 同一份代码里 `bookAsset`（**单个** Asset 根属性）每次都正常过河（6.12MB 实测）。
+   * ⇒ 改回官方「API20 之前的多资产写法」原文：「如需同步多个资产，可将每个资产作为
+   *   分布式数据对象的一个根属性实现」（documentId `guides/…/分布式数据对象跨设备数据同步_(ArkTS)`）。
+   */
+  skinAsset0?: commonType.Asset;
+  skinAsset1?: commonType.Asset;
+  skinAsset2?: commonType.Asset;
+  skinAsset3?: commonType.Asset;
+  skinAsset4?: commonType.Asset;
+  skinAsset5?: commonType.Asset;
 }
 
 const TAG: string = 'ContinueBridge';
@@ -543,10 +560,26 @@ export class ContinueBridge {
     }
     try {
       const source: ContinueDataObject = { bookAsset: asset };
-      // 缺口 A：只有通道启用且确有素材时才**多一个根属性** —— 否则对象形状与旧版一致，
-      // 书籍传输通道零改动（这是"默认关"的核心保障）。
+      // 缺口 A：一图一个根属性（见 `ContinueDataObject` 注释）。最多 6 张 = 6 个元素各 1 张。
       if (skinAssets !== undefined && skinAssets.length > 0) {
-        source.skinAssets = skinAssets;
+        if (skinAssets.length > 0) {
+          source.skinAsset0 = skinAssets[0];
+        }
+        if (skinAssets.length > 1) {
+          source.skinAsset1 = skinAssets[1];
+        }
+        if (skinAssets.length > 2) {
+          source.skinAsset2 = skinAssets[2];
+        }
+        if (skinAssets.length > 3) {
+          source.skinAsset3 = skinAssets[3];
+        }
+        if (skinAssets.length > 4) {
+          source.skinAsset4 = skinAssets[4];
+        }
+        if (skinAssets.length > 5) {
+          source.skinAsset5 = skinAssets[5];
+        }
       }
       const sessionId: string = distributedDataObject.genSessionId();
       const obj = distributedDataObject.create(ctx, source);
@@ -658,13 +691,15 @@ export class ContinueBridge {
         name: '', uri: '', path: '', createTime: '', modifyTime: '', size: ''
       };
       const empty: ContinueDataObject = { bookAsset: emptyAsset };
-      // 缺口 A（默认关）：只有启用资产通道时，对端才声明 `skinAssets` 这个根属性。
-      // 官方要求「对端对象的属性应设置为 undefined（资产类型则是各字段空字符串）」——
-      // 数组型属性用**空数组**等价表达"我这里是空的，等你覆盖"。
-      // 关闭时**不声明** ⇒ 对端对象形状与旧版逐字节一致。
+      // 缺口 A：对端声明 6 个**资产槽位**，每个都按官方写法给"各个属性空字符串"
+      // （不是 undefined、也不是空数组 —— 那份写法会把文件同步搞没，见 `ContinueDataObject` 注释）。
       if (SKIN_ASSET_TRANSFER_ENABLED) {
-        const noSkinAssets: commonType.Assets = [];
-        empty.skinAssets = noSkinAssets;
+        empty.skinAsset0 = ContinueBridge.emptyAsset();
+        empty.skinAsset1 = ContinueBridge.emptyAsset();
+        empty.skinAsset2 = ContinueBridge.emptyAsset();
+        empty.skinAsset3 = ContinueBridge.emptyAsset();
+        empty.skinAsset4 = ContinueBridge.emptyAsset();
+        empty.skinAsset5 = ContinueBridge.emptyAsset();
       }
       const obj = distributedDataObject.create(ctx, empty);
       ContinueBridge.dstObject = obj;
@@ -699,7 +734,7 @@ export class ContinueBridge {
     }
     // 缺口 A：皮肤素材**先**落地（书文件缺失时也要尽量把皮肤恢复到位）
     try {
-      ContinueBridge.stageSkinAssets(ctx, obj['skinAssets'] as commonType.Assets);
+      ContinueBridge.stageSkinAssets(ctx, ContinueBridge.collectSkinAssets(obj));
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'onAssetRestored: stage skin assets failed: %{public}s',
         e instanceof Error ? e.message : String(e));
@@ -757,10 +792,38 @@ export class ContinueBridge {
    * 写回 `customPath = file:// + 绝对路径` 后，渲染侧 `selToSlot` 直接可用，不需要第二套路径规则。
    * 任何一步失败只跳过该图（该元素随后由 `apply` 走降级），**不阻断**书文件恢复。
    */
+  /** 构造一个"全字段空字符串"的资产（官方要求对端资产槽位这么声明，才会被源端数据覆盖） */
+  private static emptyAsset(): commonType.Asset {
+    const a: commonType.Asset = {
+      name: '', uri: '', path: '', createTime: '', modifyTime: '', size: ''
+    };
+    return a;
+  }
+
+  /** 从对端 DDO 收集 6 个皮肤素材槽位里有内容的那些（`name` 非空才算有） */
+  private static collectSkinAssets(obj: distributedDataObject.DataObject): commonType.Asset[] {
+    const out: commonType.Asset[] = [];
+    const slot = (a: commonType.Asset | undefined): void => {
+      if (a !== undefined && a !== null && a.name !== undefined && a.name.length > 0) {
+        out.push(a);
+      }
+    };
+    slot(obj['skinAsset0'] as commonType.Asset);
+    slot(obj['skinAsset1'] as commonType.Asset);
+    slot(obj['skinAsset2'] as commonType.Asset);
+    slot(obj['skinAsset3'] as commonType.Asset);
+    slot(obj['skinAsset4'] as commonType.Asset);
+    slot(obj['skinAsset5'] as commonType.Asset);
+    return out;
+  }
+
   private static stageSkinAssets(ctx: common.UIAbilityContext,
-    assets: commonType.Assets | undefined): void {
-    if (!SKIN_ASSET_TRANSFER_ENABLED || assets === undefined || assets === null
-      || assets.length === 0) {
+    assets: commonType.Asset[]): void {
+    if (!SKIN_ASSET_TRANSFER_ENABLED) {
+      return;
+    }
+    if (assets === undefined || assets === null || assets.length === 0) {
+      hilog.warn(DOMAIN, TAG, 'stageSkinAssets: no skinAssets (old source or not carried)');
       return;
     }
     const dir: string = ctx.filesDir + ContinueBridge.SKIN_LIB_SUB;
@@ -784,20 +847,25 @@ export class ContinueBridge {
       try {
         const p: string = a.path ?? '';
         const u: string = a.uri ?? '';
+        const q: string = u.startsWith('file://') ? u.substring('file://'.length) : u;
+        // 2026-11-13 真机实测：资产**对象**能过河（name 有值），但 path/uri 在 restored 瞬间
+        // 可能还读不到 —— 系统落文件比对象恢复稍慢。第 3 条按**同一分布式目录 + 同名**兜底，
+        // 这正是源端 `buildSkinAssets()` 落的目录（两端 distributedFilesDir 是同一个逻辑目录）。
+        const byName: string = ctx.distributedFilesDir + '/' + (a.name ?? '');
         if (p.length > 0 && fs.accessSync(p)) {
           local = p;
-        } else if (u.length > 0) {
-          const q: string = u.startsWith('file://') ? u.substring('file://'.length) : u;
-          if (fs.accessSync(q)) {
-            local = q;
-          }
+        } else if (q.length > 0 && fs.accessSync(q)) {
+          local = q;
+        } else if ((a.name ?? '').length > 0 && fs.accessSync(byName)) {
+          local = byName;
         }
       } catch (e) {
         local = '';
       }
       if (local.length === 0) {
-        hilog.warn(DOMAIN, TAG, 'stageSkinAssets: asset not readable (name=%{public}s)',
-          a.name ?? '');
+        hilog.warn(DOMAIN, TAG,
+          'stageSkinAssets: asset not readable name=%{public}s path=%{public}s uri=%{public}s size=%{public}s',
+          a.name ?? '', a.path ?? '', a.uri ?? '', a.size ?? '');
         continue;
       }
       const name: string = (a.name !== undefined && a.name.length > 0)
