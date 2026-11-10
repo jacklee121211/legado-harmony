@@ -30,6 +30,8 @@ import PdfViewerPage from './view/Reader/PdfViewerPage'
 import { ContinueBridge, ContinuePayload } from '../common/utils/ContinueBridge'
 import ContinueBookmarks from '../common/reader/ContinueBookmarks'
 import SkinContinuity, { SkinAlignResult } from '../common/theme/SkinContinuity'
+// 设置包（2026-11-13）：设置页开关/档位的接续（信息窗整套 / 左右点按互换 / 音量键 / 状态栏 / 扩展名 / App 主题色）
+import SettingsContinuity from '../common/settings/SettingsContinuity'
 // 2026-10-25：碰一碰/隔空传送的"退后台清空选定"（见 onPageHide）
 import { BookShareBridge } from '../common/share/BookShareBridge'
 import { hilog } from '@kit.PerformanceAnalysisKit'
@@ -932,6 +934,12 @@ struct Main {
       }, 120)
       return
     }
+    // ── 设置包（2026-11-13）：**先于皮肤对齐** —— 阅读页 `aboutToAppear` 会读信息窗整套/
+    //    左右点按互换/音量键翻页/显示系统状态栏，晚于 push 就只能"下次生效"。
+    //    逐项 diff 只写不同项（相同的键一个都不写）；空串 = 老版本源端 ⇒ 一个键都不动。
+    const setApplied: number = SettingsContinuity.apply(p.settings)
+    hilog.info(0x0000, 'ContinueIdx', 'settings: written=%{public}d (%{public}s)',
+      setApplied, SettingsContinuity.summary(p.settings))
     // ── 皮肤对齐（2026-11-09 用户口径：接续必须外观一致）─────────────────────
     // 算法（`SkinContinuity.align`，单一通路）：
     //   ① 目标机算本地签名 → 与源端签名比：

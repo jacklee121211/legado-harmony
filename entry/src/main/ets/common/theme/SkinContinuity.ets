@@ -37,18 +37,19 @@
  * ══════════════════════════════════════════════════════════════════════════
  * 四、2026-11-13 补齐的四处缺口（用户要求"四条全补"）
  * ══════════════════════════════════════════════════════════════════════════
- *   A. 相册导入素材过不了河 ⇒ 改走**资产通道**（`SkinCore.SKIN_ASSET_TRANSFER_ENABLED`，
- *      **默认关**；源端把正在使用的图拷进 `distributedFilesDir` 作 DDO 的 `skinAssets`，
+ *   A. 相册导入素材过不了河 ⇒ 改走**资产通道**（`SkinCore.SKIN_ASSET_TRANSFER_ENABLED`；
+ *      源端把正在使用的图拷进 `distributedFilesDir` 作 DDO 的 `skinAsset0..5` 单资产根属性，
  *      对端落地到 `filesDir/skins/custom/lib` 后按 `cust[{k,n}]` 写回 `customPath`）。
- *   B. 信息窗门禁不在包里 ⇒ `iw`（`SET_INFO_WIN`）。**三态**：-1 = 未携带（不动对端），
- *      0/1 = 对齐到源端。对端写值走与设置页同一个**总线双写**
- *      （`PreferencesUtil.putSync` + `AppStorage.setOrCreate`，先例 `EntryAbility.ets:508-509`）。
- *   C. 外观状态旗不在包里 ⇒ `st`（`readerSkinStateCustom`）。三态同上；**必须在所有 setter
- *      之后写**（前面每个 setter 都会 `touchCustom()` 把旗子翻成 '1'）。
+ *   B. 信息窗门禁不在包里 ⇒ **2026-11-13 已迁到「设置包」`common/settings/SettingsContinuity.ets`**
+ *      （用户口径：信息窗属于设置页，归设置包更合适；皮肤包只管"皮肤像素"）。
+ *   C. 外观状态旗不在包里 ⇒ `st`（`readerSkinStateCustom`）。三态：-1 未携带 / 0 默认外观 /
+ *      1 自定义外观；**必须在所有 setter 之后写**（前面每个 setter 都会 `touchCustom()` 把旗子翻成 '1'）。
  *   D. 目标端缺包/缺 key ⇒ **逐元素降级**：重建不出的元素写回"无"（= 默认外观），
  *      key 收进 `SkinAlignResult.degraded` 交给 `Index` 记日志 + 提示，不静默消失。
- *   ⚠️ `iw` / `st` / `cust` **一律不进 `canonical()`**：签名格式与旧版逐字节一致
- *      （跨版本仍能"一致即跳过"），三者单独比对（`iwSame` / `stSame` / `custSame`）。
+ *   ⚠️ `st` / `cust` **一律不进 `canonical()`**：签名格式与旧版逐字节一致
+ *      （跨版本仍能"一致即跳过"），二者单独比对（`stSame` / `custSame`）。
+ *      `custSame` = **两端都没有自定义素材**才可能"一致"；任意一端有自定义素材 ⇒
+ *      必定整表对齐（否则会出现"源端改回无、对端还留旧图"，2026-11-13 真机回归）。
  *
  * 回退方式：删掉 `Index` 里 `SkinContinuity.align(...)` 那一处调用即完全退回
  * 「皮肤不随接续」（源端仍会带字段，但对端不消费，无副作用）；分项回退见规范 §7.1。
@@ -123,38 +124,6 @@ export interface SkinPortableCust {
 }
 
 /**
- * 信息窗（信息条）其余参数的便携快照（2026-11-13，缺口 B 扩展：用户要求"信息窗要迁"）。
- *
- * 全部字段 `null` = **未携带**（老版本源端没有 `iwx` ⇒ 整体 null ⇒ 一个键都不动对端）。
- * 为什么用 null 而不是 -1 哨兵：`SET_INFO_WIN_GAP` 的合法值本身包含负数（默认 -4，范围 ±50），
- * `-1` 会和真实值撞车。
- *
- * 为什么这些属于"要迁的外观"：信息窗是阅读页固定可见的一块（时间/电量/书签/防窥/定时/页码），
- * 位置与间距直接决定正文与皮肤留白带的边界（`ReaderPage3` 的 `infoWinPos/infoWinGapVp`），
- * 两端不一致 = 观感断裂 + 皮肤避让错位。
- */
-export interface SkinPortableInfoWin {
-  /** 位置：0 = 顶部 / 1 = 底部（`SET_INFO_WIN_POS`） */
-  pos: number | null;
-  /** 与正文的间距（vp，`SET_INFO_WIN_GAP`，默认 -4，收敛 ±50） */
-  gap: number | null;
-  /** 时间三档：0 关 / 1 时:分 / 2 时:分:秒（`SET_INFO_WIN_TIME`） */
-  time: number | null;
-  /** 电量三档：0 关 / 1 仅图标 / 2 图标+百分比（`SET_INFO_WIN_BATTERY`） */
-  battery: number | null;
-  /** 书签显示 0/1（`SET_INFO_WIN_BOOKMARK`） */
-  bookmark: number | null;
-  /** 防窥显示 0/1（`SET_INFO_WIN_ANTIPEEP`） */
-  antiPeep: number | null;
-  /** 定时显示 0/1（`SET_INFO_WIN_TIMER`） */
-  timer: number | null;
-  /** 页码显示 0/1（`SET_INFO_WIN_PAGENO`） */
-  pageNo: number | null;
-  /** 间距锁定 0/1（`SET_INFO_WIN_GAP_LOCK`） */
-  gapLock: number | null;
-}
-
-/**
  * 信息窗·边框的可迁移状态（2026-11-10 快照 v2 新增）：**配置型**元素（无素材选择），
  * 整套配置 + 图层/微调/尺寸一并带走。
  */
@@ -195,18 +164,10 @@ export interface SkinPortable {
   /** 信息窗·边框整套（2026-11-10 v2 新增；v1 快照无此字段 ⇒ 对端对齐为「关」） */
   bd: SkinPortableBorder | null;
   /**
-   * 信息窗总开关（`SET_INFO_WIN`，2026-11-13 缺口 B 新增）：**-1 = 未携带（不动对端）**，
-   * 0 = 关，1 = 开。老版本源端没有该字段 ⇒ 解析为 -1，对端保持自己的设置。
-   * 为什么要带：信息窗三组皮肤（传统/边框/跃显）渲染被它硬门禁
-   * （`ReaderPage3.resolveSkinSlots` 的 `if (this.infoWinOn)`）⇒ 不对齐就会出现
-   * "皮肤包带过去了、素材却整组不显示"。
+   * ⚠️ 2026-11-13：**信息窗整套（9 项设置）已迁出本文件** —— 它属于「设置包」
+   * （`common/settings/SettingsContinuity.ets`），皮肤包从此只管"皮肤像素"。
+   * 这里保留字段位置不占位，仅作说明，防止有人再塞回来。
    */
-  iw: number;
-  /**
-   * 信息窗其余参数（2026-11-13 缺口 B 扩展）：`null` = 未携带（一个键都不动对端）。
-   * 与 `iw` 一起构成"信息窗整套"，见 `SkinPortableInfoWin` 的注释。
-   */
-  iwx: SkinPortableInfoWin | null;
   /** 外观状态旗（`readerSkinStateCustom`，2026-11-13 缺口 C）：-1 = 未携带 / 0 = 默认外观 / 1 = 自定义外观 */
   st: number;
   /** 自定义素材传输表（缺口 A；空 = 没有或未启用资产通道；不参与签名） */
@@ -257,9 +218,7 @@ export class SkinContinuity {
       leanX: SkinStore.elemPosX(SkinElementKey.INFOBAR_LEAN),
       leanS: SkinStore.elemScale(SkinElementKey.INFOBAR_LEAN),
       bd: SkinContinuity.readBorder(),
-      // ── 2026-11-13 补齐的三项（都不进签名，见文件头 §四）────────────────────
-      iw: (PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean) ? 1 : 0,
-      iwx: SkinContinuity.readInfoWin(),
+      // ── 2026-11-13 补齐的状态旗与自定义素材（都不进签名，见文件头 §四）────────
       st: SkinStore.isCustomState() ? 1 : 0,
       cust: SkinContinuity.collectCust(),
       elems: elems
@@ -346,27 +305,6 @@ export class SkinContinuity {
   }
 
   /**
-   * 采集信息窗其余参数（2026-11-13 缺口 B 扩展）。
-   * 默认值与设置页 `aboutToAppear` / 阅读页 `aboutToAppear` 三方一致
-   * （`MySetPage.ets:310-328`、`ReaderPage3.ets:5252-5261`），改默认值要三处一起改。
-   */
-  private static readInfoWin(): SkinPortableInfoWin {
-    const out: SkinPortableInfoWin = {
-      pos: SkinContinuity.num(PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_POS, 0) as number),
-      gap: SkinContinuity.num(PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_GAP, -4) as number),
-      time: SkinContinuity.num(PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_TIME, 1) as number),
-      battery: SkinContinuity.num(
-        PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_BATTERY, 1) as number),
-      bookmark: (PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_BOOKMARK, true) as boolean) ? 1 : 0,
-      antiPeep: (PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_ANTIPEEP, true) as boolean) ? 1 : 0,
-      timer: (PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_TIMER, true) as boolean) ? 1 : 0,
-      pageNo: (PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_PAGENO, true) as boolean) ? 1 : 0,
-      gapLock: (PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_GAP_LOCK, false) as boolean) ? 1 : 0
-    };
-    return out;
-  }
-
-  /**
    * 取文件名（`file://` 前缀与目录一并剥掉；空串 = 非法路径） */
   private static baseName(filePath: string): string {
     let p: string = filePath;
@@ -375,6 +313,26 @@ export class SkinContinuity {
     }
     const i: number = p.lastIndexOf('/');
     const n: string = i >= 0 ? p.substring(i + 1) : p;
+    return n;
+  }
+
+  /**
+   * 本机 6 个元素里"用了自定义素材（`customPath` 非空）"的个数。
+   * 只用于 `align()` 的"是否一致"判定：任意一端有自定义素材 ⇒ 必须整表对齐，
+   * 否则会出现"源端已改回无、对端还留着上一次接续传过去的图"（2026-11-13 真机回归）。
+   */
+  private static countLocalCust(): number {
+    let n: number = 0;
+    for (let i = 0; i < SYNC_KEYS.length; i++) {
+      const sel: SkinElemSel | null = SkinStore.elemSel(SYNC_KEYS[i]);
+      if (sel === null || sel === undefined) {
+        continue;
+      }
+      const p: string = sel.customPath ?? '';
+      if (p.length > 0) {
+        n++;
+      }
+    }
     return n;
   }
 
@@ -580,9 +538,7 @@ export class SkinContinuity {
         };
       }
     }
-    // ── 2026-11-13 三项：缺省 = 未携带/空表 ⇒ 与旧版载荷逐字节兼容 ──────────────
-    const iwRaw: number = raw.iw === undefined || raw.iw === null ? -1 : SkinContinuity.num(raw.iw);
-    const iw: number = iwRaw < 0 ? -1 : (iwRaw >= 1 ? 1 : 0);
+    // ── 2026-11-13 状态旗/自定义素材：缺省 = 未携带/空表 ⇒ 与旧版载荷逐字节兼容 ──────
     const stRaw: number = raw.st === undefined || raw.st === null ? -1 : SkinContinuity.num(raw.st);
     const st: number = stRaw < 0 ? -1 : (stRaw >= 1 ? 1 : 0);
     const cust: SkinPortableCust[] = [];
@@ -601,22 +557,6 @@ export class SkinContinuity {
         cust.push({ k: k, n: n });
       }
     }
-    // 信息窗其余参数（缺口 B 扩展）：整块缺省 = null（一个键都不动对端）；单字段非法 = null
-    let iwx: SkinPortableInfoWin | null = null;
-    if (raw.iwx !== undefined && raw.iwx !== null) {
-      const x: SkinPortableInfoWin = raw.iwx as SkinPortableInfoWin;
-      iwx = {
-        pos: SkinContinuity.iwNum(x.pos, 0, 1),
-        gap: SkinContinuity.iwNum(x.gap, -50, 50),
-        time: SkinContinuity.iwNum(x.time, 0, 2),
-        battery: SkinContinuity.iwNum(x.battery, 0, 2),
-        bookmark: SkinContinuity.iwNum(x.bookmark, 0, 1),
-        antiPeep: SkinContinuity.iwNum(x.antiPeep, 0, 1),
-        timer: SkinContinuity.iwNum(x.timer, 0, 1),
-        pageNo: SkinContinuity.iwNum(x.pageNo, 0, 1),
-        gapLock: SkinContinuity.iwNum(x.gapLock, 0, 1)
-      };
-    }
     const out: SkinPortable = {
       v: SkinContinuity.num(raw.v),
       on: raw.on === true,
@@ -625,8 +565,6 @@ export class SkinContinuity {
       leanX: leanX,
       leanS: leanS,
       bd: bd,
-      iw: iw,
-      iwx: iwx,
       st: st,
       cust: cust,
       elems: SkinContinuity.sortByKeys(elems)
@@ -659,13 +597,17 @@ export class SkinContinuity {
       return bad;
     }
     const remoteReal: string = SkinContinuity.signature(remote);
-    // ② 不进签名的状态单独比：未携带（-1/null/空表）= 视为一致（不打扰对端现状）。
-    //    自定义素材无法比身份（落地会换名）⇒ 源端带了就必须应用。
-    const iwSame: boolean = remote.iw < 0 || remote.iw === local.iw;
-    const iwxSame: boolean = SkinContinuity.sameIwx(remote.iwx, local.iwx);
+    // ② 不进签名的状态单独比：未携带（-1/空表）= 视为一致（不打扰对端现状）。
+    //    （信息窗整套 2026-11-13 已迁到「设置包」`SettingsContinuity`，不在本签名体系内）
     const stSame: boolean = remote.st < 0 || remote.st === local.st;
-    const custSame: boolean = remote.cust.length === 0;
-    if (before === remoteReal && iwSame && iwxSame && stSame && custSame) {
+    // ⚠️ 自定义素材（2026-11-13 真机回归，用户报的正是这个）：
+    //   自定义素材**不进签名**（落地会换名），于是「源端=无 / 对端=还留着一张自定义图」
+    //   签名完全相同 ⇒ 误判"一致"而跳过 ⇒ **对端残留旧图、源端没有**。
+    //   ⇒ 只要**任意一端**存在自定义素材，就必须整表对齐：源端有的写、源端"无"的清掉。
+    //   两端都没有自定义素材时，才能走"签名一致就跳过"的优化。
+    const localCust: number = SkinContinuity.countLocalCust();
+    const custSame: boolean = remote.cust.length === 0 && localCust === 0;
+    if (before === remoteReal && stSame && custSame) {
       // ① 一致 ⇒ **一个键都不写**（不冗余）。清理交给调用方的 clearPending。
       hilog.info(DOMAIN, TAG, 'align: SAME, nothing written (sig=%{public}s)', before);
       const same: SkinAlignResult = { status: 'same', before: before, after: before, degraded: [] };
@@ -675,9 +617,9 @@ export class SkinContinuity {
     const after: string = SkinContinuity.localSignature();
     const ok: boolean = after === remoteReal;
     hilog.info(DOMAIN, TAG,
-      'align: APPLIED verify=%{public}s before=%{public}s remote=%{public}s(sent=%{public}s) after=%{public}s iw=%{public}d st=%{public}d cust=%{public}d degraded=%{public}d',
+      'align: APPLIED verify=%{public}s before=%{public}s remote=%{public}s(sent=%{public}s) after=%{public}s st=%{public}d cust=%{public}d degraded=%{public}d',
       ok ? 'ok' : 'MISMATCH', before, remoteReal, remoteSig, after,
-      remote.iw, remote.st, remote.cust.length, degraded.length);
+      remote.st, remote.cust.length, degraded.length);
     const res: SkinAlignResult = {
       status: ok ? 'applied' : 'mismatch', before: before, after: after, degraded: degraded
     };
@@ -782,42 +724,9 @@ export class SkinContinuity {
       SkinStore.setElemOffsetY(SkinElementKey.INFOBAR_BORDER, 0);
       SkinStore.setElemSize(SkinElementKey.INFOBAR_BORDER, 0, 0);
     }
-    // ⑥ 信息窗整套（2026-11-13，缺口 B；用户口径「信息窗要迁」）：
-    //    · 主开关 `iw`：写 Preferences **真源 + AppStorage 广播**（主题面板 `@StorageProp` 订阅它，
-    //      设置页 `@StorageLink` 也靠广播刷新）——先例 `EntryAbility.ets:508-509`；
-    //    · 其余 `iwx`：只写 Preferences（设置页 `MySetPage.ets:310-328` 与阅读页
-    //      `ReaderPage3.ets:5252-5261` 都是 aboutToAppear 现读，没有订阅者）；
-    //    · 未携带（`iw = -1` / `iwx = null` / 单字段 `null`）⇒ 该字段一个键都不动，保持对端现状。
-    let iwApplied: number = 0;
-    if (p.iw >= 0) {
-      const cur: boolean = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean;
-      const want: boolean = p.iw === 1;
-      if (cur !== want) {
-        PreferencesUtil.putSync(MySetConstants.SET_INFO_WIN, want);
-        AppStorage.setOrCreate<boolean>(MySetConstants.SET_INFO_WIN, want);
-        iwApplied++;
-        hilog.info(DOMAIN, TAG, 'apply: infoWin on %{public}s -> %{public}s',
-          String(cur), String(want));
-      }
-    }
-    if (p.iwx !== null && p.iwx !== undefined) {
-      const x: SkinPortableInfoWin = p.iwx;
-      iwApplied += SkinContinuity.putIwNum(MySetConstants.SET_INFO_WIN_POS, x.pos);
-      iwApplied += SkinContinuity.putIwNum(MySetConstants.SET_INFO_WIN_GAP, x.gap);
-      iwApplied += SkinContinuity.putIwNum(MySetConstants.SET_INFO_WIN_TIME, x.time);
-      iwApplied += SkinContinuity.putIwNum(MySetConstants.SET_INFO_WIN_BATTERY, x.battery);
-      iwApplied += SkinContinuity.putIwBool(MySetConstants.SET_INFO_WIN_BOOKMARK, x.bookmark);
-      iwApplied += SkinContinuity.putIwBool(MySetConstants.SET_INFO_WIN_ANTIPEEP, x.antiPeep);
-      iwApplied += SkinContinuity.putIwBool(MySetConstants.SET_INFO_WIN_TIMER, x.timer);
-      iwApplied += SkinContinuity.putIwBool(MySetConstants.SET_INFO_WIN_PAGENO, x.pageNo);
-      iwApplied += SkinContinuity.putIwBool(MySetConstants.SET_INFO_WIN_GAP_LOCK, x.gapLock);
-      hilog.info(DOMAIN, TAG,
-        'apply: infoWin extra pos=%{public}s gap=%{public}s time=%{public}s battery=%{public}s gapLock=%{public}s',
-        String(x.pos), String(x.gap), String(x.time), String(x.battery), String(x.gapLock));
-    }
-    if (iwApplied > 0) {
-      hilog.info(DOMAIN, TAG, 'apply: infoWin keys written=%{public}d', iwApplied);
-    }
+    // ⑥ 信息窗整套（2026-11-13 迁出）：**不在皮肤包里了** —— 属于「设置包」
+    //    （`common/settings/SettingsContinuity.ets`，由 `Index.continueOpenReader` 在皮肤对齐前
+    //    先应用）。这里保留注释只为说明边界：皮肤包只管"皮肤像素"，设置包管"开关/档位"。
     // ⑦ 外观状态旗（2026-11-13，缺口 C）：**必须最后写** —— 上面每个 setter 都会
     //    `touchCustom()` 把旗子翻成 '1'，先写会被覆盖（面板"默认外观"口径的单点写回）。
     if (p.st >= 0) {
@@ -832,65 +741,6 @@ export class SkinContinuity {
 
   private static skinOn(): boolean {
     return PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_ON, false) as boolean;
-  }
-
-  /**
-   * 信息窗子项写入口（数字型）：`null` = 未携带 ⇒ 不写；返回写了几个键（统一计数/日志）。
-   * 与设置页同一个持久层入口（`PreferencesUtil.putSync`），不另起一套。
-   */
-  private static putIwNum(key: string, v: number | null): number {
-    if (v === null || v === undefined) {
-      return 0;
-    }
-    PreferencesUtil.putSync(key, v);
-    return 1;
-  }
-
-  /** 信息窗子项写入口（布尔型）：载荷里 0/1 ⇒ Preferences 的 boolean */
-  private static putIwBool(key: string, v: number | null): number {
-    if (v === null || v === undefined) {
-      return 0;
-    }
-    PreferencesUtil.putSync(key, v === 1);
-    return 1;
-  }
-
-  /** 信息窗子项解析：null/非数 ⇒ 未携带(null)；数值收敛到 [min,max] */
-  private static iwNum(v: number | null, min: number, max: number): number | null {
-    if (v === undefined || v === null || typeof v !== 'number' || Number.isNaN(v)
-      || !Number.isFinite(v)) {
-      return null;
-    }
-    const n: number = Math.round(v);
-    return n < min ? min : (n > max ? max : n);
-  }
-
-  /** 单个信息窗字段是否一致（源端未携带 ⇒ 视为一致） */
-  private static sameIw(remoteV: number | null, localV: number | null): boolean {
-    if (remoteV === null || remoteV === undefined) {
-      return true;
-    }
-    return remoteV === localV;
-  }
-
-  /** 信息窗整套是否一致（`iwx` 未携带 ⇒ 一致；逐字段比，未携带字段不参与） */
-  private static sameIwx(remoteV: SkinPortableInfoWin | null,
-    localV: SkinPortableInfoWin | null): boolean {
-    if (remoteV === null || remoteV === undefined) {
-      return true;
-    }
-    if (localV === null || localV === undefined) {
-      return false;
-    }
-    return SkinContinuity.sameIw(remoteV.pos, localV.pos)
-      && SkinContinuity.sameIw(remoteV.gap, localV.gap)
-      && SkinContinuity.sameIw(remoteV.time, localV.time)
-      && SkinContinuity.sameIw(remoteV.battery, localV.battery)
-      && SkinContinuity.sameIw(remoteV.bookmark, localV.bookmark)
-      && SkinContinuity.sameIw(remoteV.antiPeep, localV.antiPeep)
-      && SkinContinuity.sameIw(remoteV.timer, localV.timer)
-      && SkinContinuity.sameIw(remoteV.pageNo, localV.pageNo)
-      && SkinContinuity.sameIw(remoteV.gapLock, localV.gapLock);
   }
 
   private static num(v: number): number {

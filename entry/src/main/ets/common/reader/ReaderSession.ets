@@ -80,6 +80,8 @@ import { TtsEngine, TtsSegmentPos } from '../../tts/TtsEngine';
 import { ReaderCustomBg, ReaderBgRecord } from '../utils/ReaderCustomBg';
 import { ContinueBridge, ContinuePayload } from '../utils/ContinueBridge';
 import SkinContinuity, { SkinPortable } from '../theme/SkinContinuity';
+// 设置包（2026-11-13）：设置页开关/档位的接续快照（与皮肤包分开两条通道）
+import SettingsContinuity from '../settings/SettingsContinuity';
 import UiMotion from '../utils/UiMotion';
 import ReaderPorts from './ReaderPorts';
 import { PageRange } from './ReaderCalibMath';
@@ -440,6 +442,10 @@ export class ReaderSession {
     const skinSnap: SkinPortable = SkinContinuity.snapshot();
     const skinJson: string = SkinContinuity.toJson(skinSnap);
     const skinSig: string = SkinContinuity.signature(skinSnap);
+    // ── 设置包（2026-11-13）：设置页的开关/档位（信息窗整套、左右点按互换、音量键翻页、
+    //    显示系统状态栏、显示文件拓展名、App 主题色）。与皮肤包**分开两条通道**，
+    //    互不依赖；每次发布现采（<1KB，且用户在设置页改完立刻接续也要拿到最新值）。
+    const settingsJson: string = SettingsContinuity.toJson(SettingsContinuity.snapshot());
     const payload: ContinuePayload = {
       bookName: name,
       bookUrl: facts.book.bookUrl ?? '',
@@ -475,6 +481,7 @@ export class ReaderSession {
       // 自定义素材（本机沙箱路径）由 `SkinContinuity` 采集时就剔除了 ⇒ 不会带出死路径。
       skin: skinJson,
       skinSig: skinSig,
+      settings: settingsJson,
       hasVisual: true,
       pdfPage: -1,
       pdfPageCount: 0,

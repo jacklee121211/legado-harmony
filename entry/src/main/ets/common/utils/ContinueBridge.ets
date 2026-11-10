@@ -130,6 +130,12 @@ export interface ContinuePayload {
   /** 皮肤便携快照签名（对端据此判断"一致则跳过、不一致才写"，见 `SkinContinuity.align`） */
   skinSig: string;
   /**
+   * **设置包** JSON（`SettingsContinuity.toJson()`，2026-11-13；空串 = 未采集）。
+   * 与皮肤包分开两条通道：皮肤包 = 主题-阅读器里的皮肤像素；设置包 = 设置页的开关/档位
+   * （信息窗整套、左右点按互换、音量键翻页、显示系统状态栏、显示文件拓展名、App 主题色）。
+   */
+  settings: string;
+  /**
    * 是否携带**阅读外观**（字体/颜色/日夜/翻页模式）。
    * PDF 阅读页没有 `ReaderSetting` ⇒ 发 false，对端据此**不套**视觉字段
    * （否则 `nightMode:false` 会把对端的阅读器强行切回日间）。
@@ -355,6 +361,7 @@ export class ContinueBridge {
       // PDF 页里看不到皮肤，带过去只会平白改对端阅读器的外观 ⇒ 不带
       skin: '',
       skinSig: '',
+      settings: '',
       hasVisual: false,
       pdfPage: page,
       pdfPageCount: pageCount,
@@ -394,6 +401,7 @@ export class ContinueBridge {
     wantParam[pre + 'Bm'] = p.bookmarks;
     wantParam[pre + 'Skin'] = p.skin;
     wantParam[pre + 'SkinSig'] = p.skinSig;
+    wantParam[pre + 'Settings'] = p.settings;
     wantParam[pre + 'Visual'] = p.hasVisual;
     wantParam[pre + 'PdfPage'] = p.pdfPage;
     wantParam[pre + 'PdfPages'] = p.pdfPageCount;
@@ -654,6 +662,7 @@ export class ContinueBridge {
       bookmarks: ContinueBridge.str(params[pre + 'Bm']),
       skin: ContinueBridge.str(params[pre + 'Skin']),
       skinSig: ContinueBridge.str(params[pre + 'SkinSig']),
+      settings: ContinueBridge.str(params[pre + 'Settings']),
       // ⚠️ 老版本源端不写这个键 ⇒ **默认 true**（维持"外观照旧同步"的老行为）；
       //    只有明确写了 false（PDF 源端）才跳过外观。
       hasVisual: params[pre + 'Visual'] === undefined ? true : ContinueBridge.bool(params[pre + 'Visual']),
@@ -1036,6 +1045,7 @@ export class ContinueBridge {
         bookmarks: typeof p.bookmarks === 'string' ? p.bookmarks : '',
         skin: typeof p.skin === 'string' ? p.skin : '',
         skinSig: typeof p.skinSig === 'string' ? p.skinSig : '',
+        settings: typeof p.settings === 'string' ? p.settings : '',
         hasVisual: p.hasVisual !== false,
         pdfPage: typeof p.pdfPage === 'number' ? p.pdfPage : -1,
         pdfPageCount: typeof p.pdfPageCount === 'number' ? p.pdfPageCount : 0,
