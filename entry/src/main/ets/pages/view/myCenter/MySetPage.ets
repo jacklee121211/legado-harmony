@@ -880,52 +880,76 @@ export default struct MySetPage{
   }
 
   /**
-   * 隐私模式名称修改弹窗（2026-11-09 P3，设计 §5）：复用 commonInputDialog
-   * （title/textValue/confirm 工程通用件，TestAccountDialog 同款 DialogHost 打开）。
-   * 确认 = 落盘 `privacyTitle` + AppStorage `privacyTitle` 广播（书架 chip/更多弹窗实时刷）。
+   * 隐私模式名称修改弹窗控制器（2026-11-09 P3，设计 §5）。
+   *
+   * ⚠️⚠️ **必须写成"成员初始化器"，绝不能改回在 `openPrivacyTitleDialog()` 里 `new`** ——
+   *   `commonInputDialog` 的 `textValue` 是 `@Link`（双向）。只有**组件构造上下文**
+   *   （build / @Builder / **成员初始化器**）编译器才会把实参换成**状态引用**；
+   *   写在普通方法里，编译器只传**值**，运行时 `SynchedPropertySimpleTwoWayPU`
+   *   拿字符串去调 `getBase/unsubscribeMe` ⇒ `undefined is not callable` ⇒ 应用退出。
+   *   编译产物对证（同一份 commonInputDialog，两种写法）：
+   *     · 本页旧写法 `MySetPage.ts` builder 内：`textValue: this.privacyTitleInput`（getter ⇒ 裸字符串）
+   *     · 正确写法 `FolderInfoDialog.ts:153`：`textValue: this.__inputValue`（ObservedProperty 引用）
+   *   真机崩溃原文（2026-11-11 00:50，faultlogger `jscrash-com.jk.reader-20020427-20261111005033484.log`）：
+   *     `Reason:TypeError`
+   *     `Error message:undefined is not callable`
+   *     `at SynchedPropertyTwoWayPU (…/stateMgmt.js:9132:1)`
+   *     `at SynchedPropertySimpleTwoWayPU (…/stateMgmt.js:9355:1)`
+   *     `at commonInputDialog entry (entry/src/main/ets/componets/common/commonInputDialog.ets:35:73)`
+   *     `at builder entry (entry/src/main/ets/pages/view/myCenter/MySetPage.ets:890:16)`
+   *   同类先例（工程既有口径）：`ReaderPage3.ets:815-829` 听书面板「必须写成成员初始化器，
+   *   不能改成在方法里 `new`」，那里当年踩的是 `ReferenceError: $isShowListen is not defined`。
+   *
+   * 控制器**只建一次、反复 open()**：`@Link` 绑的是状态引用，不是构造快照
+   * （SDK `component/custom_dialog_controller.d.ts:59-60` NOTE：「To listen for data changes
+   * in the builder, use the @Link or @Consume decorator」）。
+   * 打开仍走 `DialogHost`（持有者与关闭权不变：`DialogHost.open/closeCurrent`）。
    */
-  private openPrivacyTitleDialog(): void {
-    this.privacyTitleInput = this.privacyTitleText;
-    DialogHost.open(new CustomDialogController({
-      builder: commonInputDialog({
-        title: '隐私模式名称',
-        placeholder: '请输入名称',
-        textValue: this.privacyTitleInput,
-        maxLength: 12,
-        cancel: (): void => {
-          DialogHost.closeCurrent()
-        },
-        confirm: (): void => {
-          const t: string = this.privacyTitleInput.trim();
-          if (t === '') {
-            this.getUIContext().getPromptAction().showToast({ message: '名称不能为空' });
-            return;
-          }
-          // 2026-11-09 复查修：改走 PrivacyLock.setTitle 唯一写点（设计 §1 单一通路；
-          //   旧写法直接 putSync + setOrCreate 绕过门面，属单通路违例）。
-          PrivacyLock.setTitle(t);
-          this.privacyTitleText = PrivacyLock.title();
-          for (const r of this.privacySetList) {
-            if (r.storageName === 'privacyTitle') {
-              r.rightText = this.privacyTitleText;
-            }
-          }
-          this.getUIContext().getPromptAction().showToast({ message: '已修改，书架立即生效' });
-          DialogHost.closeCurrent();
-        }
-      }),
-      autoCancel: true,
-      alignment: DialogAlignment.Center,
-      width: '80%',
-      cornerRadius: 20,
-      customStyle: false,
-      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
-      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
-      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+  private privacyTitleDialog: CustomDialogController = new CustomDialogController({
+    builder: commonInputDialog({
+      title: '隐私模式名称',
+      placeholder: '请输入名称',
+      textValue: this.privacyTitleInput,
+      maxLength: 12,
       cancel: (): void => {
         DialogHost.closeCurrent()
+      },
+      confirm: (): void => {
+        const t: string = this.privacyTitleInput.trim();
+        if (t === '') {
+          this.getUIContext().getPromptAction().showToast({ message: '名称不能为空' });
+          return;
+        }
+        // 2026-11-09 复查修：改走 PrivacyLock.setTitle 唯一写点（设计 §1 单一通路；
+        //   旧写法直接 putSync + setOrCreate 绕过门面，属单通路违例）。
+        PrivacyLock.setTitle(t);
+        this.privacyTitleText = PrivacyLock.title();
+        for (const r of this.privacySetList) {
+          if (r.storageName === 'privacyTitle') {
+            r.rightText = this.privacyTitleText;
+          }
+        }
+        this.getUIContext().getPromptAction().showToast({ message: '已修改，书架立即生效' });
+        DialogHost.closeCurrent();
       }
-    }))
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Center,
+    width: '80%',
+    cornerRadius: 20,
+    customStyle: false,
+    systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+    openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+    closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+    cancel: (): void => {
+      DialogHost.closeCurrent()
+    }
+  })
+
+  /** 打开隐私模式名称修改弹窗（回填当前名 ⇒ 交给 DialogHost 打开**已建好**的控制器） */
+  private openPrivacyTitleDialog(): void {
+    this.privacyTitleInput = this.privacyTitleText;
+    DialogHost.open(this.privacyTitleDialog)
   }
 
   private openTestAccountDialog(): void {    // 2026-11-04（P4b 批 C-3）：宿主化 —— 不再自持 controller 字段；
