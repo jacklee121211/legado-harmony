@@ -234,6 +234,21 @@ export struct ReaderPageNoAnim {
    */
   @Prop gestureEnabled: boolean = true;
 
+  /**
+   * 左右点按互换（2026-11-09 新增，用户需求；全局开关「左右点按互换」）。
+   *
+   * `false`（默认）= 现状：左 1/3 上一页、右 1/3 下一页。
+   * `true` = 对调：左 1/3 下一页、右 1/3 上一页；中 1/3 仍是拉菜单。
+   *
+   * ⚠️ 只在这里（**唯一一处**触摸分区的方向判定）对调，不碰：
+   *   · 左右横滑（`dx < 0` = 下一页）—— 滑动是物理语义，跟开关无关；
+   *   · `onTapPrev` / `onTapNext` 的语义（它们是"翻哪一页"，不是"点了哪个区"）。
+   * 为什么把判定放在本组件：自绘档的触摸分区在这里，父页只传状态；
+   * ReaderKit 两档由父页的 `priorityGesture` 接管（见 `ReaderPage3.onReaderKitTapZone`），
+   * 两处用的是同一个开关值。
+   */
+  @Prop tapSwap: boolean = false;
+
   // ── 回调（构造时绑定，之后不变）──────────────────────────────────────────
   /** 取解析器（父页的 BookHandler；用闭包读，避免构造时还是 null） */
   handlerProvider: () => bookParser.BookParserHandler | null = () => null;
@@ -1351,13 +1366,19 @@ export struct ReaderPageNoAnim {
         // ── 触摸分区：左 1/3 上一页 / 中 1/3 拉菜单 / 右 1/3 下一页 ─────────────
         // 点击是**主交互**（用户 2026-10-26：「主要以点击为主，横滑是附加」），
         // 三分区与沉浸听读层同款（`ImmersiveListenLayer()`）。
+        // 2026-11-09：左右两区改成按 `tapSwap` 二选一 —— 开 = 对调（左=下一页/右=上一页），
+        //   关 = 原样。**只换这两个回调**，横滑（下面 dx<0）恒为下一页。
         Row() {
           Column()
             .layoutWeight(32)
             .height('100%')
             .onClick(() => {
               Haptics.tap();
-              this.onTapPrev();
+              if (this.tapSwap) {
+                this.onTapNext();
+              } else {
+                this.onTapPrev();
+              }
             })
           Column()
             .layoutWeight(36)
@@ -1371,7 +1392,11 @@ export struct ReaderPageNoAnim {
             .height('100%')
             .onClick(() => {
               Haptics.tap();
-              this.onTapNext();
+              if (this.tapSwap) {
+                this.onTapPrev();
+              } else {
+                this.onTapNext();
+              }
             })
         }
         .width('100%')

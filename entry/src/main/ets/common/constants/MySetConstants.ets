@@ -122,6 +122,29 @@ export default class MySetConstants {
    *      （原「其他」组，改名为「功能」并提到正页最顶端）。键名不变。
    */
   static readonly SET_KEY_VOL: string = 'setKeyVolTurn';
+
+  /**
+   * 阅读器「左右点按互换」（2026-11-09 新增，用户需求）。
+   *
+   * 默认**关** = 与改造前完全一致：点左 1/3 = 上一页、点右 1/3 = 下一页。
+   * 打开后对调：点左 = 下一页、点右 = 上一页；中 1/3 仍是唤出 dock。
+   *
+   * 覆盖范围（三档）：
+   *   · 无动画（自绘，`READ_MODE_NONE`）：触摸分区在 `ReaderPageNoAnim` 内，直接按本开关对调回调；
+   *   · 仿真 / 横滑（ReaderKit）：**官方没有任何点击方向配置**（`readerCore.ReaderSetting` 全文 13
+   *     个字段、`ReaderComponentController` 全部方法里都没有），只能在 ArkTS 侧用父级
+   *     `priorityGesture(TapGesture)` 接管点击后调用 `flipPage(isNext)`，见 `ReaderPage3`
+   *     的 `onReaderKitTapZone()` / `tapSwapTakeover()`；
+   *   · 上下滚动档：点击本来就不翻页（只拉菜单），本开关对它无意义。
+   *
+   * 滑动方向**不跟着换**：横滑/仿真/无动画的左右滑动仍是物理语义（左滑=下一页），
+   * 本开关只改"点击分区"。
+   *
+   * ⚠️ 落盘 = Preferences（全局，同信息窗/状态栏口径）；唯一写点 = 设置页
+   *    「功能」组的 case 分支；阅读页 `aboutToAppear` 进场读一次（默认 false）。
+   */
+  static readonly SET_READER_TAP_SWAP: string = 'setReaderTapSwap';
+
   /**
    * 智控键（侧边指纹键）上/下滑翻页；仅支持该按键的机型生效（KEYCODE_FINGERPRINT_SLIDE_*，@since 26）。
    * ⚠️ 2026-10-19：设置页的「智控键翻页」**整行已按用户要求删除**，本常量随之**无 UI 引用**；

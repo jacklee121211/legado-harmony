@@ -301,6 +301,10 @@ export default struct MySetPage{
     // 显示文件拓展名（2026-10-19 迁入「功能」组第 3 行）：回填行状态
     const extRow: SetList | null = this.findSetRow(MySetConstants.SET_EXT_NAME)
     if (extRow !== null) { extRow.toggleStatus = this.setExtName }
+    // 左右点按互换（2026-11-09 新增；默认关，阅读页 aboutToAppear 用同一个默认值）
+    this.readerTapSwap = PreferencesUtil.getSync(MySetConstants.SET_READER_TAP_SWAP, false) as boolean
+    const tapSwapRow: SetList | null = this.findSetRow(MySetConstants.SET_READER_TAP_SWAP)
+    if (tapSwapRow !== null) { tapSwapRow.toggleStatus = this.readerTapSwap }
     // 显示系统状态栏（2026-10-19 新增；默认关，读 Preferences 落盘值）
     this.showReaderStatusBar = PreferencesUtil.getSync(MySetConstants.SET_READER_STATUS_BAR, false) as boolean
     const statusBarRow: SetList | null = this.findSetRow(MySetConstants.SET_READER_STATUS_BAR)
@@ -435,6 +439,16 @@ export default struct MySetPage{
   @StorageLink(MySetConstants.SET_KEY_VOL) setKeyVolTurn: boolean = true
 
   /**
+   * 阅读器「左右点按互换」（2026-11-09 新增，用户需求）。
+   *
+   * 默认关 = 点左上一页 / 点右下一页（现状）；打开后对调，且**三档统一**：
+   * 无动画（自绘触摸分区）+ 仿真/横滑（ReaderKit 侧由 `ReaderPage3` 的父级 priorityGesture 接管）。
+   * 落盘 Preferences（键 `setReaderTapSwap`）；阅读页进场读同一个键。
+   * ⚠️ 声明位置必须在 `otherBaseList` 之前（行表初始化会读它）。
+   */
+  @StorageLink(MySetConstants.SET_READER_TAP_SWAP) readerTapSwap: boolean = false
+
+  /**
    * 「功能」分组的**基础**行表（全量 = 全部渲染；离线 = 滤掉防窥两行）。
    *
    * 行顺序（2026-10-19 用户最终指定）：
@@ -455,6 +469,10 @@ export default struct MySetPage{
   private readonly otherBaseList: SetList[] = [
     // 音量键翻页（2026-10-19 从「按键翻页」组迁入，本组第一行）
     new SetList(false,'音量键翻页',this.setKeyVolTurn,'','阅读页内音量上/下键翻页；翻页时临时接管音量调节，退出阅读页即恢复',MySetConstants.SET_KEY_VOL),
+    // ── 左右点按互换（2026-11-09 新增，用户需求）──────────────────────────────
+    // 与「音量键翻页」同组同属"翻页交互"；默认关 = 现状（点左上一页/点右下一页）。
+    // 三档生效：无动画（自绘分区直接对调）+ 仿真/横滑（ReaderKit 侧由阅读页父级手势接管）。
+    new SetList(false,'左右点按互换',this.readerTapSwap,'','开启后：点屏幕左侧翻下一页、点右侧翻上一页（仿真/横滑/无动画三档生效）；关闭为默认：左=上一页，右=下一页',MySetConstants.SET_READER_TAP_SWAP),
     // 显示文件拓展名（2026-10-19 从删掉的「书架」组并入）
     new SetList(false,'显示文件拓展名',this.setExtName,'','书架上书名是否显示 .txt 等后缀',MySetConstants.SET_EXT_NAME),
     // ── 防窥两层（2026-10-08 新增，均 VIP 特权；用户设计：两个独立开关，可只开其一）──
@@ -1719,6 +1737,14 @@ export default struct MySetPage{
         if (volRow !== null) { volRow.toggleStatus = this.setKeyVolTurn }
         PreferencesUtil.putSync(KEY_KEY_VOL_TURN, this.setKeyVolTurn)
         ReaderKeyTurn.refresh()
+        break;
+      case MySetConstants.SET_READER_TAP_SWAP:
+        // 左右点按互换（2026-11-09 新增）：Preferences 落盘；阅读页进场读一次
+        // （与「阅读器信息窗」「显示系统状态栏」同款口径：开关只在设置页改，无需跨页广播）。
+        this.readerTapSwap = !this.readerTapSwap
+        const tapSwapRow: SetList | null = this.findSetRow(MySetConstants.SET_READER_TAP_SWAP)
+        if (tapSwapRow !== null) { tapSwapRow.toggleStatus = this.readerTapSwap }
+        PreferencesUtil.putSync(MySetConstants.SET_READER_TAP_SWAP, this.readerTapSwap)
         break;
       // ── 2026-10-19 删除 case MySetConstants.SET_KEY_FP ────────────────────────
       // 「智控键翻页」整行已按用户要求删除（只保留音量键翻页）⇒ 本页不再有任何行会点到

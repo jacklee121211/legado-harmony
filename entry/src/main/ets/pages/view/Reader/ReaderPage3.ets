@@ -1245,6 +1245,21 @@ oAnimInitNode 配套） */
   // `readerSetting.fontColor`（与正文同源，自动跟随材质均色/日夜）。
   /** 设置-功能-「阅读器信息窗」开关（2026-10-19：原「其他」组改名「功能」；Preferences，进场读一次） */
   @State infoWinOn: boolean = false
+  /**
+   * 左右点按互换（2026-11-09 新增，用户需求）：设置-功能-「左右点按互换」，
+   * Preferences 全局键 `setReaderTapSwap`，进场读一次（默认关 = 现状）。
+   *
+   * 生效面（三档）：
+   *   · 无动画档：作为 `tapSwap` 传给 `ReaderPageNoAnim`，由它在**触摸分区**处对调回调；
+   *   · 仿真 / 横滑档：ReaderKit **没有**任何点击方向配置（SDK `ReaderSetting` 13 字段 /
+   *     `ReaderComponentController` 全部方法都没有），只能由本页用父级
+   *     `priorityGesture(TapGesture)` 抢在引擎内置点击之前，再调 `flipPage(isNext)`，
+   *     见 `onReaderKitTapZone()` / `tapSwapTakeover()`；
+   *   · 上下档：点击本来就不翻页（只拉菜单）⇒ 本开关对它无意义。
+   * ⚠️ 只改"点击分区"，**不改滑动方向**（左滑=下一页仍是物理语义）。
+   * ⚠️ 关 = 手势 `fingers: 9`（不识别）+ 不接管 ⇒ 与改造前逐字节等价（一键回退）。
+   */
+  @State tapSwapOn: boolean = false
   /** 定时实时信息文案（时间型 = 秒级倒计时；章节型 = 剩余X章；两者可并存） */
   @State infoTimerText: string = ''
   /** 信息窗秒级刷新句柄（-1 = 未启动；功耗门禁见 syncInfoTicker） */
@@ -5238,6 +5253,12 @@ oAnimInitNode 配套） */
     // ⚠️ 默认值必须与 `MySetPage.ets` 的 `getSync(SET_INFO_WIN, true)` 保持一致，
     //    否则新用户会出现「设置页显示开、阅读页不显示」。
     this.infoWinOn = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean;
+    // 左右点按互换（2026-11-09 新增）：全局开关，进场读一次（与信息窗/状态栏同款口径）。
+    // ⚠️ 默认值必须与 `MySetPage.ets` 的 `getSync(SET_READER_TAP_SWAP, false)` 一致，
+    //    否则会出现"设置页显示开、阅读页仍按默认方向"。
+    this.tapSwapOn = PreferencesUtil.getSync(MySetConstants.SET_READER_TAP_SWAP, false) as boolean;
+    hilog.info(0x0000, 'testTag', 'reader tapSwap=%{public}s mode=%{public}d',
+      this.tapSwapOn ? 'on' : 'off', this.readMode);
     // 显示系统状态栏（2026-10-19 新增）：全局开关，进场读一次（与信息窗同款口径）。
     // ⚠️ 必须在下面那个 620ms 的"进入沉浸"块之前读到，否则那个块拿不到用户的选择。
     // ⚠️ 2026-10-24 外屏：**强制关**。用户原话「显示系统状态栏（就算这个开关开着，
@@ -9017,6 +9038,8 @@ oAnimInitNode 配套） */
           // dock 展开时关掉本层横向手势 —— 否则会抢走 dock 进度滑条
           // 的横向拖动（与本页下拉书签手势 `fingers: 9` 同一套做法，见该处注释）。
           gestureEnabled: !this.isShowSetting,
+          // 左右点按互换（2026-11-09 新增）：只影响**触摸分区**的左右回调，滑动方向不变。
+          tapSwap: this.tapSwapOn,
           handlerProvider: (): bookParser.BookParserHandler | null => this.BookHandler,
           // 章标题按 spine→目录映射取（修庆余年 747/748 偏移；上下档与无动画档同源）
           chapterTitleProvider: (spine: number): string => this.chapterTitleForSpine(spine),
@@ -9784,6 +9807,12 @@ oAnimInitNode 配套） */
       // 2026-10-20：滚动模式跟横轴（右滑存取书签），分页模式跟纵轴（下拉）
       .translate({ x: this.bmPullX, y: this.bmPullY })
       .onClick(() => {
+        // ── 左右点按互换（2026-11-09 新增）：开关打开且处于分页两档时，**全部点击**都归
+        //    下面那个 priorityGesture 统一处理（含"中间弹 dock"）⇒ 这里必须让位，
+        //    否则点左右两区会同时"翻页 + 弹 dock"。开关关时本分支不成立，行为与改造前逐字节一致。
+        if (this.tapSwapTakeover()) {
+          return
+        }
         Haptics.tap();
         // ── PDF 双击放大（2026-10-19 修卡顿后挪到这里）────────────────────────
         // 官方建议（`faqs-arkui-1274`）：「先判定单击事件，跳转之后再判定是否双击」。
@@ -9793,6 +9822,26 @@ oAnimInitNode 配套） */
         // 点击拉起菜单栏功能
         this.isShowSetting = true
       })
+      // ── 左右点按互换（2026-11-09 新增）────────────────────────────────────
+      // 为什么是**父级 priorityGesture(TapGesture)**：ReaderKit 的点按翻页在组件内部，
+      // 默认法则「父子都绑同类手势时子组件优先」（官方《多层级手势事件》）⇒ 普通 onClick
+      // 只有中间区能收到；换成父级 priorityGesture 后，官方原文保证：
+      // 「当父组件以 priorityGesture 的形式绑定手势时，父组件所绑定的手势优先级高于子组件…
+      //   子组件的点击手势不会触发」——这才有机会把方向换成我们指定的。
+      // `distanceThreshold: 5` 取平台默认值（同 bmPull 的 `BM_PULL_DISTANCE` 依据）：
+      // 手指移动超过 5vp 即判**不是点击** ⇒ 横滑/仿真的拖拽翻页仍原样交给 ReaderKit。
+      // `fingers: 9` = 开关关闭时永不识别（工程既有"关手势"做法），不影响任何现有交互。
+      .priorityGesture(
+        TapGesture({ count: 1, fingers: this.tapSwapFingers(), distanceThreshold: 5 })
+          .onAction((e: GestureEvent): void => {
+            this.onReaderKitTapZone(e)
+          })
+      )
+      // 事件独占第二道闸（与 bmPull 同款组合）：官方原文「设置了独占控制的组件上的事件如果
+      // 首先响应，则本次交互只允许此组件上设置的事件响应，窗口内其他组件上的事件不会响应」
+      // —— 本项目实测过"单靠 priorityGesture 不够"（下拉 pan 14 次里仍有 1 次被引擎抢到），
+      // 所以点击接管时再叠一道，保证引擎内置点击不会同帧也响应。开关关 = false = 默认值。
+      .monopolizeEvents(this.tapSwapTakeover())
 
       // 下拉覆盖层（垫层 + 全局变暗 + 提示），见 `BookmarkPullHint()`
       this.BookmarkPullHint()
@@ -10887,6 +10936,93 @@ oAnimInitNode 配套） */
    */
   private selfDrawnModeOn(): boolean {
     return this.scrollModeOn() || this.noAnimModeOn();
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 左右点按互换（2026-11-09 新增，用户需求）
+  // ══════════════════════════════════════════════════════════════════════════
+  /**
+   * 当前是否由**我们**接管"左右点按"（只对 ReaderKit 的仿真/横滑两档有意义）。
+   *
+   * 为什么必须接管：ReaderKit 的点按翻页整块在原生组件内部，SDK/官方文档**没有任何**
+   * 方向或点击区配置（`ReaderSetting` 13 字段、`ReaderComponentController` 全部方法、
+   * `ReadPageComponent` 两个参数都没有；`flipMode` 只能选仿真/横滑）。
+   * 所以换方向只能：父级 `priorityGesture(TapGesture)` 抢在本组件之前识别
+   * （官方《多层级手势事件》原文「当父组件以 priorityGesture 的形式绑定手势时，
+   *  父组件所绑定的手势优先级高于子组件…子组件的点击手势不会触发」），
+   * 再由本页调 `flipPage(isNext)` 让引擎照常出翻页动效。
+   *
+   * 关闭条件（任一命中即不接管 = 行为与改造前完全一致）：
+   *   · 开关关（默认）；
+   *   · 自绘两档（上下/无动画）：触摸分区归自绘层，父级手势会把它抢走 ⇒ 必须让位；
+   *   · 仅预览 / 转换中 / 转换失败：没有可翻的正文；
+   *   · dock 展开：此时屏幕被菜单层的 `Blank` 盖住，且要保证菜单内的按钮照旧可点。
+   */
+  private tapSwapTakeover(): boolean {
+    return this.tapSwapOn
+      && !this.selfDrawnModeOn()
+      && !this.previewOnlyBody
+      && this.prepError.length === 0
+      && this.prepText.length === 0
+      && !this.isShowSetting;
+  }
+
+  /**
+   * `priorityGesture` 的手指档位：接管时 1；否则 9 = **永不识别**。
+   * `fingers: 9` 是工程既有的"关手势"做法（见 bmPull 的 `fingers: this.isShowSetting ? 9 : 1`、
+   * 以及 `ReaderPageNoAnim` 的 `gestureEnabled` 注释）——单指/双指都触发不了，等价于没挂。
+   */
+  private tapSwapFingers(): number {
+    return this.tapSwapTakeover() ? 1 : 9;
+  }
+
+  /** 点击分区宽度（vp）：内容 Stack 满宽 = 窗口宽（`windowWidth` 单位 px，见 WindowAbility） */
+  private tapZoneWidthVp(): number {
+    const w: number = this.windowWidth > 0 ? this.windowWidth : 0;
+    return w > 0 ? w / densityVp() : 0;
+  }
+
+  /**
+   * ReaderKit 两档的点击接管回调（只有 `tapSwapTakeover()` 为真时手势才会被识别）。
+   *
+   * 分区与自绘档**同源**（左 32% / 中 36% / 右 32%，见 `ReaderPageNoAnim` 的触摸分区）；
+   * 互换后：左 1/3 = 下一页、右 1/3 = 上一页、中 1/3 = 唤出 dock（与改造前一致）。
+   * ⚠️ 左右对调是**本开关的语义**，不是把引擎的方向改了 —— 引擎只负责"按给定方向翻"。
+   */
+  private onReaderKitTapZone(e: GestureEvent): void {
+    if (!this.tapSwapTakeover()) {
+      return;
+    }
+    // ⚠️ 不要写 `GestureEvent["fingerList"]`：ArkTS 禁用索引访问类型（`arkts-no-aliases-by-index`），
+    //    这里靠推断即可（同款写法见 `ReaderPageNoAnim` 的 `onBodyLongPress`）。
+    const fl = e.fingerList;
+    const xVp: number = fl.length > 0 ? fl[0].localX : 0;
+    const wVp: number = this.tapZoneWidthVp();
+    const ratio: number = wVp > 0 ? xVp / wVp : 0.5;
+    Haptics.tap();
+    if (ratio < 0.32) {
+      // 互换后：左 1/3 = 下一页
+      this.flipByReaderKitTap(true);
+    } else if (ratio > 0.68) {
+      // 互换后：右 1/3 = 上一页
+      this.flipByReaderKitTap(false);
+    } else {
+      // 中 1/3 = 唤出 dock（与改造前 onClick 的行为一致）
+      this.isShowSetting = true;
+    }
+  }
+
+  /**
+   * 走引擎翻页（与音量键翻页同一条通道：`ReaderKeyTurn.attachReader` 里也是 `flipPage(isNext)`）。
+   * 引擎未就绪（开场转场中/排版中）时会抛错——静默忽略本次，与音量键的做法一致。
+   */
+  private flipByReaderKitTap(isNext: boolean): void {
+    try {
+      this.readerComponentController.flipPage(isNext);
+      hilog.info(0x0000, 'testTag', 'tapSwap: flipPage next=%{public}s', isNext ? 'true' : 'false');
+    } catch (e) {
+      // 引擎未就绪，忽略
+    }
   }
 
   /** 读本书记忆的阅读方式（按书持久化；PDF 强制回分页） */
