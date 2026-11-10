@@ -1195,8 +1195,17 @@ export default struct MySetPage{
                       .onClick(()=>{Haptics.tap(); this.itemOnclick(item.storageName)})
                       .gesture(LongPressGesture().onAction(()=>{ this.itemOnLongPress(item.storageName) }))
 
-                  }else if (this.visibleRowsOf(group).indexOf(item) == this.visibleRowsOf(group).length - 1
-                    && !(group.groupValue === '信息' && this.setInfoWin)){
+                  }else if (this.visibleRowsOf(group).indexOf(item) == this.visibleRowsOf(group).length - 1){
+                    // ⚠️ 2026-11-11 修（真机截图证据）：这行原来还挂着
+                    //   `&& !(group.groupValue === '信息' && this.setInfoWin)` 的例外 ——
+                    //   「阅读器信息窗」开着时（默认就是开），「信息」组**末行不给下圆角**
+                    //   ⇒ 整张信息卡片「上圆角 + 下直角」。以前它下面紧跟「布局」组，两条
+                    //   卡片之间隔着组标题，不容易看出来；「自定义按钮名称 / 隐私模式」卡片
+                    //   插进来以后两块卡贴得更近，这个直角就很扎眼（用户 2026-11-11 报的即此）。
+                    //   例外来自 96fe8d8（2026-10-31），提交没写理由，且「信息」组末行下面
+                    //   没有任何自绘元素接续（build 里 `groupValue === '信息'` 仅剩本分支）
+                    //   ⇒ 它不承担"给下一块让圆角"的职责，纯属历史遗留，删掉即可：
+                    //   `SetListView` 是逐行画底，末行给下圆角 = 卡片正常收口（与其它组同口径）。
                     SetListView({setList:item,bottomLeft:20,bottomRight:20})
                       .onClick(()=>{Haptics.tap(); this.itemOnclick(item.storageName)})
                       .gesture(LongPressGesture().onAction(()=>{ this.itemOnLongPress(item.storageName) }))
