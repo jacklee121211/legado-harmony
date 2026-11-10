@@ -17,7 +17,7 @@
  */
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdtemp, rm, readdir, mkdir, rename, stat, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +27,25 @@ const APP_JSON = path.join(REPO, 'AppScope/app.json5');
 const DATA_ETS = path.join(REPO, 'entry/src/main/ets/pages/view/myCenter/about/VersionLogData.ets');
 const PUBLIC = path.join(REPO, 'tools/version-manager/public/index.html');
 const SINCE = '2026-10-01';   // 与 scripts/sync-version.ps1 的 -Since 保持一致
+
+// ── 公告（2026-11-11 新增；与「版本+更新日志」**相互独立**）────────────────────
+//   · 数据只写 GONGGAO_ETS 里 GENERATED-BEGIN / GENERATED-END 之间的一段；
+//   · 历史进 GONGGAO_HISTORY（append-only，不进安装包）；
+//   · 提交只 add 生成文件 + 本次新增图片，提交备注里**不允许**出现版本号形态数字
+//     （否则 .githooks/post-commit 会把它当发版提交，重写更新日志 —— AGENTS §6 两次事故）。
+const GONGGAO_ETS = path.join(REPO, 'entry/src/main/ets/componets/gonggao/GonggaoData.ets');
+const GONGGAO_ENGINE = path.join(REPO, 'entry/src/main/ets/componets/gonggao/Gonggao.ets');
+const GONGGAO_IMG_ROOT = path.join(REPO, 'entry/src/main/resources/rawfile');
+const GONGGAO_IMG_DIR = path.join(GONGGAO_IMG_ROOT, 'gonggao');
+const GONGGAO_HISTORY = path.join(REPO, 'tools/version-manager/data/gonggao-history.json');
+const GONGGAO_ETS_REL = 'entry/src/main/ets/componets/gonggao/GonggaoData.ets';
+const GONGGAO_HISTORY_REL = 'tools/version-manager/data/gonggao-history.json';
+const GONGGAO_IMG_REL_PREFIX = 'entry/src/main/resources/rawfile/gonggao/';
+const GB = '// ==GENERATED-BEGIN==';
+const GE = '// ==GENERATED-END==';
+const IMG_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
+const IMG_MAX_BYTES = 2 * 1024 * 1024;
+const ACTION_WHITELIST = ['joinGroup'];
 
 const argv = process.argv.slice(2);
 const argOf = (name, dflt) => {
@@ -227,6 +246,526 @@ function lintMessage(version, items) {
   return warn;
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 公告 · 解析 / 生成 / 体检 / 保存 / 图片 / 独立提交
+// ═════════════════════════════════════════════════════════════════════════════
+
+/** 从 i（指向引号）跳到字符串结束之后；识别反斜杠转义 */
+function skipQuoted(s, i) {
+  const q = s[i];
+  i++;
+  while (i < s.length) {
+    if (s[i] === '\\') { i += 2; continue; }
+    if (s[i] === q) return i + 1;
+    i++;
+  }
+  return i;
+}
+
+/** 把 ETS 单/双引号字面量里的转义还原成真字符串（raw 不含首尾引号） */
+function decodeJsString(raw) {
+  return raw.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[\s\S])/g, (m, e) => {
+    if (e.length === 5 && e[0] === 'u') return String.fromCharCode(parseInt(e.slice(1), 16));
+    if (e.length === 3 && e[0] === 'x') return String.fromCharCode(parseInt(e.slice(1), 16));
+    if (e === 'n') return '\n';
+    if (e === 'r') return '\r';
+    if (e === 't') return '\t';
+    if (e === '0') return '\0';
+    return e;
+  });
+}
+
+/** 读 `'a' + 'b'` 这种拼接，返回拼好的字符串 */
+function readConcatString(v) {
+  let out = '';
+  let i = 0;
+  while (i < v.length) {
+    const c = v[i];
+    if (c === "'" || c === '"') {
+      const end = skipQuoted(v, i);
+      out += decodeJsString(v.slice(i + 1, end - 1));
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+/** 取对象字面量的**顶层**字段（objText 含花括号） */
+function topLevelFields(objText) {
+  const fields = [];
+  let i = 1;
+  let depth = 0;
+  let key = null;
+  let valStart = -1;
+  const n = objText.length;
+  const flush = (end) => {
+    if (key !== null && valStart >= 0) fields.push({ key, val: objText.slice(valStart, end).trim() });
+    key = null;
+    valStart = -1;
+  };
+  while (i < n) {
+    const c = objText[i];
+    if (c === "'" || c === '"') { i = skipQuoted(objText, i); continue; }
+    if (c === '{' || c === '[' || c === '(') { depth++; i++; continue; }
+    if (c === '}' || c === ']' || c === ')') {
+      if (depth === 0) { flush(i); break; }
+      depth--; i++; continue;
+    }
+    if (depth === 0) {
+      if (c === ',') { flush(i); i++; continue; }
+      if (key === null && /[A-Za-z_$]/.test(c)) {
+        let j = i;
+        while (j < n && /[A-Za-z0-9_$]/.test(objText[j])) j++;
+        let k = j;
+        while (k < n && /\s/.test(objText[k])) k++;
+        if (objText[k] === ':') { key = objText.slice(i, j); valStart = k + 1; i = k + 1; continue; }
+        i = j; continue;
+      }
+    }
+    i++;
+  }
+  return fields;
+}
+
+/** `images: [$rawfile('gonggao/x.png'), $r('app.media.y')]` → 结构化引用 */
+function parseImages(v) {
+  const out = [];
+  const re = /\$rawfile\(\s*['"]([^'"]+)['"]\s*\)|\$r\(\s*['"]app\.media\.([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(v)) !== null) {
+    if (m[1]) out.push({ type: 'rawfile', path: m[1] });
+    else out.push({ type: 'media', name: m[2] });
+  }
+  return out;
+}
+
+function parseItem(objText) {
+  const item = { title: '', date: '', body: '', images: [], actionText: '', action: '' };
+  for (const f of topLevelFields(objText)) {
+    if (f.key === 'images') item.images = parseImages(f.val);
+    else if (f.key === 'action') {
+      const lit = readConcatString(f.val);
+      item.action = lit !== '' ? lit : (/GONGGAO_ACTION_JOIN_GROUP/.test(f.val) ? 'joinGroup' : '');
+    } else if (['title', 'date', 'body', 'actionText'].includes(f.key)) {
+      item[f.key] = readConcatString(f.val);
+    }
+  }
+  return item;
+}
+
+/** 找生成块边界：**以 `export const GONGGAO_SET_VERSION` 为锚**，
+ *  避免命中文件头说明文字里提到的 BEGIN/END 标记（第一次实测就踩了：indexOf 命中的是注释）。 */
+function gonggaoBlockBounds(text) {
+  const anchor = text.indexOf('export const GONGGAO_SET_VERSION');
+  if (anchor < 0) throw new Error('GonggaoData.ets 里找不到 GONGGAO_SET_VERSION（生成块可能被改坏）');
+  const b = text.lastIndexOf(GB, anchor);
+  const e = text.indexOf(GE, anchor);
+  if (b < 0 || e < 0) throw new Error('GonggaoData.ets 里找不到 GENERATED-BEGIN/END 标记');
+  return { b, e: e + GE.length };
+}
+
+/** 从 GonggaoData.ets 全文里读生成块 */
+function parseGonggao(text) {
+  const { b, e } = gonggaoBlockBounds(text);
+  const block = text.slice(b, e);
+  const vm = /GONGGAO_SET_VERSION\s*:\s*string\s*=\s*['"]([^'"]*)['"]/.exec(block);
+  const em = /GONGGAO_SET_ENABLED\s*:\s*boolean\s*=\s*(true|false)/.exec(block);
+  const arrStart = block.indexOf('GONGGAO_ITEMS');
+  // ⚠️ 不能直接 `indexOf('[', arrStart)`：类型标注 `GonggaoItem[]` 里那个 `[]` 会先被命中
+  //    （实测：读出来 0 页）。先跳到赋值号 `=`，再找方括号才是数组字面量。
+  const eqSign = arrStart < 0 ? -1 : block.indexOf('=', arrStart);
+  const lb = eqSign < 0 ? -1 : block.indexOf('[', eqSign);
+  const items = [];
+  if (lb >= 0) {
+    let depth = 0;
+    let rb = -1;
+    for (let i = lb; i < block.length; i++) {
+      const c = block[i];
+      if (c === "'" || c === '"') { i = skipQuoted(block, i) - 1; continue; }
+      if (c === '[') depth++;
+      else if (c === ']') { depth--; if (depth === 0) { rb = i; break; } }
+    }
+    const inner = rb > lb ? block.slice(lb + 1, rb) : '';
+    let d = 0;
+    let st = -1;
+    for (let k = 0; k < inner.length; k++) {
+      const c = inner[k];
+      if (c === "'" || c === '"') { k = skipQuoted(inner, k) - 1; continue; }
+      if (c === '{') { if (d === 0) st = k; d++; }
+      else if (c === '}') { d--; if (d === 0 && st >= 0) { items.push(parseItem(inner.slice(st, k + 1))); st = -1; } }
+    }
+  }
+  return { version: vm ? vm[1] : '', enabled: em ? em[1] === 'true' : true, items };
+}
+
+/** ETS 单引号字符串转义 */
+function escEts(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '')
+    .replace(/\n/g, '\\n');
+}
+
+/** 生成整段 GENERATED-BEGIN…END（含首尾标记行） */
+function renderGonggaoBlock(payload, eol) {
+  const L = [];
+  L.push(`${GB} 本段由 tools/version-manager 生成，勿手改（改公告请用 http://127.0.0.1:8791）`);
+  L.push('/** 本版公告绑定的版本号：必须与 `AppScope/app.json5` 的 versionName 逐字相同，否则本版不弹 */');
+  L.push(`export const GONGGAO_SET_VERSION: string = '${escEts(payload.version)}';`);
+  L.push('');
+  L.push('/** 本版公告开关：false = 内容保留但本版不弹（下个版本可原样复用） */');
+  L.push(`export const GONGGAO_SET_ENABLED: boolean = ${payload.enabled ? 'true' : 'false'};`);
+  L.push('');
+  if (!payload.items.length) {
+    L.push('export const GONGGAO_ITEMS: GonggaoItem[] = [];');
+  } else {
+    L.push('export const GONGGAO_ITEMS: GonggaoItem[] = [');
+    payload.items.forEach((it, idx) => {
+      L.push('  {');
+      L.push(`    title: '${escEts(it.title)}',`);
+      L.push(`    date: '${escEts(it.date)}',`);
+      L.push(`    body: '${escEts(it.body)}',`);
+      if (!it.images.length) {
+        L.push('    images: [],');
+      } else {
+        const refs = it.images.map((im) => im.type === 'media'
+          ? `$r('app.media.${escEts(im.name)}')`
+          : `$rawfile('${escEts(im.path)}')`);
+        L.push(`    images: [${refs.join(', ')}],`);
+      }
+      if (it.actionText) {
+        L.push(`    actionText: '${escEts(it.actionText)}',`);
+        if (it.action === 'joinGroup') L.push('    action: GONGGAO_ACTION_JOIN_GROUP');
+        else if (it.action) L.push(`    action: '${escEts(it.action)}'`);
+      } else if (it.action) {
+        L.push(`    action: '${escEts(it.action)}'`);
+      }
+      // 去掉末尾多余逗号（ETS 允许尾逗号，但保持整洁）
+      for (let k = L.length - 1; k >= 0; k--) {
+        if (L[k].endsWith(',')) { L[k] = L[k].slice(0, -1); break; }
+        if (L[k].trim() !== '') break;
+      }
+      L.push(idx === payload.items.length - 1 ? '  }' : '  },');
+    });
+    L.push('];');
+  }
+  L.push(GE);
+  return L.join(eol);
+}
+
+/** 图片引用 → 浏览器可显示的 URL（media 资源没法给浏览器看，返回空串） */
+function imgUrl(im) {
+  if (!im || im.type !== 'rawfile') return '';
+  return `/api/gonggao/image?p=${encodeURIComponent(im.path)}`;
+}
+
+async function listImages() {
+  try {
+    const names = await readdir(GONGGAO_IMG_DIR);
+    const out = [];
+    for (const n of names) {
+      if (!IMG_EXTS.includes(path.extname(n).toLowerCase())) continue;
+      const st = await stat(path.join(GONGGAO_IMG_DIR, n));
+      out.push({ path: `gonggao/${n}`, name: n, size: st.size, url: `/api/gonggao/image?p=${encodeURIComponent('gonggao/' + n)}` });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+/** 公告体检（error 会拦住保存/提交） */
+function lintGonggao(payload, ctx) {
+  const warn = [];
+  const add = (level, text) => warn.push({ level, text });
+  if (!/^\d+\.\d+\.\d+$/.test(String(payload.version || ''))) {
+    add('error', `所属版本必须是 x.y.z（当前：${payload.version || '空'}）`);
+  } else if (ctx.appVersion && payload.version !== ctx.appVersion) {
+    add('warn', `所属版本 ${payload.version} 与 app.json5 的 ${ctx.appVersion} 不同 ⇒ 装当前的包不会弹`
+      + '（给下一版预置公告时这是正常状态；想本版就弹，先把版本号改成安装包版本）');
+  }
+  if (ctx.ignoreDebug) add('error', 'Gonggao.IGNORE_FLAG_FOR_DEBUG 还是 true —— 提交前必须改回 false（否则每次冷启都弹）');
+  if (!ctx.engineEnabled) add('warn', 'Gonggao.ENABLED === false（公告模块总闸关着）：本版即使开启也不会弹');
+  if (!payload.items.length) add('error', '一页公告都没有 ⇒ 保存后本版等于没公告（要"本版不发"请用上面的开关关掉，而不是删空）');
+  payload.items.forEach((it, i) => {
+    const n = i + 1;
+    if (!String(it.body || '').trim() && !(it.images || []).length) add('error', `第 ${n} 页既没有正文也没有配图`);
+    if (it.actionText && !it.action) add('warn', `第 ${n} 页有按钮文案但没有动作 ⇒ 按钮显示但点了没反应`);
+    if (!it.actionText && it.action) add('warn', `第 ${n} 页有动作但没有按钮文案 ⇒ 按钮不显示`);
+    if (it.action && !ACTION_WHITELIST.includes(it.action)) add('warn', `第 ${n} 页动作「${it.action}」不在白名单（App 目前只认 joinGroup）`);
+    (it.images || []).forEach((im, j) => {
+      if (im.type === 'rawfile' && !existsSync(path.join(GONGGAO_IMG_ROOT, im.path))) {
+        add('error', `第 ${n} 页第 ${j + 1} 张图在工程里找不到：rawfile/${im.path}（$rawfile 路径写错会编译报错）`);
+      }
+    });
+    if (String(it.body || '').length > 2000) add('warn', `第 ${n} 页正文 ${String(it.body).length} 字，弹窗里会很长，建议拆成多页`);
+  });
+  return warn;
+}
+
+async function readGonggao() {
+  const text = await readFile(GONGGAO_ETS, 'utf8');
+  const parsed = parseGonggao(text);
+  const [app, engine] = await Promise.all([
+    readApp(),
+    readFile(GONGGAO_ENGINE, 'utf8').catch(() => ''),
+  ]);
+  const ignoreDebug = /IGNORE_FLAG_FOR_DEBUG\s*:\s*boolean\s*=\s*true/.test(engine);
+  const engineEnabled = !/ENABLED\s*:\s*boolean\s*=\s*false/.test(engine);
+  const images = await listImages();
+  const history = await readGonggaoHistory();
+  const payload = { version: parsed.version, enabled: parsed.enabled, items: parsed.items };
+  const warnings = lintGonggao(payload, { appVersion: app.versionName, ignoreDebug, engineEnabled });
+  return {
+    ...payload,
+    images,
+    history,
+    appVersion: app.versionName,
+    appVersionCode: app.versionCode,
+    ignoreDebug,
+    engineEnabled,
+    warnings,
+    dataFile: GONGGAO_ETS_REL,
+    imgDir: 'entry/src/main/resources/rawfile/gonggao/',
+  };
+}
+
+async function readGonggaoHistory() {
+  try {
+    const raw = await readFile(GONGGAO_HISTORY, 'utf8');
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+async function appendGonggaoHistory(payload) {
+  const arr = await readGonggaoHistory();
+  const entry = {
+    savedAt: new Date().toISOString(),
+    version: payload.version,
+    enabled: payload.enabled,
+    pages: payload.items.length,
+    images: payload.items.reduce((n, it) => n + (it.images ? it.images.length : 0), 0),
+    items: JSON.parse(JSON.stringify(payload.items)),
+  };
+  const key = JSON.stringify([entry.version, entry.enabled, entry.items]);
+  const last = arr[0];
+  if (last && JSON.stringify([last.version, last.enabled, last.items]) === key) return arr; // 内容没变就不追加
+  arr.unshift(entry);
+  await mkdir(path.dirname(GONGGAO_HISTORY), { recursive: true });
+  await writeFile(GONGGAO_HISTORY, JSON.stringify(arr.slice(0, 300), null, 2) + '\n', 'utf8');
+  return arr;
+}
+
+/** 极简行级 diff（块只有几十行，够看） */
+function unifiedDiff(oldText, newText, label) {
+  const a = oldText.split(/\r?\n/);
+  const b = newText.split(/\r?\n/);
+  const n = a.length;
+  const m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  let minus = 0;
+  let plus = 0;
+  const flushCounts = () => {
+    if (minus || plus) out.push(`@@ -${minus} +${plus}`);
+    minus = 0;
+    plus = 0;
+  };
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { flushCounts(); out.push('  ' + a[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { minus++; out.push('- ' + a[i]); i++; }
+    else { plus++; out.push('+ ' + b[j]); j++; }
+  }
+  while (i < n) { minus++; out.push('- ' + a[i]); i++; }
+  while (j < m) { plus++; out.push('+ ' + b[j]); j++; }
+  flushCounts();
+  // 太长时只保留变化附近
+  const keep = [];
+  for (let k = 0; k < out.length; k++) {
+    if (out[k][0] === '-' || out[k][0] === '+') { keep.push(out[k]); }
+  }
+  return keep.length ? keep.join('\n') : `(与 ${label} 现有内容逐字相同)`;
+}
+
+async function saveGonggao(payload, dryRun) {
+  const norm = {
+    version: String(payload.version || '').trim(),
+    enabled: payload.enabled !== false,
+    items: (Array.isArray(payload.items) ? payload.items : []).map((it) => ({
+      title: String(it.title || ''),
+      date: String(it.date || ''),
+      body: String(it.body || ''),
+      images: Array.isArray(it.images) ? it.images.filter((im) => im && (im.type === 'media' ? im.name : im.path)) : [],
+      actionText: String(it.actionText || ''),
+      action: String(it.action || ''),
+    })),
+  };
+  const text = await readFile(GONGGAO_ETS, 'utf8');
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const parsed = parseGonggao(text);
+  const engine = await readFile(GONGGAO_ENGINE, 'utf8').catch(() => '');
+  const app = await readApp();
+  const warnings = lintGonggao(norm, {
+    appVersion: app.versionName,
+    ignoreDebug: /IGNORE_FLAG_FOR_DEBUG\s*:\s*boolean\s*=\s*true/.test(engine),
+    engineEnabled: !/ENABLED\s*:\s*boolean\s*=\s*false/.test(engine),
+  });
+  const errs = warnings.filter((w) => w.level === 'error');
+  if (errs.length) return { ok: false, step: 'lint', warnings, output: errs.map((e) => '· ' + e.text).join('\n') };
+
+  const bounds = gonggaoBlockBounds(text);
+  const b = bounds.b;
+  const e = bounds.e;
+  const oldBlock = text.slice(b, e);
+  const newBlock = renderGonggaoBlock(norm, eol);
+  const next = text.slice(0, b) + newBlock + text.slice(e);
+  const changed = next !== text;
+  const diff = changed ? unifiedDiff(oldBlock, newBlock, '生成块') : '';
+  if (dryRun) {
+    return { ok: true, dryRun: true, changed, warnings, block: newBlock, diff, parsed, output: changed ? '（dry-run：还没写文件）' : '（与现有内容逐字相同，保存也不会有变化）' };
+  }
+  if (!changed) {
+    return { ok: true, changed: false, warnings, block: newBlock, diff: '', output: '内容与现有生成块逐字相同，未改文件' };
+  }
+  const tmp = `${GONGGAO_ETS}.tmp`;
+  await writeFile(tmp, next, 'utf8');
+  await rename(tmp, GONGGAO_ETS);
+  await appendGonggaoHistory(norm);
+  return { ok: true, changed: true, warnings, block: newBlock, diff, output: '已写入 GonggaoData.ets 生成块（手写区未动）+ 追加一条历史快照' };
+}
+
+async function uploadGonggaoImage(name, dataBase64) {
+  if (!dataBase64) return { ok: false, output: '没有收到图片数据' };
+  const ext = path.extname(String(name || '')).toLowerCase();
+  if (!IMG_EXTS.includes(ext)) return { ok: false, output: `只允许 ${IMG_EXTS.join(' / ')}` };
+  let buf;
+  try { buf = Buffer.from(String(dataBase64).replace(/^data:[^,]+,/, ''), 'base64'); }
+  catch { return { ok: false, output: '图片 base64 解析失败' }; }
+  if (!buf.length) return { ok: false, output: '图片为空' };
+  if (buf.length > IMG_MAX_BYTES) return { ok: false, output: `单图上限 ${Math.round(IMG_MAX_BYTES / 1024)} KB，当前 ${Math.round(buf.length / 1024)} KB` };
+  const head = buf.subarray(0, 12).toString('hex');
+  const isPng = head.startsWith('89504e47');
+  const isJpg = head.startsWith('ffd8ff');
+  const isWebp = head.startsWith('52494646') && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  if (!isPng && !isJpg && !isWebp) return { ok: false, output: '文件头不是 png / jpg / webp，拒绝写入' };
+
+  const base = path.basename(String(name), ext).replace(/[^\w.\-]+/g, '_').slice(0, 40) || 'img';
+  await mkdir(GONGGAO_IMG_DIR, { recursive: true });
+  let file = `${base}${ext}`;
+  let k = 1;
+  while (existsSync(path.join(GONGGAO_IMG_DIR, file))) file = `${base}-${k++}${ext}`;
+  await writeFile(path.join(GONGGAO_IMG_DIR, file), buf);
+  return {
+    ok: true,
+    path: `gonggao/${file}`,
+    name: file,
+    size: buf.length,
+    url: `/api/gonggao/image?p=${encodeURIComponent('gonggao/' + file)}`,
+    output: `已写入 rawfile/gonggao/${file}（${Math.round(buf.length / 1024)} KB）`,
+  };
+}
+
+async function removeGonggaoImage(relPath) {
+  const p = String(relPath || '').trim();
+  if (!p.startsWith('gonggao/') || p.includes('..')) return { ok: false, output: '非法路径' };
+  const cur = parseGonggao(await readFile(GONGGAO_ETS, 'utf8'));
+  const used = cur.items.some((it) => (it.images || []).some((im) => im.type === 'rawfile' && im.path === p));
+  if (used) return { ok: false, output: '这张图还被本版公告引用，先把它从页面上移除再删文件' };
+  const abs = path.join(GONGGAO_IMG_ROOT, p);
+  if (!existsSync(abs)) return { ok: false, output: '文件不存在' };
+  await unlink(abs);
+  return { ok: true, output: `已删除 rawfile/${p}` };
+}
+
+/** 公告的提交备注：**绝不能出现版本号形态数字**（否则钩子按发版提交重建更新日志） */
+function buildGonggaoMessage(payload) {
+  const pages = payload.items.length;
+  const imgs = payload.items.reduce((n, it) => n + (it.images ? it.images.length : 0), 0);
+  return [
+    'feat(announcement): 更新本版公告',
+    '',
+    `1.本版开启：${payload.enabled ? '是' : '否（内容保留，本版不弹）'}`,
+    `2.公告页数：${pages}`,
+    `3.配图数：${imgs}`,
+  ].join('\n') + '\n';
+}
+
+async function commitGonggao(payload, dryRun) {
+  const saved = await saveGonggao(payload, dryRun);
+  if (!saved.ok) return saved;
+
+  const status = await git(['status', '--porcelain', '--', GONGGAO_ETS_REL, GONGGAO_HISTORY_REL, 'entry/src/main/resources/rawfile/gonggao']);
+  const paths = [];
+  for (const line of status.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    paths.push(line.slice(3).trim().replace(/^"|"$/g, ''));
+  }
+  const message = buildGonggaoMessage(payload);
+  if (/\d+\.\d+\.\d+/.test(message)) {
+    return { ok: false, step: 'message', output: '提交备注里出现版本号形态数字 —— 会被 .githooks/post-commit 当成发版提交重写更新日志，已拦下（这是工具自身 bug，请把 message 发我）' };
+  }
+  if (!paths.length) {
+    return { ok: false, step: 'nofile', output: '工作区里没有公告相关改动（先改内容再提交）', plan: [] };
+  }
+  const plan = [
+    `git add -- ${paths.join(' ')}`,
+    'git commit -F <临时消息文件>',
+    '（钩子会打印「版本与更新日志已是最新，无需并入」= 没有触发更新日志重建）',
+  ];
+  if (dryRun) {
+    return { ok: true, dryRun: true, plan, paths, message, save: saved, output: '（dry-run：什么都没执行）' };
+  }
+
+  // 🚨 多 agent 同仓安全：暂存区里若已有别人的东西，拒绝提交（绝不 add -A）
+  const stagedBefore = (await git(['diff', '--cached', '--name-only'])).stdout
+    .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const isGonggaoPath = (p) => p === GONGGAO_ETS_REL || p === GONGGAO_HISTORY_REL || p.startsWith(GONGGAO_IMG_REL_PREFIX);
+  const foreign = stagedBefore.filter((p) => !isGonggaoPath(p));
+  if (foreign.length) {
+    return { ok: false, step: 'staged', output: '暂存区里已经有别的改动，先处理掉再提交公告（工具不会替你动它们）：\n  ' + foreign.join('\n  ') };
+  }
+
+  const add = await git(['add', '--', ...paths]);
+  if (add.code !== 0) return { ok: false, step: 'add', output: add.stdout + add.stderr, plan };
+
+  const staged = (await git(['diff', '--cached', '--name-only'])).stdout
+    .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const unexpected = staged.filter((p) => !isGonggaoPath(p));
+  if (unexpected.length) {
+    return { ok: false, step: 'staged', output: '暂存区里出现预期之外的文件，已停手（请人工检查）：\n  ' + unexpected.join('\n  '), plan };
+  }
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vm-g-'));
+  const msgFile = path.join(dir, 'commit-msg.txt');
+  await writeFile(msgFile, message, 'utf8');
+  const r = await git(['commit', '-F', msgFile]);
+  await rm(dir, { recursive: true, force: true });
+
+  const after = await handleState();
+  return {
+    ok: r.code === 0,
+    plan,
+    message,
+    paths,
+    output: (r.stdout || '') + (r.stderr || ''),
+    exitCode: r.code,
+    after,
+  };
+}
+
 // ── HTTP ────────────────────────────────────────────────────────────────────
 const json = (res, code, obj) => {
   const body = JSON.stringify(obj);
@@ -349,6 +888,39 @@ const server = http.createServer(async (req, res) => {  try {
     }
     if (req.method === 'POST' && url.pathname === '/api/apply') {
       return json(res, 200, await handleApply(await readBody(req)));
+    }
+    // ── 公告（独立通路；不碰 app.json5 / VersionLogData.ets）──────────────────
+    if (req.method === 'GET' && url.pathname === '/api/gonggao') {
+      return json(res, 200, await readGonggao());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/gonggao/image') {
+      const p = url.searchParams.get('p') || '';
+      if (!p.startsWith('gonggao/') || p.includes('..')) return json(res, 400, { error: 'bad path' });
+      const abs = path.join(GONGGAO_IMG_ROOT, p);
+      if (!existsSync(abs)) return json(res, 404, { error: 'not found' });
+      const buf = await readFile(abs);
+      const ext = path.extname(abs).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' });
+      return res.end(buf);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gonggao/preview') {
+      return json(res, 200, await saveGonggao(await readBody(req), true));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gonggao/save') {
+      return json(res, 200, await saveGonggao(await readBody(req), false));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gonggao/upload') {
+      const body = await readBody(req);
+      return json(res, 200, await uploadGonggaoImage(body.name, body.dataBase64));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gonggao/remove-image') {
+      const body = await readBody(req);
+      return json(res, 200, await removeGonggaoImage(body.path));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gonggao/commit') {
+      const body = await readBody(req);
+      return json(res, 200, await commitGonggao(body, body.dryRun === true));
     }
     if (url.pathname === '/api/health') return json(res, 200, { ok: true, repo: REPO });
     json(res, 404, { error: 'not found' });

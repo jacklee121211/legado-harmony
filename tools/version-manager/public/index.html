@@ -188,17 +188,76 @@
   .toast.ok .t{color:var(--ok)} .toast.err .t{color:var(--err)}
   .toast pre{margin-top:8px;max-height:190px}
   .skel{color:var(--fg-3)}
+
+  /* ── 页签（更新日志 / 公告）── */
+  .tab{
+    padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);
+    color:var(--fg-2);font:inherit;font-size:12.5px;font-weight:560;cursor:pointer;
+    transition:color .15s,border-color .15s,background .15s;
+  }
+  .tab:hover{color:var(--fg);border-color:color-mix(in srgb,var(--brand) 40%,var(--line))}
+  .tab.on{color:var(--brand);border-color:color-mix(in srgb,var(--brand) 45%,var(--line));background:var(--brand-dim)}
+
+  /* ── 公告面板 ── */
+  .gswitch{
+    display:inline-flex;align-items:center;gap:9px;padding:9px 14px;border-radius:10px;
+    border:1px solid var(--line);background:var(--panel-2);cursor:pointer;font-size:13px;font-weight:560;white-space:nowrap;
+  }
+  .gswitch input{accent-color:var(--brand);width:16px;height:16px;cursor:pointer}
+  .gpage{border:1px solid var(--line);border-radius:var(--r-sm);padding:14px 16px;margin-bottom:12px;background:var(--panel-2)}
+  .gpage-hd{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px}
+  .gpage-hd .spacer{flex:1}
+  .gsel{
+    background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--fg);
+    padding:9px 12px;font:inherit;font-size:12.5px;max-width:100%;
+  }
+  .gimgs{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .gimg{position:relative;width:88px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--bg-elev)}
+  .gimg img{display:block;width:100%;height:62px;object-fit:cover}
+  .gimg span{display:block;font-size:10.5px;color:var(--fg-3);padding:3px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gimg .ib{position:absolute;top:2px;right:2px;width:20px;height:20px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;border-radius:6px}
+  .gphone{
+    background:var(--bg-elev);border:1px solid var(--line);border-radius:20px;padding:16px;max-width:360px;
+    margin:0 auto;min-height:330px;display:flex;flex-direction:column;
+  }
+  .gphone .gt{text-align:center;font-weight:660;font-size:15px;margin-bottom:10px}
+  .gphone .gb{flex:1;overflow:auto;font-size:12.5px;line-height:1.75;white-space:pre-wrap;color:var(--fg)}
+  .gphone .gt2{font-weight:640;font-size:13px;margin-bottom:4px}
+  .gphone .gd{font-size:11.5px;color:var(--fg-3);margin-bottom:8px}
+  .gphone .gi{width:100%;border-radius:8px;margin-top:8px;display:block}
+  .gphone .gact{margin-top:10px;padding:7px 0;text-align:center;border-radius:16px;background:var(--panel-3);color:var(--brand);font-size:12.5px;font-weight:560}
+  .gphone .gok{margin-top:12px;padding:9px 0;text-align:center;border-radius:18px;background:var(--brand);color:#fff;font-weight:640;font-size:13px}
+  .gdots{display:flex;gap:6px;justify-content:center;margin-top:10px}
+  .gdots i{width:6px;height:6px;border-radius:3px;background:var(--fg-3);opacity:.45;display:block;cursor:pointer}
+  .gdots i.on{width:16px;background:var(--brand);opacity:1}
+  .gverdict{padding:10px 14px;border-radius:10px;border:1px solid;font-size:13px;margin-top:12px}
+  .gverdict.show{background:var(--ok-dim);border-color:color-mix(in srgb,var(--ok) 35%,transparent);color:var(--ok)}
+  .gverdict.hide{background:var(--panel-2);border-color:var(--line);color:var(--fg-2)}
+  .gverdict b{font-weight:660}
+  .ghrow{border-bottom:1px solid var(--line-soft);padding:10px 0}
+  .ghrow:last-child{border-bottom:none}
+  .ghrow summary{cursor:pointer;font-size:12.8px;color:var(--fg-2);display:flex;gap:8px;align-items:center}
+  .ghrow summary b{color:var(--fg);font-family:var(--mono)}
+  .ghbody{font-size:12.5px;color:var(--fg-2);line-height:1.7;padding:8px 0 0 14px;white-space:pre-wrap}
+  .gimgrow{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+  .gimgrow img{width:70px;height:52px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
 </style>
 </head>
 <body>
 
 <div class="top">
-  <div class="brand"><span class="dot"></span>更新日志 · 版本管理器</div>
+  <div class="brand"><span class="dot"></span>版本管理器</div>
   <div class="repo" id="repo">连接中…</div>
   <div class="spacer"></div>
+  <div style="display:flex;gap:6px;align-items:center">
+    <button class="tab on" id="tabLog" onclick="switchTab('log')">更新日志</button>
+    <button class="tab" id="tabGonggao" onclick="switchTab('gonggao')">公告</button>
+  </div>
   <div class="pill" id="pillGuard"><i></i><span>—</span></div>
   <div class="pill" id="pillDiff"><i></i><span>—</span></div>
 </div>
+
+<div id="viewLog">
 
 <div class="wrap">
   <div class="stats" id="stats"></div>
@@ -251,6 +310,99 @@
   <button class="btn" onclick="apply('empty')">只提交版本+日志</button>
   <button class="btn danger" onclick="apply('amend')">改写上一笔</button>
   <button class="btn primary" onclick="apply('commit')">提交</button>
+</div>
+</div><!-- /viewLog -->
+
+<!-- ══════════ 公告（独立于版本+更新日志） ══════════ -->
+<div id="viewGonggao" style="display:none">
+  <div class="wrap">
+    <div class="banner ok">
+      <b>公告 · 与「版本 + 更新日志」相互独立</b>
+      <span>改动只写 <code>GonggaoData.ets</code> 里生成块；提交是单独一笔、备注不带版本号，不会触发更新日志重建。
+        历史快照存在工具目录、不进安装包。</span>
+    </div>
+
+    <div class="cols">
+      <div class="panel">
+        <div class="hd">本版公告<span class="sub" id="gMeta">—</span></div>
+        <div class="bd">
+          <div class="verrow">
+            <div class="grow">
+              <label class="fld">所属版本（必须等于安装包 versionName 才会弹）</label>
+              <input type="text" id="gVer" placeholder="x.y.z" oninput="gSetVer(this.value)" />
+            </div>
+            <label class="gswitch" title="关掉 = 内容与图片全部保留，只是本版不弹">
+              <input type="checkbox" id="gEnabled" onchange="gSetEnabled(this.checked)" />
+              <span>本版开启</span>
+            </label>
+          </div>
+          <div class="hint" id="gVerHint"></div>
+
+          <div style="margin-top:18px">
+            <label class="fld" style="display:flex;align-items:center;gap:10px">
+              <span>公告页（一页 = 弹窗里左右滑动的一屏）</span>
+              <span class="spacer"></span>
+              <button class="btn ghost" style="padding:4px 10px;font-size:12px" onclick="gReload()">从文件重读</button>
+            </label>
+            <div id="gPages"></div>
+            <div class="bar tight"><button class="btn ghost" onclick="gAddPage()">＋ 添加一页</button></div>
+          </div>
+
+          <div style="margin-top:20px">
+            <label class="fld">生成块预览（将写回 GonggaoData.ets 的这一段）</label>
+            <pre id="gBlock">—</pre>
+            <ul class="warns" id="gWarns"></ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="hd">弹窗预览<span class="sub" id="gPageNo">—</span></div>
+        <div class="bd">
+          <div class="gphone" id="gPhone"></div>
+          <div class="gdots" id="gDots"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cols" style="margin-top:18px">
+      <div class="panel">
+        <div class="hd">会不会弹（模拟器）<span class="sub">与 App 内 hilog 判定同口径</span></div>
+        <div class="bd">
+          <div class="verrow">
+            <div class="grow"><label class="fld">安装包版本（默认取 app.json5）</label><input type="text" id="gSimInstalled" oninput="gRenderSim()" /></div>
+            <div class="grow"><label class="fld">设备已记录版本（留空 = 新装）</label><input type="text" id="gSimSeen" placeholder="留空 = 新装" oninput="gRenderSim()" /></div>
+          </div>
+          <div id="gVerdict"></div>
+          <div class="hint">判定顺序：模块总闸 → 数据版本是否等于安装包 → 本版开关 → 有无内容 → 是否本版已弹过。<br/>
+            提醒：只改文案、不发版（版本号不变）⇒ 老用户永远看不到，这是「每版只弹一次」的必然结果。</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="hd">图片库<span class="sub">rawfile/gonggao/</span></div>
+        <div class="bd">
+          <div class="gimgs" id="gLib"></div>
+          <div class="hint">删文件只在"没有任何一页引用它"时才允许；引用还在的请先在页面上移除。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:18px">
+      <div class="hd">历史公告（只读，回溯用）<span class="sub" id="gHistCount"></span></div>
+      <div class="bd"><div id="gHist"></div></div>
+    </div>
+  </div>
+
+  <div class="dock">
+    <div class="info" id="gDockInfo">—</div>
+    <button class="btn ghost" onclick="gRefetch()">刷新</button>
+    <button class="btn ghost" onclick="gSave(true)">预览 diff（不写文件）</button>
+    <button class="btn" onclick="gSave(false)">保存到文件</button>
+    <button class="btn ghost" onclick="gCommit(true)">演练提交</button>
+    <button class="btn primary" onclick="gCommit(false)">提交公告</button>
+  </div>
+  <input type="file" id="gFile" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="gOnFile(this)" />
 </div>
 
 <div class="toast" id="toast"><div class="t"><span id="toastTitle"></span></div><div id="toastBody"></div></div>
@@ -455,6 +607,273 @@ async function apply(mode) {
     btns.forEach(b => b.disabled = false);
   }
 }
+
+/* ═════════ 公告（独立通路；与版本+更新日志互不影响） ═════════ */
+let G = null;              // /api/gonggao 的返回
+let gPages = [];           // 正在编辑的页
+let gVersion = '';
+let gEnabled = true;
+let gPageIdx = 0;
+let gPickTarget = -1;
+let gTimer;
+
+function switchTab(which) {
+  const isLog = which === 'log';
+  $('viewLog').style.display = isLog ? '' : 'none';
+  $('viewGonggao').style.display = isLog ? 'none' : '';
+  $('tabLog').classList.toggle('on', isLog);
+  $('tabGonggao').classList.toggle('on', !isLog);
+  if (!isLog) gRefetch(true).catch(() => {});
+}
+
+function imUrl(im) { return im && im.type === 'rawfile' ? '/api/gonggao/image?p=' + encodeURIComponent(im.path) : ''; }
+function imLabel(im) { return !im ? '' : (im.type === 'rawfile' ? String(im.path).replace(/^gonggao\//, '') : 'app.media.' + im.name); }
+function gPayload() {
+  return {
+    version: gVersion, enabled: gEnabled,
+    items: gPages.map(p => ({
+      title: p.title || '', date: p.date || '', body: p.body || '',
+      images: (p.images || []).slice(), actionText: p.actionText || '', action: p.action || '',
+    })),
+  };
+}
+
+async function gRefetch(keep) {
+  G = await api('/api/gonggao');
+  if (!keep) {
+    gVersion = G.version || G.appVersion || '';
+    gEnabled = !!G.enabled;
+    gPages = (G.items || []).map(x => ({
+      title: x.title || '', date: x.date || '', body: x.body || '',
+      images: (x.images || []).slice(), actionText: x.actionText || '', action: x.action || '',
+    }));
+    gPageIdx = 0;
+    $('gVer').value = gVersion;
+    $('gEnabled').checked = gEnabled;
+    if (!$('gSimInstalled').value) $('gSimInstalled').value = G.appVersion || '';
+  }
+  gMetaText(); gRenderPages(); gRenderPhone(); gRenderSim(); gRenderLib(); gRenderHist(); gRefreshPreview();
+}
+function gReload() { gRefetch(false).then(() => toast('ok', '已重读文件', '编辑器内容已换成文件里的现状')).catch(e => toast('err', '重读失败', esc(String(e)))); }
+function gMetaText() {
+  if (!G) return;
+  $('gMeta').textContent = `${gPages.length} 页 · 本版${gEnabled ? '开启' : '关闭'} · app.json5 是 ${G.appVersion}`;
+}
+function gSetVer(v) { gVersion = String(v || '').trim(); gMetaText(); gRenderSim(); gRefreshPreview(); }
+function gSetEnabled(v) { gEnabled = !!v; gMetaText(); gRenderSim(); gRefreshPreview(); }
+
+function gRenderPages() {
+  const lib = ((G && G.images) || []).map(im => `<option value="${esc(im.path)}">${esc(im.name)}（${Math.round(im.size / 1024)} KB）</option>`).join('');
+  $('gPages').innerHTML = gPages.map((p, i) => {
+    const chips = (p.images || []).map((im, j) => {
+      const u = imUrl(im);
+      const inner = u ? `<img src="${u}" />` : `<div style="height:62px;display:grid;place-items:center;color:var(--fg-3);font-size:10px">media</div>`;
+      return `<div class="gimg">${inner}<span title="${esc(imLabel(im))}">${esc(imLabel(im))}</span>`
+        + `<button class="ib del" onclick="gDelImg(${i},${j})" title="移除引用">✕</button></div>`;
+    }).join('');
+    return `<div class="gpage">
+      <div class="gpage-hd"><b>第 ${i + 1} 页</b>
+        <span class="hint" style="margin:0">${(p.images || []).length} 张图 · ${(p.body || '').length} 字</span>
+        <span class="spacer"></span>
+        <button class="ib" onclick="gMove(${i},-1)" ${i === 0 ? 'disabled' : ''} title="上移">↑</button>
+        <button class="ib" onclick="gMove(${i},1)" ${i === gPages.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+        <button class="ib del" onclick="gDel(${i})" title="删除这一页">✕</button>
+      </div>
+      <div class="verrow">
+        <div class="grow"><label class="fld">小标题（可空）</label><input type="text" value="${esc(p.title)}" oninput="gField(${i},'title',this.value)" /></div>
+        <div class="grow"><label class="fld">灰色小字（可空，如日期）</label><input type="text" value="${esc(p.date)}" oninput="gField(${i},'date',this.value)" /></div>
+      </div>
+      <label class="fld" style="margin-top:12px">正文（纯文本；换行直接回车；不支持富文本 / Markdown）</label>
+      <textarea rows="8" oninput="gField(${i},'body',this.value)">${esc(p.body)}</textarea>
+      <label class="fld" style="margin-top:12px">配图（按顺序纵向排列；宽撑满、圆角）</label>
+      <div class="gimgs">${chips || '<span class="hint" style="margin:0">没有配图</span>'}</div>
+      <div class="bar tight">
+        <button class="btn ghost" style="padding:5px 11px;font-size:12px" onclick="gPickFile(${i})">＋ 上传图片</button>
+        <select class="gsel" onchange="gAddExisting(${i}, this.value); this.value=''">
+          <option value="">从已有图选…</option>${lib}
+        </select>
+      </div>
+      <div class="verrow" style="margin-top:12px">
+        <div class="grow"><label class="fld">按钮文案（可空 = 没有按钮）</label><input type="text" value="${esc(p.actionText)}" oninput="gField(${i},'actionText',this.value)" /></div>
+        <div class="grow"><label class="fld">按钮动作</label>
+          <select class="gsel" onchange="gField(${i},'action',this.value)">
+            <option value="" ${!p.action ? 'selected' : ''}>（无）</option>
+            <option value="joinGroup" ${p.action === 'joinGroup' ? 'selected' : ''}>joinGroup · 加入 QQ 群</option>
+          </select>
+        </div>
+      </div>
+    </div>`;
+  }).join('') || '<div class="hint">还没有公告页，点下面「添加一页」。</div>';
+}
+
+function gRenderPhone() {
+  const p = gPages[gPageIdx] || null;
+  const box = $('gPhone');
+  if (!p) {
+    box.innerHTML = '<div class="gt">公告</div><div class="gb" style="color:var(--fg-3)">（没有内容）</div><div class="gok">我知道了</div>';
+  } else {
+    const imgs = (p.images || []).map(im => imUrl(im)
+      ? `<img class="gi" src="${imUrl(im)}" />`
+      : `<div class="gact">[媒体资源 ${esc(imLabel(im))}]</div>`).join('');
+    box.innerHTML = `<div class="gt">公告</div>
+      <div class="gb">${p.title ? `<div class="gt2">${esc(p.title)}</div>` : ''}${p.date ? `<div class="gd">${esc(p.date)}</div>` : ''}${esc(p.body)}${imgs}
+      ${p.actionText ? `<div class="gact">${esc(p.actionText)}</div>` : ''}</div>
+      <div class="gok">我知道了</div>`;
+  }
+  $('gPageNo').textContent = gPages.length ? `第 ${gPageIdx + 1} / ${gPages.length} 页` : '—';
+  $('gDots').innerHTML = gPages.map((_, i) => `<i class="${i === gPageIdx ? 'on' : ''}" onclick="gPageIdx=${i};gRenderPhone()"></i>`).join('');
+}
+
+function gRenderSim() {
+  const installed = (($('gSimInstalled') || {}).value || '').trim() || (G ? G.appVersion : '');
+  const seen = (($('gSimSeen') || {}).value || '').trim();
+  let show = false;
+  let why = '';
+  if (!G) why = '还没连上服务';
+  else if (!G.engineEnabled) why = 'Gonggao.ENABLED === false（模块总闸关着）⇒ 永不弹';
+  else if (gVersion !== installed) why = `数据版本「${gVersion || '空'}」≠ 安装包「${installed || '空'}」⇒ 不弹（本版没配公告）`;
+  else if (!gEnabled) why = '本版开关关着 ⇒ 不弹（内容仍然保留，下个版本可复用）';
+  else if (!gPages.length) why = '没有公告页 ⇒ 不弹';
+  else if (!seen) { show = true; why = '新装第一次进入 ⇒ 弹'; }
+  else if (seen !== installed) { show = true; why = `设备记录 ${seen} ≠ 当前 ${installed} ⇒ 升级后首次，弹`; }
+  else why = `同一版本已经弹过（记录 ${seen}）⇒ 不弹。只改文案不发版，老用户看不到。`;
+  $('gVerdict').innerHTML = `<div class="gverdict ${show ? 'show' : 'hide'}"><b>${show ? '会弹' : '不会弹'}</b> · ${esc(why)}</div>`;
+}
+
+function gRenderLib() {
+  const imgs = (G && G.images) || [];
+  $('gLib').innerHTML = imgs.map(im => `<div class="gimg">
+      <img src="${im.url}" />
+      <span title="${esc(im.path)}">${esc(im.name)}</span>
+      <button class="ib del" onclick="gDelFile('${esc(im.path)}')" title="删除文件">🗑</button>
+    </div>`).join('') || '<span class="hint" style="margin:0">还没有图片；用左侧「上传图片」传一张就会出现在这里。</span>';
+}
+
+function gRenderHist() {
+  const h = (G && G.history) || [];
+  $('gHistCount').textContent = h.length + ' 条快照';
+  $('gHist').innerHTML = h.map((e) => {
+    const when = String(e.savedAt || '').replace('T', ' ').slice(0, 19);
+    const body = (e.items || []).map((it, j) => {
+      const imgs = (it.images || []).length
+        ? `<div class="gimgrow">${(it.images || []).map(im => imUrl(im) ? `<img src="${imUrl(im)}" />` : `<span class="tag">${esc(imLabel(im))}</span>`).join('')}</div>`
+        : '';
+      return `<div style="margin-top:8px"><b>第 ${j + 1} 页</b>${it.title ? ' · ' + esc(it.title) : ''}${it.date ? ' · ' + esc(it.date) : ''}`
+        + `<div class="ghbody">${esc(it.body || '')}</div>${imgs}</div>`;
+    }).join('');
+    return `<div class="ghrow"><details><summary>
+        <b>${esc(e.version || '—')}</b>
+        <span class="tag ${e.enabled ? '' : 'up'}">${e.enabled ? '本版开启' : '本版关闭'}</span>
+        <span>${esc(when)}</span>
+        <span style="margin-left:auto;color:var(--fg-3)">${e.pages || (e.items || []).length} 页 · ${e.images || 0} 图</span>
+      </summary><div class="ghbody">${body || '（空）'}</div></details></div>`;
+  }).join('') || '<div class="hint">还没有保存过；第一次「保存到文件」就会留一条快照。</div>';
+}
+
+function gRefreshPreview() {
+  clearTimeout(gTimer);
+  gTimer = setTimeout(async () => {
+    try {
+      const d = await api('/api/gonggao/preview', gPayload());
+      $('gBlock').textContent = d.block || '—';
+      const ws = d.warnings || [];
+      $('gWarns').innerHTML = ws.map(w => `<li class="${w.level}">${esc(w.text)}</li>`).join('');
+      const bad = ws.some(w => w.level === 'error');
+      $('gDockInfo').innerHTML = `将写入 <b>${esc(gVersion || '未填版本')}</b> · ${gPages.length} 页 · 本版<b>${gEnabled ? '开启' : '关闭'}</b>`
+        + `　|　${bad ? '<b style="color:var(--err)">有 error，存不进去</b>' : '<b style="color:var(--ok)">可以保存</b>'}`;
+    } catch (e) { /* 预览阶段出错不影响编辑 */ }
+  }, 220);
+}
+
+function gField(i, k, v) { if (!gPages[i]) return; gPages[i][k] = v; gMetaText(); gRenderPhone(); gRenderSim(); gRefreshPreview(); }
+function gAddPage() {
+  gPages.push({ title: '', date: '', body: '', images: [], actionText: '', action: '' });
+  gPageIdx = gPages.length - 1;
+  gMetaText(); gRenderPages(); gRenderPhone(); gRenderSim(); gRefreshPreview();
+}
+function gDel(i) {
+  gPages.splice(i, 1);
+  if (gPageIdx >= gPages.length) gPageIdx = Math.max(0, gPages.length - 1);
+  gMetaText(); gRenderPages(); gRenderPhone(); gRenderSim(); gRefreshPreview();
+}
+function gMove(i, d) {
+  const j = i + d;
+  if (j < 0 || j >= gPages.length) return;
+  const t = gPages[i]; gPages[i] = gPages[j]; gPages[j] = t;
+  gPageIdx = j;
+  gRenderPages(); gRenderPhone(); gRefreshPreview();
+}
+function gDelImg(i, j) { if (!gPages[i]) return; gPages[i].images.splice(j, 1); gRenderPages(); gRenderPhone(); gRefreshPreview(); }
+function gAddExisting(i, p) {
+  if (!p || !gPages[i]) return;
+  gPages[i].images.push({ type: 'rawfile', path: p });
+  gRenderPages(); gRenderPhone(); gRefreshPreview();
+}
+function gPickFile(i) { gPickTarget = i; $('gFile').value = ''; $('gFile').click(); }
+async function gOnFile(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f || gPickTarget < 0) return;
+  const idx = gPickTarget;
+  gPickTarget = -1;
+  const b64 = await new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(',')[1] || '');
+    r.onerror = rej;
+    r.readAsDataURL(f);
+  });
+  if (!b64) { toast('err', '读取图片失败', ''); return; }
+  const up = await api('/api/gonggao/upload', { name: f.name, dataBase64: b64 });
+  if (!up.ok) { toast('err', '上传失败', esc(up.output || '')); return; }
+  if (!gPages[idx]) return;
+  gPages[idx].images.push({ type: 'rawfile', path: up.path });
+  await gRefetch(true);
+  toast('ok', '已上传', esc(up.output || ''));
+}
+async function gDelFile(p) {
+  if (!confirm('删除图片文件 rawfile/' + p + ' ？\n\n（只在没有任何一页引用它时才会成功）')) return;
+  const r = await api('/api/gonggao/remove-image', { path: p });
+  toast(r.ok ? 'ok' : 'err', r.ok ? '已删除' : '没删成', esc(r.output || ''));
+  if (r.ok) await gRefetch(true);
+}
+
+function warnsHtml(ws) {
+  const list = (ws || []).filter(w => w.level !== 'ok');
+  if (!list.length) return '';
+  return `<ul class="warns">${list.map(w => `<li class="${w.level}">${esc(w.text)}</li>`).join('')}</ul>`;
+}
+
+async function gSave(dry) {
+  try {
+    const r = await api(dry ? '/api/gonggao/preview' : '/api/gonggao/save', gPayload());
+    if (!r.ok) {
+      toast('err', '体检没过（没有写文件）', esc(r.output || '') + warnsHtml(r.warnings));
+      return;
+    }
+    toast('ok', dry ? '🧪 预览（没写文件）' : (r.changed ? '✅ 已写入生成块' : '内容没变化'),
+      `<div style="color:var(--fg-2)">${esc(r.output || '')}</div>` + (r.diff ? `<pre>${esc(r.diff)}</pre>` : '') + warnsHtml(r.warnings));
+    if (!dry) await gRefetch(false);
+  } catch (e) { toast('err', '请求失败', esc(String(e))); }
+}
+
+async function gCommit(dry) {
+  if (!dry && !confirm('把公告数据作为**单独一笔**提交？\n\n· 只 add GonggaoData.ets 与本次新增图片\n· 提交备注不带版本号 ⇒ 不会触发更新日志重建\n· 版本：' + gVersion + ' · ' + gPages.length + ' 页')) return;
+  try {
+    const body = Object.assign(gPayload(), { dryRun: dry });
+    const r = await api('/api/gonggao/commit', body);
+    if (!r.ok) { toast('err', dry ? '演练没通过' : '提交失败', esc(r.output || '') + warnsHtml(r.warnings)); return; }
+    if (dry) {
+      toast('ok', '🧪 演练：什么都没执行',
+        '<pre>' + esc((r.plan || []).join('\n')) + '</pre>'
+        + '<div style="margin-top:8px;color:var(--fg-2)">提交备注：</div><pre>' + esc(r.message || '') + '</pre>');
+    } else {
+      toast('ok', '✅ 公告已提交', '<pre>' + esc((r.output || '').trim() || '(无输出)') + '</pre>');
+      if (r.after) { S = r.after; renderTop(); renderHistory(); }
+      await gRefetch(false);
+    }
+  } catch (e) { toast('err', '请求失败', esc(String(e))); }
+}
+
+gRefetch().catch(() => { /* 服务没起时静默 */ });
 
 $('ver').addEventListener('input', e => { ver = e.target.value; dirty = true; $('codeb').textContent = 'versionCode = ' + fmt(codeOf(ver)); refreshPreview(); });
 refetch().catch(e => { $('repo').textContent = '无法连接本地服务：' + e; });
