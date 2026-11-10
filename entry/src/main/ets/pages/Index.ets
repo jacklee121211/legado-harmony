@@ -937,7 +937,9 @@ struct Main {
     // ── 设置包（2026-11-13）：**先于皮肤对齐** —— 阅读页 `aboutToAppear` 会读信息窗整套/
     //    左右点按互换/音量键翻页/显示系统状态栏，晚于 push 就只能"下次生效"。
     //    逐项 diff 只写不同项（相同的键一个都不写）；空串 = 老版本源端 ⇒ 一个键都不动。
-    const setApplied: number = SettingsContinuity.apply(p.settings)
+    // 日夜模式（`NightMode.MODE_KEY`）需要 ctx 才能 `setColorMode` 立刻下发 ⇒ 把宿主 context 传进去
+    const setApplied: number = SettingsContinuity.apply(p.settings,
+      this.getUIContext().getHostContext() as common.UIAbilityContext)
     hilog.info(0x0000, 'ContinueIdx', 'settings: written=%{public}d (%{public}s)',
       setApplied, SettingsContinuity.summary(p.settings))
     // ── 皮肤对齐（2026-11-09 用户口径：接续必须外观一致）─────────────────────

@@ -16,13 +16,18 @@
  * ══════════════════════════════════════════════════════════════════════════
  * 二、白名单（**只迁"换台设备继续读也该一样"的设置**）
  * ══════════════════════════════════════════════════════════════════════════
- *   迁：信息窗 9 项 + 左右点按互换 + 音量键翻页 + 显示系统状态栏 + 显示文件拓展名 + App 主题色。
+ *   迁：信息窗 9 项 + 左右点按互换 + 音量键翻页 + 显示系统状态栏 + 显示文件拓展名
+ *      + App 主题色 + **日夜模式（亮色/自动/暗色，2026-11-13 用户拍板纳入）**。
  *   不迁（**刻意**）：
  *   · 设备/环境相关：离线模式（`SET_OFFLINE_MODE`，跟网络环境走）、防截屏/防窥（VIP + 隐私）、
  *     标定模式与正文调试浮层（开发者）、听书引擎（`SET_EDGE_TTS`）、智控键（`SET_KEY_FP`，无 UI）；
- *   · 振动反馈（`SET_HAPTICS` 只是 UI 态，真源是 Preferences `HapticsEnabled`）——
- *     要迁得动 `Haptics.KEY_ENABLED`，与设置页的 @StorageLink 键不同名，留待确认；
- *   · 书架 chip 顺序（`SET_CHIP_ORDER`）—— 纯书架排列，与阅读观感无关，留待确认；
+ *   · 振动反馈（`SET_HAPTICS` 只是 UI 态，真源是 Preferences `HapticsEnabled`；
+ *     且平板/2in1 几乎无马达 —— **2026-11-13 用户拍板：不纳入**）；
+ *   · 书架偏好（`ShelfPrefs`：宫格/列表、一行几本、排序键+方向、当前分组、隐私排序、chip 顺序）——
+ *     **2026-11-13 用户拍板：全都不纳入**。理由：一行几本是"按设备形态自适应"的
+ *     （`ShelfPrefs.effectiveColumns(用户值, 断点)`，手机恒 3 列），迁过去会跟断点逻辑打架；
+ *     排序/宫格是书架本地组织习惯，两台设备的书库本就不同，迁过去"意义不大"；
+ *     当前分组/chip 顺序属会话态或纯排列，更不该覆盖对端。
  *   · 皮肤三项（`SET_READER_SKIN_*`）—— 属于皮肤包。
  *
  * ══════════════════════════════════════════════════════════════════════════
@@ -41,9 +46,12 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PreferencesUtil } from '@pura/harmony-utils';
+import { common } from '@kit.AbilityKit';
 import MySetConstants from '../constants/MySetConstants';
 import { ThemeStorageKey } from '../constants/Theme';
 import { ThemeItem } from '../model/Theme';
+// 日夜模式三档（`appThemeMode`）：**唯一合法写入口**是 `NightMode.setMode()`（会先落盘再 sync）
+import { NightMode } from '../utils/NightMode';
 
 const TAG: string = 'SetCont';
 const DOMAIN: number = 0x0000;
@@ -73,6 +81,13 @@ export interface SettingsPortable {
   m: Record<string, boolean | number>;
   /** App 主题色；null = 不携带 */
   th: ThemePortable | null;
+  /**
+   * 日夜模式（`NightMode.MODE_KEY = 'appThemeMode'`，2026-11-13 用户拍板纳入）：
+   * `'light' | 'auto' | 'dark'`；`''` = 未携带（老版本源端，不动对端）。
+   * ⚠️ 不走 `m` 表：它的写入口必须调 `NightMode.setMode()`（先落盘 → 广播 → `setColorMode`），
+   * 只写 Preferences 不会立刻切换界面。
+   */
+  dm: string;
 }
 
 export class SettingsContinuity {
@@ -122,7 +137,9 @@ export class SettingsContinuity {
     const out: SettingsPortable = {
       v: SettingsContinuity.VERSION,
       m: m,
-      th: SettingsContinuity.readTheme()
+      th: SettingsContinuity.readTheme(),
+      // 日夜模式：真源 = Preferences `appThemeMode`（`NightMode.getMode()` 现读）
+      dm: NightMode.getMode()
     };
     return out;
   }
@@ -185,7 +202,15 @@ export class SettingsContinuity {
         };
       }
     }
-    const out: SettingsPortable = { v: SettingsContinuity.num(raw.v), m: m, th: th };
+    // 日夜模式：只认三档常量，其余（含缺失）⇒ 不携带
+    let dm: string = '';
+    if (typeof raw.dm === 'string') {
+      const s: string = raw.dm;
+      if (s === NightMode.MODE_LIGHT || s === NightMode.MODE_DARK || s === NightMode.MODE_AUTO) {
+        dm = s;
+      }
+    }
+    const out: SettingsPortable = { v: SettingsContinuity.num(raw.v), m: m, th: th, dm: dm };
     return out;
   }
 
@@ -195,9 +220,10 @@ export class SettingsContinuity {
 
   /**
    * 把源端设置包对齐到本机。**必须在 push 阅读页之前**（阅读页 `aboutToAppear` 只读一次）。
+   * @param ctx 用于日夜模式的 `setColorMode` 下发；undefined 时日夜模式只落盘（下次冷启动生效）
    * @returns 实际写入的项数（0 = 完全一致或载荷非法）
    */
-  static apply(json: string): number {
+  static apply(json: string, ctx: common.UIAbilityContext | undefined): number {
     if (json.length === 0) {
       return 0;
     }
@@ -241,6 +267,20 @@ export class SettingsContinuity {
     }
     if (p.th !== null) {
       n += SettingsContinuity.applyTheme(p.th);
+    }
+    // 日夜模式（2026-11-13 纳入）：**唯一合法写入口** `NightMode.setMode()` ——
+    // 先落盘 → AppStorage 广播 → sync(setColorMode)。只 putSync 不会立刻切界面。
+    // ⚠️ setColorMode 会同步重入 `onConfigurationUpdate`（工程有 JSCrash 教训，
+    //    `NightMode.ets:91-108`），所以调用点必须在 push 阅读页**之前**、且不夹在
+    //    其它窗口操作中间；`ctx` 为空时只落盘（下次冷启动生效）。
+    if (p.dm.length > 0) {
+      const cur: string = NightMode.getMode();
+      if (cur !== p.dm) {
+        NightMode.setMode(p.dm, ctx);
+        n++;
+        hilog.info(DOMAIN, TAG, 'apply: darkMode %{public}s -> %{public}s (ctx=%{public}s)',
+          cur, p.dm, String(ctx !== undefined && ctx !== null));
+      }
     }
     hilog.info(DOMAIN, TAG, 'apply: done, written=%{public}d (theme=%{public}s)',
       n, p.th === null ? 'none' : p.th.mainColor);
@@ -286,7 +326,8 @@ export class SettingsContinuity {
         cnt++;
       }
     }
-    return 'keys=' + String(cnt) + ',theme=' + (p.th === null ? 'none' : p.th.mainColor);
+    return 'keys=' + String(cnt) + ',theme=' + (p.th === null ? 'none' : p.th.mainColor)
+      + ',dm=' + (p.dm.length === 0 ? 'none' : p.dm);
   }
 }
 
