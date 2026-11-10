@@ -223,6 +223,24 @@ export class SkinStore {
     return v;
   }
 
+  /**
+   * 目标端**能否按包名重建**该元素（接续跨版本降级用，2026-11-13 缺口 D）。
+   * · `packId` 为空 = 不是包内素材（code 通道 / 自定义导入）⇒ 不需要包，恒 true；
+   * · 包不在本机（对端版本没有这个包）⇒ false；
+   * · 包在、但包里没这个 key 的槽位（包改版删元素）⇒ false。
+   * 与渲染侧 `selToSlot()` 的判据同源（那里包/槽位缺失也返回 null），不要各写一套。
+   */
+  static packHasSlot(packId: string, key: string): boolean {
+    if (packId.length === 0) {
+      return true;
+    }
+    const pack: SkinPack | null = SkinStore.activePackById(packId);
+    if (pack === null) {
+      return false;
+    }
+    return findSlot(pack, key) !== null || findDarkSlot(pack, key) !== null;
+  }
+
   // ══════════════════════════════════════════════════════════════════════════
   // v2 按元素选择模型（2026-11-06 UI 层改版：正文区/信息窗/顶部留白/底部留白各自独立）
   // ══════════════════════════════════════════════════════════════════════════

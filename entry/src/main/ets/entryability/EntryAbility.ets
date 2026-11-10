@@ -35,6 +35,9 @@ import { IncomingFiles } from '../common/format/IncomingFiles';
 import { FMT_MASTER_ENABLED, FMT_SHARE_INTAKE_ENABLED } from '../common/format/FormatFlags';
 // 应用接续（无缝流转，2026-10-24）：源端 onContinue 存进度、对端 onCreate/onNewWant 恢复
 import { ContinueBridge } from '../common/utils/ContinueBridge';
+// 皮肤接续（2026-11-13）：源端采集"正在使用的相册导入素材"（缺口 A，默认关）
+import SkinContinuity from '../common/theme/SkinContinuity';
+import { commonType } from '@kit.ArkData';
 // 书架宫格列数（2026-10-23 多端适配）：启动时把用户手动设定回填到 AppStorage
 import ShelfPrefs from '../common/utils/ShelfPrefs';
 // PuraX 外屏「极简阅读」形态判定（2026-10-24）：全工程唯一的形态判断入口
@@ -359,11 +362,18 @@ export default class EntryAbility extends UIAbility {
     //   传 'local' 只持久化到本机 ⇒ A 退出后 B 拿不到（真机日志 23:39:22 实证：
     //   B 端 `joinSession ok` 但永远没有 `dstObject status=restored`，9 秒超时）。
     const asset = ContinueBridge.buildAsset(this.context, p.bookUrl, p.bookName);
+    // 缺口 A（2026-11-13，**默认关**）：皮肤"相册导入素材"走同一条资产通道。
+    // `customPathsInUse()` 内部按 `SkinCore.SKIN_ASSET_TRANSFER_ENABLED` 短路 ——
+    // 关闭时返回空数组 ⇒ 不做任何拷贝、DDO 形状与旧版一致（书文件通道零改动）。
+    const skinPaths: string[] = SkinContinuity.customPathsInUse();
+    const skinAssets: commonType.Assets | undefined =
+      ContinueBridge.buildSkinAssets(this.context, skinPaths);
     const targetDevice: string = (wantParam.targetDevice !== undefined
       && wantParam.targetDevice !== null) ? String(wantParam.targetDevice) : '';
-    hilog.info(0x0000, 'testTag', 'onContinue: targetDevice=%{public}s', targetDevice);
+    hilog.info(0x0000, 'testTag', 'onContinue: targetDevice=%{public}s skinAssets=%{public}d',
+      targetDevice, skinAssets === undefined ? 0 : skinAssets.length);
     const sessionId: string = await ContinueBridge.createSession(
-      this.context, asset, targetDevice);
+      this.context, asset, skinAssets, targetDevice);
     if (sessionId.length > 0) {
       wantParam.ljContinueSession = sessionId;
       hilog.info(0x0000, 'testTag', 'onContinue: session ready %{public}s', sessionId);

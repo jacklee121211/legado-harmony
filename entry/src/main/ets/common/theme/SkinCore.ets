@@ -139,6 +139,20 @@ export interface SkinPack {
 /** 当前 manifest 协议版本（解析时校验，不匹配即整包拒绝并回落默认） */
 export const SKIN_FORMAT_VERSION: number = 1;
 
+/**
+ * 接续是否走**资产通道**传"相册导入的自定义素材"（2026-11-13 新增，接续缺口 A）。
+ *
+ * ⚠️ 默认 **false**，原因与依据：
+ * · 开启后分布式数据对象（DDO）形状从「只有 `bookAsset`」变成
+ *   「`bookAsset` + `skinAssets`（`commonType.Assets`，SDK `@ohos.data.commonType.d.ts:150-156`
+ *   `type Assets = Array<Asset>`，`@since 11`；DDO 侧官方「从 API version 20 开始，支持资产
+ *   类型数组同步」，documentId `guides/…/分布式数据对象跨设备数据同步_(ArkTS)`）」；
+ * · 这是**双机行为**，本地/单机无法验证（AGENTS §3：不可本地验证的改动默认保留旧实现）；
+ * · 关闭时源端不采集、不加属性、对端不声明该属性 ⇒ 与旧版本**逐字节一致**。
+ * ⇒ 真机双端验完（步骤见 `docs/主题皮肤系统-设计规范与交接-2026-11-06.md` §7.1）再翻 true。
+ */
+export const SKIN_ASSET_TRANSFER_ENABLED: boolean = false;
+
 /** TEXT_FRAME 的默认四周冗余（vp）——数值依据见 SkinSlot.insetExtraVp 注释 */
 export const SKIN_FRAME_INSET_EXTRA_VP_DEFAULT: number = 16;
 

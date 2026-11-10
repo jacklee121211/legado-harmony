@@ -80,6 +80,8 @@ import { distributedDataObject, commonType } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { ReaderCustomBg, ReaderBgRecord } from './ReaderCustomBg';
+// 皮肤自定义素材的资产通道开关（2026-11-13；纯常量文件，无循环依赖）
+import { SKIN_ASSET_TRANSFER_ENABLED } from '../theme/SkinCore';
 
 /** 一次接续要带过去的东西（元数据走 wantParam） */
 export interface ContinuePayload {
@@ -148,9 +150,16 @@ export interface ContinuePayload {
  * 分布式数据对象的形状。
  * ⚠️ 只有一个根属性 `bookAsset` —— 官方限制「跨端迁移场景下每个分布式数据对象
  *    不超过 150KB」，元数据一律走 wantParam，对象里只放资产引用。
+ * · 2026-11-13 增 `skinAssets`（缺口 A，**默认不开**）：皮肤"相册导入素材"走同一条
+ *   资产通道（官方「文件资产迁移」：文件 → distributedFilesDir → Asset → DDO 根属性 →
+ *   save(targetDevice)）。`Assets = Array<Asset>`（SDK `@ohos.data.commonType.d.ts:150-156`，
+ *   `@since 11`；DDO 侧数组同步官方要求 API 20+，本机 API 26）。
+ *   150KB 限的是**对象数据**，资产文件本体随对象单独同步（书文件实测 5.9MB 可过，
+ *   见 `docs/日志.md` 23:45:19 `onAssetRestored: size=5950220`）。
  */
 interface ContinueDataObject {
   bookAsset: commonType.Asset;
+  skinAssets?: commonType.Assets;
 }
 
 const TAG: string = 'ContinueBridge';
@@ -166,11 +175,18 @@ export class ContinueBridge {
   static readonly KEY_ACTIVE: string = 'CONTINUE_READER_ACTIVE';
   /** 对端：Asset 已就绪后的**本机**文件路径（Index 轮询它） */
   static readonly KEY_ASSET_PATH: string = 'CONTINUE_ASSET_PATH';
+  /**
+   * 对端：皮肤自定义素材的落地映射（JSON `Record<传输名, 本机绝对路径>`，2026-11-13 缺口 A）。
+   * 由 `onAssetRestored` 写、`SkinContinuity.apply` 按传输名查；整份接续消费完随 payload 清空。
+   */
+  static readonly KEY_SKIN_ASSETS: string = 'CONTINUE_SKIN_ASSETS';
 
   /** wantParam 自定义键前缀（避开系统保留键 version/targetDevice/sessionId） */
   private static readonly W_PREFIX: string = 'ljContinue';
   /** 背景 JSON 体积上限 */
   private static readonly BG_JSON_MAX: number = 4000;
+  /** 皮肤自定义素材落地目录（与主题面板「相册导入」同源：`filesDir/skins/custom/lib`） */
+  private static readonly SKIN_LIB_SUB: string = '/skins/custom/lib';
   /** 暂存文件名前缀 */
   private static readonly STAGE_PREFIX: string = 'ljcontinue_';
 
@@ -427,6 +443,61 @@ export class ContinueBridge {
   }
 
   /**
+   * 源端（2026-11-13，缺口 A）：把皮肤"相册导入素材"拷进 `distributedFilesDir`，
+   * 构造成 `commonType.Assets` 交给同一个分布式数据对象的 `skinAssets` 根属性。
+   *
+   * ⚠️ 只在 `SKIN_ASSET_TRANSFER_ENABLED` 打开时才会被调用（`EntryAbility.onContinue` 侧
+   * 由 `SkinContinuity.customPathsInUse()` 直接短路返回空数组）；返回 undefined ⇒ DDO
+   * 形状与旧版**逐字节一致**，书籍传输通道零改动。
+   *
+   * 文件名沿用源端原名（`<元素key>_<时间戳>.png`）—— 对端按同名落地，payload 的
+   * `cust[{k,n}]` 里的 `n` 就是它。不做重命名是为了让日志/文件一眼对上元素。
+   */
+  static buildSkinAssets(ctx: common.UIAbilityContext,
+    paths: string[]): commonType.Assets | undefined {
+    if (!SKIN_ASSET_TRANSFER_ENABLED || paths.length === 0) {
+      return undefined;
+    }
+    try {
+      const dir: string = ctx.distributedFilesDir;
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+      const out: commonType.Assets = [];
+      for (let i = 0; i < paths.length; i++) {
+        const src: string = paths[i];
+        if (!fs.accessSync(src)) {
+          hilog.warn(DOMAIN, TAG, 'buildSkinAssets: source missing %{public}s', src);
+          continue;
+        }
+        const name: string = ContinueBridge.baseName(src);
+        if (name.length === 0) {
+          continue;
+        }
+        const dst: string = dir + '/' + name;
+        fs.copyFileSync(src, dst);
+        const st = fs.statSync(dst);
+        const asset: commonType.Asset = {
+          name: name,
+          uri: fileUri.getUriFromPath(dst),
+          path: dst,
+          createTime: String(st.ctime),
+          modifyTime: String(st.mtime),
+          size: String(st.size)
+        };
+        out.push(asset);
+      }
+      hilog.info(DOMAIN, TAG, 'buildSkinAssets: staged %{public}d/%{public}d',
+        out.length, paths.length);
+      return out.length > 0 ? out : undefined;
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'buildSkinAssets failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+      return undefined;
+    }
+  }
+
+  /**
    * 源端：创建分布式数据对象并**持久化到对端设备**，返回 sessionId（'' = 失败）。
    *
    * ── 官方要求（documentId `最佳实践/跨端迁移/应用接续数据迁移/bpta-continue-data`）──
@@ -455,9 +526,13 @@ export class ContinueBridge {
    *   可以获取到数据"的真实含义。
    *
    * @param targetDevice 对端 networkId（来自 `wantParam.targetDevice`）
+   * @param skinAssets 皮肤自定义素材（2026-11-13 缺口 A；undefined = 不带/通道未启用）。
+   *   ⚠️ 书文件缺失（`asset === undefined`）时**整条 session 都不建** ⇒ 皮肤素材也不传，
+   *   对端按 `cust` 条目走降级（回落默认外观 + 提示），不会把死路径写进选择表。
    */
   static async createSession(ctx: common.UIAbilityContext,
-    asset: commonType.Asset | undefined, targetDevice: string): Promise<string> {
+    asset: commonType.Asset | undefined, skinAssets: commonType.Assets | undefined,
+    targetDevice: string): Promise<string> {
     if (asset === undefined) {
       return '';
     }
@@ -468,6 +543,11 @@ export class ContinueBridge {
     }
     try {
       const source: ContinueDataObject = { bookAsset: asset };
+      // 缺口 A：只有通道启用且确有素材时才**多一个根属性** —— 否则对象形状与旧版一致，
+      // 书籍传输通道零改动（这是"默认关"的核心保障）。
+      if (skinAssets !== undefined && skinAssets.length > 0) {
+        source.skinAssets = skinAssets;
+      }
       const sessionId: string = distributedDataObject.genSessionId();
       const obj = distributedDataObject.create(ctx, source);
       ContinueBridge.srcObject = obj;
@@ -551,6 +631,7 @@ export class ContinueBridge {
     };
     // Asset 路径先清空，等 DataObject restored 再填（避免读到上一轮的残留）
     AppStorage.setOrCreate(ContinueBridge.KEY_ASSET_PATH, '');
+    AppStorage.setOrCreate(ContinueBridge.KEY_SKIN_ASSETS, '');
     AppStorage.setOrCreate(ContinueBridge.KEY_PENDING, JSON.stringify(p));
     hilog.info(DOMAIN, TAG,
       'restoreFromWant: book=%{public}s spine=%{public}d node=%{public}d char=%{public}d session=%{public}s listen=%{public}s',
@@ -577,6 +658,14 @@ export class ContinueBridge {
         name: '', uri: '', path: '', createTime: '', modifyTime: '', size: ''
       };
       const empty: ContinueDataObject = { bookAsset: emptyAsset };
+      // 缺口 A（默认关）：只有启用资产通道时，对端才声明 `skinAssets` 这个根属性。
+      // 官方要求「对端对象的属性应设置为 undefined（资产类型则是各字段空字符串）」——
+      // 数组型属性用**空数组**等价表达"我这里是空的，等你覆盖"。
+      // 关闭时**不声明** ⇒ 对端对象形状与旧版逐字节一致。
+      if (SKIN_ASSET_TRANSFER_ENABLED) {
+        const noSkinAssets: commonType.Assets = [];
+        empty.skinAssets = noSkinAssets;
+      }
       const obj = distributedDataObject.create(ctx, empty);
       ContinueBridge.dstObject = obj;
       // ② 先注册监听
@@ -607,6 +696,13 @@ export class ContinueBridge {
     const obj = ContinueBridge.dstObject;
     if (obj === null) {
       return;
+    }
+    // 缺口 A：皮肤素材**先**落地（书文件缺失时也要尽量把皮肤恢复到位）
+    try {
+      ContinueBridge.stageSkinAssets(ctx, obj['skinAssets'] as commonType.Assets);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'onAssetRestored: stage skin assets failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
     }
     try {
       const asset = obj['bookAsset'] as commonType.Asset;
@@ -651,6 +747,119 @@ export class ContinueBridge {
     }
     ContinueBridge.dstObject = null;
     AppStorage.setOrCreate(ContinueBridge.KEY_ASSET_PATH, '');
+    AppStorage.setOrCreate(ContinueBridge.KEY_SKIN_ASSETS, '');
+  }
+
+  /**
+   * 对端（缺口 A）：把同步过来的皮肤素材落成本机文件，并记 `传输名 → 绝对路径` 映射。
+   *
+   * 落点与主题面板「相册导入」同源（`filesDir/skins/custom/lib`）⇒ `SkinContinuity.apply`
+   * 写回 `customPath = file:// + 绝对路径` 后，渲染侧 `selToSlot` 直接可用，不需要第二套路径规则。
+   * 任何一步失败只跳过该图（该元素随后由 `apply` 走降级），**不阻断**书文件恢复。
+   */
+  private static stageSkinAssets(ctx: common.UIAbilityContext,
+    assets: commonType.Assets | undefined): void {
+    if (!SKIN_ASSET_TRANSFER_ENABLED || assets === undefined || assets === null
+      || assets.length === 0) {
+      return;
+    }
+    const dir: string = ctx.filesDir + ContinueBridge.SKIN_LIB_SUB;
+    try {
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'stageSkinAssets: mkdir failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const map = {} as Record<string, string>;
+    let ok: number = 0;
+    for (let i = 0; i < assets.length; i++) {
+      const a: commonType.Asset = assets[i];
+      if (a === undefined || a === null) {
+        continue;
+      }
+      let local: string = '';
+      try {
+        const p: string = a.path ?? '';
+        const u: string = a.uri ?? '';
+        if (p.length > 0 && fs.accessSync(p)) {
+          local = p;
+        } else if (u.length > 0) {
+          const q: string = u.startsWith('file://') ? u.substring('file://'.length) : u;
+          if (fs.accessSync(q)) {
+            local = q;
+          }
+        }
+      } catch (e) {
+        local = '';
+      }
+      if (local.length === 0) {
+        hilog.warn(DOMAIN, TAG, 'stageSkinAssets: asset not readable (name=%{public}s)',
+          a.name ?? '');
+        continue;
+      }
+      const name: string = (a.name !== undefined && a.name.length > 0)
+        ? a.name : ContinueBridge.baseName(local);
+      if (name.length === 0) {
+        continue;
+      }
+      const dst: string = dir + '/' + name;
+      try {
+        fs.copyFileSync(local, dst);
+        map[name] = dst;
+        ok++;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'stageSkinAssets: copy failed %{public}s (err=%{public}s)',
+          name, e instanceof Error ? e.message : String(e));
+      }
+    }
+    AppStorage.setOrCreate(ContinueBridge.KEY_SKIN_ASSETS, JSON.stringify(map));
+    hilog.info(DOMAIN, TAG, 'stageSkinAssets: %{public}d/%{public}d ready', ok, assets.length);
+  }
+
+  /**
+   * 目标端（缺口 A）：按**传输名**取已落地素材的绝对路径（'' = 没有 ⇒ 调用方降级）。
+   * 与 `stageSkinAssets()` 写侧成对，是这张映射表**唯一**的读入口。
+   */
+  static skinAssetPathOf(name: string): string {
+    if (name.length === 0) {
+      return '';
+    }
+    const raw: string = AppStorage.get<string>(ContinueBridge.KEY_SKIN_ASSETS) ?? '';
+    if (raw.length === 0) {
+      return '';
+    }
+    try {
+      const map = JSON.parse(raw) as Record<string, string>;
+      if (map === undefined || map === null) {
+        return '';
+      }
+      const v: string | undefined = map[name];
+      return (v === undefined || v === null) ? '' : v;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /**
+   * 目标端（缺口 A）：素材是否已经落地（映射表非空）。
+   * `Index.continueOpenReader` 的等待闸门用它判断"要不要再等一会儿"。
+   */
+  static skinAssetsReady(): boolean {
+    const raw: string = AppStorage.get<string>(ContinueBridge.KEY_SKIN_ASSETS) ?? '';
+    return raw.length > 0 && raw !== '{}';
+  }
+
+  /** 取文件名（剥 `file://` 前缀与目录） */
+  private static baseName(filePath: string): string {
+    let p: string = filePath;
+    if (p.startsWith('file://')) {
+      p = p.substring('file://'.length);
+    }
+    const i: number = p.lastIndexOf('/');
+    return i >= 0 ? p.substring(i + 1) : p;
   }
 
   /**

@@ -769,6 +769,12 @@ struct Main {
   @State continueReceiving: boolean = false
   /** 本 Index 实例是否已处理过接续（容器重建后新实例会重置为 false，可再处理一次） */
   private continueHandled: boolean = false
+  /**
+   * 皮肤自定义素材（缺口 A）的等待计数：payload 带了素材但 DDO 还没 restored 时，
+   * 短暂轮询等待再对齐（书已在本地时不会经过 `waitAssetPath` 那条路，见使用点注释）。
+   * 上限 10 × 120ms = 1.2s，超时就按"本机没有该素材"降级，绝不无限等。
+   */
+  private skinWaitTries: number = 0
 
   /**
    * 消费一次接续数据 ⇒ 打开对应书籍并落到接续位置。
@@ -910,6 +916,22 @@ struct Main {
    * 持久位 —— 那条历史事故见 `applyContinueLayout` 注释（写成 JSON 字符串 ⇒ 进书黑屏）。
    */
   private continueOpenReader(p: ContinuePayload, book: Books): void {
+    // ── 缺口 A（2026-11-13）：自定义素材的等待闸门 ────────────────────────────
+    // payload 声明带了相册素材（`cust` 非空）但本机还没落地（DDO 未 restored）时，
+    // 先等再对齐：否则会把"还没到"当成"本机没有"，把元素降级成默认外观。
+    // 为什么只在书已在本地时才可能遇到：缺书走 `waitAssetPath` 轮询，而素材落地与
+    // 书 Asset 在**同一个 restored 回调**里（素材在前）⇒ 那条路天然有序。
+    const wantCust: number = SkinContinuity.pendingCustCount(p.skin)
+    if (wantCust > 0 && !ContinueBridge.skinAssetsReady() && this.skinWaitTries < 10) {
+      this.skinWaitTries++
+      hilog.info(0x0000, 'ContinueIdx',
+        'skin: waiting custom assets count=%{public}d try=%{public}d',
+        wantCust, this.skinWaitTries)
+      setTimeout((): void => {
+        this.continueOpenReader(p, book)
+      }, 120)
+      return
+    }
     // ── 皮肤对齐（2026-11-09 用户口径：接续必须外观一致）─────────────────────
     // 算法（`SkinContinuity.align`，单一通路）：
     //   ① 目标机算本地签名 → 与源端签名比：
@@ -917,11 +939,18 @@ struct Main {
     //        · 不一致 ⇒ 整表对齐（源端有的写上、源端"无"的清掉），**再算一次签名复核**；
     //   ② 无论哪种结果，接续参数用完即丢 —— 本方法末尾 `clearPending()` 把整份 payload
     //      （含皮肤/书签字段）一次性清空，不保留任何中间键。
+    //   ③ 2026-11-13 缺口 D：目标端重建不出来的元素已由 `align()` 写回"无"（默认外观），
+    //      这里只负责**说出来**（日志 + 一次 toast），不允许"面板显示选了、阅读页什么都没有"。
     // 必须在 push 之前：阅读页 `aboutToAppear` 只解析一次皮肤槽位，晚了首帧还是旧皮肤。
     const skinRes: SkinAlignResult = SkinContinuity.align(p.skin, p.skinSig);
     hilog.info(0x0000, 'ContinueIdx',
-      'skin: status=%{public}s sig %{public}s -> %{public}s (sent=%{public}s)',
-      skinRes.status, skinRes.before, skinRes.after, p.skinSig)
+      'skin: status=%{public}s sig %{public}s -> %{public}s (sent=%{public}s) degraded=%{public}d',
+      skinRes.status, skinRes.before, skinRes.after, p.skinSig, skinRes.degraded.length)
+    if (skinRes.degraded.length > 0) {
+      hilog.warn(0x0000, 'ContinueIdx', 'skin: degraded keys=%{public}s',
+        skinRes.degraded.join(','))
+      showMessage('部分皮肤素材本机没有，已回落默认外观')
+    }
     const rp: ReaderRouteParam = {
       bookData: book,
       continueSpine: p.spineIndex,

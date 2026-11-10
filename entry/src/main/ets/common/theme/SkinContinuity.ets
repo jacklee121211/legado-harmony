@@ -34,15 +34,34 @@
  * 先归一化成**显式顺序的规范串**（`canonical()`），再对它取 32 位多项式哈希
  * （double 精度内无溢出，不用 `Math.imul`，避免运行时不支持）。
  *
+ * ══════════════════════════════════════════════════════════════════════════
+ * 四、2026-11-13 补齐的四处缺口（用户要求"四条全补"）
+ * ══════════════════════════════════════════════════════════════════════════
+ *   A. 相册导入素材过不了河 ⇒ 改走**资产通道**（`SkinCore.SKIN_ASSET_TRANSFER_ENABLED`，
+ *      **默认关**；源端把正在使用的图拷进 `distributedFilesDir` 作 DDO 的 `skinAssets`，
+ *      对端落地到 `filesDir/skins/custom/lib` 后按 `cust[{k,n}]` 写回 `customPath`）。
+ *   B. 信息窗门禁不在包里 ⇒ `iw`（`SET_INFO_WIN`）。**三态**：-1 = 未携带（不动对端），
+ *      0/1 = 对齐到源端。对端写值走与设置页同一个**总线双写**
+ *      （`PreferencesUtil.putSync` + `AppStorage.setOrCreate`，先例 `EntryAbility.ets:508-509`）。
+ *   C. 外观状态旗不在包里 ⇒ `st`（`readerSkinStateCustom`）。三态同上；**必须在所有 setter
+ *      之后写**（前面每个 setter 都会 `touchCustom()` 把旗子翻成 '1'）。
+ *   D. 目标端缺包/缺 key ⇒ **逐元素降级**：重建不出的元素写回"无"（= 默认外观），
+ *      key 收进 `SkinAlignResult.degraded` 交给 `Index` 记日志 + 提示，不静默消失。
+ *   ⚠️ `iw` / `st` / `cust` **一律不进 `canonical()`**：签名格式与旧版逐字节一致
+ *      （跨版本仍能"一致即跳过"），三者单独比对（`iwSame` / `stSame` / `custSame`）。
+ *
  * 回退方式：删掉 `Index` 里 `SkinContinuity.align(...)` 那一处调用即完全退回
- * 「皮肤不随接续」（源端仍会带字段，但对端不消费，无副作用）。
+ * 「皮肤不随接续」（源端仍会带字段，但对端不消费，无副作用）；分项回退见规范 §7.1。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PreferencesUtil } from '@pura/harmony-utils';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import MySetConstants from '../constants/MySetConstants';
+import { ContinueBridge } from '../utils/ContinueBridge';
 import { SkinElemBorder, SkinElemSel, SkinElemSize, SkinStore,
   SKIN_BORDER_DEFAULT } from './SkinStore';
-import { SkinElementKey, SkinSlice, SKIN_BORDER_STYLE_DASHED } from './SkinCore';
+import { SkinAssetType, SkinElementKey, SkinSlice, SKIN_ASSET_TRANSFER_ENABLED,
+  SKIN_BORDER_STYLE_DASHED } from './SkinCore';
 
 const TAG: string = 'SkinCont';
 const DOMAIN: number = 0x0000;
@@ -92,6 +111,18 @@ export interface SkinPortableElem {
 }
 
 /**
+ * 自定义素材（相册导入）的**传输条目**（2026-11-13 缺口 A）。
+ * 只在启用资产通道（`SKIN_ASSET_TRANSFER_ENABLED`）时出现；不参与签名 ——
+ * 素材落到对端后会**换新文件名**，若进签名会永久"不一致"。
+ */
+export interface SkinPortableCust {
+  /** 元素 key（`SYNC_KEYS` 之一） */
+  k: string;
+  /** 传输文件名（= `Asset.name`；对端在落地目录里按此名查找） */
+  n: string;
+}
+
+/**
  * 信息窗·边框的可迁移状态（2026-11-10 快照 v2 新增）：**配置型**元素（无素材选择），
  * 整套配置 + 图层/微调/尺寸一并带走。
  */
@@ -131,6 +162,18 @@ export interface SkinPortable {
   leanS: number;
   /** 信息窗·边框整套（2026-11-10 v2 新增；v1 快照无此字段 ⇒ 对端对齐为「关」） */
   bd: SkinPortableBorder | null;
+  /**
+   * 信息窗总开关（`SET_INFO_WIN`，2026-11-13 缺口 B 新增）：**-1 = 未携带（不动对端）**，
+   * 0 = 关，1 = 开。老版本源端没有该字段 ⇒ 解析为 -1，对端保持自己的设置。
+   * 为什么要带：信息窗三组皮肤（传统/边框/跃显）渲染被它硬门禁
+   * （`ReaderPage3.resolveSkinSlots` 的 `if (this.infoWinOn)`）⇒ 不对齐就会出现
+   * "皮肤包带过去了、素材却整组不显示"。
+   */
+  iw: number;
+  /** 外观状态旗（`readerSkinStateCustom`，2026-11-13 缺口 C）：-1 = 未携带 / 0 = 默认外观 / 1 = 自定义外观 */
+  st: number;
+  /** 自定义素材传输表（缺口 A；空 = 没有或未启用资产通道；不参与签名） */
+  cust: SkinPortableCust[];
   /** 逐元素状态（顺序 = SYNC_KEYS） */
   elems: SkinPortableElem[];
 }
@@ -143,6 +186,11 @@ export interface SkinAlignResult {
   before: string;
   /** 目标机对齐**之后**的签名（复核用） */
   after: string;
+  /**
+   * 目标端**重建不出来**的元素 key（2026-11-13 缺口 D）：包不存在 / 包里没这个 key /
+   * 自定义素材没收到 ⇒ 已写回"无"（= 默认外观），调用方据此记日志 + 提示用户。
+   */
+  degraded: string[];
 }
 
 export class SkinContinuity {
@@ -172,9 +220,102 @@ export class SkinContinuity {
       leanX: SkinStore.elemPosX(SkinElementKey.INFOBAR_LEAN),
       leanS: SkinStore.elemScale(SkinElementKey.INFOBAR_LEAN),
       bd: SkinContinuity.readBorder(),
+      // ── 2026-11-13 补齐的三项（都不进签名，见文件头 §四）────────────────────
+      iw: (PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean) ? 1 : 0,
+      st: SkinStore.isCustomState() ? 1 : 0,
+      cust: SkinContinuity.collectCust(),
       elems: elems
     };
     return out;
+  }
+
+  /**
+   * 采集"正在使用"的自定义素材（缺口 A）：只收 6 个元素**当前选中**的相册图，
+   * 素材库里没用上的不传（用户口径：只保证"看到的一致"）。
+   * 未启用资产通道 ⇒ 返回空（与旧行为逐字节一致）。
+   */
+  private static collectCust(): SkinPortableCust[] {
+    const out: SkinPortableCust[] = [];
+    if (!SKIN_ASSET_TRANSFER_ENABLED) {
+      return out;
+    }
+    for (let i = 0; i < SYNC_KEYS.length; i++) {
+      const sel: SkinElemSel | null = SkinStore.elemSel(SYNC_KEYS[i]);
+      if (sel === null || sel === undefined) {
+        continue;
+      }
+      const p: string = sel.customPath ?? '';
+      if (p.length === 0) {
+        continue;
+      }
+      const n: string = SkinContinuity.baseName(p);
+      if (n.length === 0) {
+        continue;
+      }
+      out.push({ k: SYNC_KEYS[i], n: n });
+    }
+    return out;
+  }
+
+  /**
+   * 源端（`EntryAbility.onContinue` 调用）：当前正在使用的自定义素材**绝对路径**列表
+   * （已去重、已剔除不存在的文件）。未启用资产通道 ⇒ 空数组。
+   */
+  static customPathsInUse(): string[] {
+    const out: string[] = [];
+    if (!SKIN_ASSET_TRANSFER_ENABLED) {
+      return out;
+    }
+    const cust: SkinPortableCust[] = SkinContinuity.collectCust();
+    for (let i = 0; i < cust.length; i++) {
+      const sel: SkinElemSel | null = SkinStore.elemSel(cust[i].k);
+      const p: string = sel?.customPath ?? '';
+      const abs: string = p.startsWith('file://') ? p.substring('file://'.length) : p;
+      if (abs.length === 0 || out.indexOf(abs) >= 0) {
+        continue;
+      }
+      try {
+        if (!fs.accessSync(abs)) {
+          continue;
+        }
+      } catch (e) {
+        continue;
+      }
+      out.push(abs);
+    }
+    return out;
+  }
+
+  /**
+   * 只看载荷里"带了几个自定义素材"（缺口 A 的等待闸门用，`Index.continueOpenReader`）。
+   * 只做一次轻量 JSON 解析、不校验其余字段（真正的严格校验在 `parse()`）；
+   * 任何异常 ⇒ 0（= 不等，按常规对齐走）。
+   */
+  static pendingCustCount(json: string): number {
+    if (!SKIN_ASSET_TRANSFER_ENABLED || json.length === 0) {
+      return 0;
+    }
+    try {
+      const raw = JSON.parse(json) as SkinPortable;
+      if (raw === null || raw === undefined) {
+        return 0;
+      }
+      const arr: SkinPortableCust[] | undefined = raw.cust;
+      return (arr === undefined || arr === null) ? 0 : arr.length;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /** 取文件名（`file://` 前缀与目录一并剥掉；空串 = 非法路径） */
+  private static baseName(filePath: string): string {
+    let p: string = filePath;
+    if (p.startsWith('file://')) {
+      p = p.substring('file://'.length);
+    }
+    const i: number = p.lastIndexOf('/');
+    const n: string = i >= 0 ? p.substring(i + 1) : p;
+    return n;
   }
 
   /** 采集信息窗·边框（2026-11-10 v2）：配置 + 图层/微调/尺寸一并带走（颜色统一转小写进签名） */
@@ -233,6 +374,11 @@ export class SkinContinuity {
   /**
    * 归一化成**规范串**（字段顺序固定、元素顺序固定、无空白）。
    * 签名与"是否一致"的判定都只认这个串 ⇒ 不受 JSON 排版/字段序影响。
+   *
+   * ⚠️ 2026-11-13：`iw` / `st` / `cust` **刻意不进本串** —— 三者要么是"门禁/显示态"
+   * （不改变皮肤像素），要么带的是文件名（落地后会变），进签名会造成两点坏处：
+   * ① 与旧版本签名格式分叉 ⇒ 跨版本永远报"不一致"（丢掉"一致即跳过"的优化）；
+   * ② 自定义素材换名 ⇒ 两端签名永久不等。三者改在 `align()` 里单独比。
    */
   static canonical(p: SkinPortable): string {
     const parts: string[] = [];
@@ -374,6 +520,27 @@ export class SkinContinuity {
         };
       }
     }
+    // ── 2026-11-13 三项：缺省 = 未携带/空表 ⇒ 与旧版载荷逐字节兼容 ──────────────
+    const iwRaw: number = raw.iw === undefined || raw.iw === null ? -1 : SkinContinuity.num(raw.iw);
+    const iw: number = iwRaw < 0 ? -1 : (iwRaw >= 1 ? 1 : 0);
+    const stRaw: number = raw.st === undefined || raw.st === null ? -1 : SkinContinuity.num(raw.st);
+    const st: number = stRaw < 0 ? -1 : (stRaw >= 1 ? 1 : 0);
+    const cust: SkinPortableCust[] = [];
+    if (raw.cust !== undefined && raw.cust !== null) {
+      for (let i = 0; i < raw.cust.length; i++) {
+        const c: SkinPortableCust = raw.cust[i];
+        if (c === undefined || c === null) {
+          continue;
+        }
+        const k: string = typeof c.k === 'string' ? c.k : '';
+        const n: string = typeof c.n === 'string' ? c.n : '';
+        // 未知元素 / 空名 ⇒ 丢该条，**不阻断整包**（与 elems 的宽松口径一致）
+        if (k.length === 0 || n.length === 0 || SYNC_KEYS.indexOf(k) < 0) {
+          continue;
+        }
+        cust.push({ k: k, n: n });
+      }
+    }
     const out: SkinPortable = {
       v: SkinContinuity.num(raw.v),
       on: raw.on === true,
@@ -382,6 +549,9 @@ export class SkinContinuity {
       leanX: leanX,
       leanS: leanS,
       bd: bd,
+      iw: iw,
+      st: st,
+      cust: cust,
       elems: SkinContinuity.sortByKeys(elems)
     };
     return out;
@@ -397,59 +567,119 @@ export class SkinContinuity {
    * @param remoteSig 源端签名（空串 = 源端没算，退化为"只比 JSON"）
    */
   static align(json: string, remoteSig: string): SkinAlignResult {
-    const before: string = SkinContinuity.localSignature();
+    // 本地快照只采一次：before 签名与 iw/st 比对共用，避免两次采集之间状态漂移
+    const local: SkinPortable = SkinContinuity.snapshot();
+    const before: string = SkinContinuity.signature(local);
     if (json.length === 0) {
       hilog.info(DOMAIN, TAG, 'align: none (source carried no skin), local=%{public}s', before);
-      const skip: SkinAlignResult = { status: 'none', before: before, after: before };
+      const skip: SkinAlignResult = { status: 'none', before: before, after: before, degraded: [] };
       return skip;
     }
     const remote: SkinPortable | null = SkinContinuity.parse(json);
     if (remote === null) {
       hilog.warn(DOMAIN, TAG, 'align: bad payload, keep local (local=%{public}s)', before);
-      const bad: SkinAlignResult = { status: 'bad', before: before, after: before };
+      const bad: SkinAlignResult = { status: 'bad', before: before, after: before, degraded: [] };
       return bad;
     }
     const remoteReal: string = SkinContinuity.signature(remote);
-    if (before === remoteReal) {
+    // ② 三项"不进签名"的状态单独比：-1/空表 = 源端没带 ⇒ 视为一致（不打扰对端现状）。
+    //    自定义素材无法比身份（落地会换名）⇒ 源端带了就必须应用。
+    //    信息窗门禁只有"载荷确实用了信息窗家族素材"时才算差异（与 apply 的范围闸门同源）。
+    const iwSame: boolean = remote.iw < 0 || !SkinContinuity.touchesInfoBar(remote)
+      || remote.iw === local.iw;
+    const stSame: boolean = remote.st < 0 || remote.st === local.st;
+    const custSame: boolean = remote.cust.length === 0;
+    if (before === remoteReal && iwSame && stSame && custSame) {
       // ① 一致 ⇒ **一个键都不写**（不冗余）。清理交给调用方的 clearPending。
       hilog.info(DOMAIN, TAG, 'align: SAME, nothing written (sig=%{public}s)', before);
-      const same: SkinAlignResult = { status: 'same', before: before, after: before };
+      const same: SkinAlignResult = { status: 'same', before: before, after: before, degraded: [] };
       return same;
     }
-    SkinContinuity.apply(remote);
+    const degraded: string[] = SkinContinuity.apply(remote);
     const after: string = SkinContinuity.localSignature();
     const ok: boolean = after === remoteReal;
     hilog.info(DOMAIN, TAG,
-      'align: APPLIED verify=%{public}s before=%{public}s remote=%{public}s(sent=%{public}s) after=%{public}s',
-      ok ? 'ok' : 'MISMATCH', before, remoteReal, remoteSig, after);
-    const res: SkinAlignResult = { status: ok ? 'applied' : 'mismatch', before: before, after: after };
+      'align: APPLIED verify=%{public}s before=%{public}s remote=%{public}s(sent=%{public}s) after=%{public}s iw=%{public}d st=%{public}d cust=%{public}d degraded=%{public}d',
+      ok ? 'ok' : 'MISMATCH', before, remoteReal, remoteSig, after,
+      remote.iw, remote.st, remote.cust.length, degraded.length);
+    const res: SkinAlignResult = {
+      status: ok ? 'applied' : 'mismatch', before: before, after: after, degraded: degraded
+    };
     return res;
   }
 
-  /** 整表对齐（源端有的写上、源端没有的清掉）—— 只在 `align()` 判定"不一致"后调用 */
-  private static apply(p: SkinPortable): void {
-    // ① 三个呈现开关
+  /**
+   * 整表对齐（源端有的写上、源端没有的清掉）—— 只在 `align()` 判定"不一致"后调用。
+   * @returns 目标端重建不出来的元素 key（已写回"无"= 默认外观；缺口 D）
+   */
+  private static apply(p: SkinPortable): string[] {
+    const degraded: string[] = [];
+    // ① 自定义素材（2026-11-13，缺口 A；资产通道）：**最先**写选择，
+    //    后面逐元素循环要跳过这些 key（否则会被"无"覆盖）。
+    const custKeys: string[] = [];
+    for (let i = 0; i < p.cust.length; i++) {
+      const c: SkinPortableCust = p.cust[i];
+      custKeys.push(c.k);
+      const path: string = ContinueBridge.skinAssetPathOf(c.n);
+      if (path.length === 0) {
+        // 没收到文件（通道未启用 / 传输失败 / 已被清理）⇒ 该元素回落"无"，并上报降级
+        SkinStore.setElemSel(c.k, null);
+        degraded.push(c.k);
+        hilog.warn(DOMAIN, TAG, 'apply: custom asset missing %{public}s (name=%{public}s)', c.k, c.n);
+        continue;
+      }
+      const uri: string = path.startsWith('file://') ? path : ('file://' + path);
+      SkinStore.setElemSel(c.k, {
+        key: c.k, type: SkinAssetType.IMAGE, customPath: uri
+      });
+      // 与面板导入同一落点：补进素材库（满则不加，不阻断对齐）
+      if (!SkinStore.customLibFull(c.k)) {
+        const lib: string[] = SkinStore.customLib(c.k);
+        let dup: boolean = false;
+        for (let j = 0; j < lib.length; j++) {
+          if (lib[j] === uri) {
+            dup = true;
+            break;
+          }
+        }
+        if (!dup) {
+          SkinStore.addCustomLib(c.k, uri);
+        }
+      }
+    }
+    // ② 三个呈现开关
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, p.on);
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_TILE, p.tile);
     PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_LEAN_POS, p.lean);
-    // ② 跃显横向位置 + 大小（v2 字段；v1 快照 parse 归一为默认 50 居中 / 0 标准，两端观感一致）
+    // ③ 跃显横向位置 + 大小（v2 字段；v1 快照 parse 归一为默认 50 居中 / 0 标准，两端观感一致）
     SkinStore.setElemPosX(SkinElementKey.INFOBAR_LEAN, p.leanX);
     SkinStore.setElemScale(SkinElementKey.INFOBAR_LEAN, p.leanS);
-    // ③ 逐元素：选择 + 图层 + 微调 + 尺寸（全部走 SkinStore 的唯一写入口）
+    // ④ 逐元素：选择 + 图层 + 微调 + 尺寸（全部走 SkinStore 的唯一写入口）
     for (let i = 0; i < p.elems.length; i++) {
       const e: SkinPortableElem = p.elems[i];
-      if (e.has) {
-        const sel: SkinElemSel = {
-          key: e.k,
-          type: e.t,
-          asset: e.a.length > 0 ? e.a : undefined,
-          sourcePack: e.sp.length > 0 ? e.sp : undefined,
-          color: e.co.length > 0 ? e.co : undefined,
-          colorEnd: e.ce.length > 0 ? e.ce : undefined,
-          slice: SkinContinuity.sliceOf(e)
-        };
-        SkinStore.setElemSel(e.k, sel);
-      } else {
+      const isCust: boolean = custKeys.indexOf(e.k) >= 0;
+      if (e.has && !isCust) {
+        // 缺口 D：目标端 rebuild 不出来（包不存在 / 包里没这个 key）⇒ 写回"无"（= 默认外观），
+        // 并收进 degraded 让调用方提示 —— 不许"面板显示选了、阅读页什么都没有"。
+        if (e.sp.length > 0 && !SkinStore.packHasSlot(e.sp, e.k)) {
+          SkinStore.setElemSel(e.k, null);
+          degraded.push(e.k);
+          hilog.warn(DOMAIN, TAG,
+            'apply: pack/slot missing %{public}s (pack=%{public}s), degrade to default',
+            e.k, e.sp);
+        } else {
+          const sel: SkinElemSel = {
+            key: e.k,
+            type: e.t,
+            asset: e.a.length > 0 ? e.a : undefined,
+            sourcePack: e.sp.length > 0 ? e.sp : undefined,
+            color: e.co.length > 0 ? e.co : undefined,
+            colorEnd: e.ce.length > 0 ? e.ce : undefined,
+            slice: SkinContinuity.sliceOf(e)
+          };
+          SkinStore.setElemSel(e.k, sel);
+        }
+      } else if (!isCust) {
         // 源端这个元素是「无」⇒ 目标机也必须「无」，否则两边观感不同
         SkinStore.setElemSel(e.k, null);
       }
@@ -457,7 +687,7 @@ export class SkinContinuity {
       SkinStore.setElemOffsetY(e.k, e.y);
       SkinStore.setElemSize(e.k, e.dw, e.dh);
     }
-    // ④ 信息窗·边框（v2 字段；配置型元素，不走 elems）：
+    // ⑤ 信息窗·边框（v2 字段；配置型元素，不走 elems）：
     //    源端关/无（bd = null 或 on=false）⇒ 对端也对齐为「关」+ 参数归默认，保证观感一致；
     //    源端开 ⇒ 整套配置 + 图层/微调/尺寸照搬。
     const d: SkinElemBorder = SKIN_BORDER_DEFAULT;
@@ -476,6 +706,27 @@ export class SkinContinuity {
       SkinStore.setElemOffsetY(SkinElementKey.INFOBAR_BORDER, 0);
       SkinStore.setElemSize(SkinElementKey.INFOBAR_BORDER, 0, 0);
     }
+    // ⑥ 信息窗门禁（2026-11-13，缺口 B）：只在源端携带时对齐（-1 = 老版本源端 ⇒ 保持对端现状）。
+    //    ⚠️ 再收一道"范围闸门"：只有载荷里**确有信息窗家族素材**（底板/跃显/边框开）时才动
+    //    对端的 `SET_INFO_WIN` —— 纯留白带/阅读区框的皮肤与信息窗无关，不该顺手改人家的设置。
+    //    写值走**与设置页同一条总线**：Preferences 真源 + AppStorage 广播（先例 EntryAbility:508-509），
+    //    否则设置页/主题面板当场看到的是旧值。
+    if (p.iw >= 0 && SkinContinuity.touchesInfoBar(p)) {
+      const cur: boolean = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN, true) as boolean;
+      const want: boolean = p.iw === 1;
+      if (cur !== want) {
+        PreferencesUtil.putSync(MySetConstants.SET_INFO_WIN, want);
+        AppStorage.setOrCreate<boolean>(MySetConstants.SET_INFO_WIN, want);
+        hilog.info(DOMAIN, TAG, 'apply: infoWin %{public}s -> %{public}s',
+          String(cur), String(want));
+      }
+    }
+    // ⑦ 外观状态旗（2026-11-13，缺口 C）：**必须最后写** —— 上面每个 setter 都会
+    //    `touchCustom()` 把旗子翻成 '1'，先写会被覆盖（面板"默认外观"口径的单点写回）。
+    if (p.st >= 0) {
+      SkinStore.setCustomState(p.st === 1);
+    }
+    return degraded;
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -484,6 +735,25 @@ export class SkinContinuity {
 
   private static skinOn(): boolean {
     return PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_ON, false) as boolean;
+  }
+
+  /**
+   * 载荷是否"用到信息窗家族"（底板 / 跃显 / 边框开）—— 决定信息窗门禁要不要对齐。
+   * 与 `ReaderPage3.resolveSkinSlots()` 的渲染门禁同源（那三组被 `infoWinOn` 硬门禁）；
+   * 只画留白带/阅读区框的皮肤与信息窗无关 ⇒ 不动对端的 `SET_INFO_WIN`（最小侵入）。
+   */
+  private static touchesInfoBar(p: SkinPortable): boolean {
+    for (let i = 0; i < p.elems.length; i++) {
+      const e: SkinPortableElem = p.elems[i];
+      if (!e.has) {
+        continue;
+      }
+      if (e.k === SkinElementKey.INFOBAR_BG_TOP || e.k === SkinElementKey.INFOBAR_BG_BOTTOM
+        || e.k === SkinElementKey.INFOBAR_LEAN) {
+        return true;
+      }
+    }
+    return p.bd !== null && p.bd !== undefined && p.bd.on;
   }
 
   private static num(v: number): number {
