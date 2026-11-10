@@ -509,14 +509,23 @@ export default struct MySetPage{
 
   /**
    * 「自定义按钮名称」组基础表（2026-11-09 隐私模式 P3，设计 §5）。
-   * 一行「隐私模式」：hideControl=true 只显示 rightText 当前名，点击弹输入框修改
+   * 一行「隐私模式」：只显示 rightText 当前名，**点击弹输入框改名**（不是进隐私域的入口；
+   * 进域入口只在书架「更多 → 隐私模式」，2026-11-11 用户当面确认口径）。
    * （`privacyTitle` 落盘 + AppStorage `privacyTitle` 广播，书架更多弹窗/隐私 chip 实时刷新）。
    * ⚠️ 行名与 FindSetRow：本行登记进 findSetRow 查询的三张基础表之外，走独立回填（见 aboutToAppear）。
+   * ⚠️⚠️ 2026-11-11 修真机问题：这行原来**少传了 `hideControl`**（它是构造函数的第 8 个参数），
+   *   于是 `hideControl` 落默认值 false ⇒ `SetListView` 按"开关行"画了一个 Toggle
+   *   （`SetListView.ets:86-87`：`showArrow=false` 且 `hideControl !== true` 就画 Toggle）
+   *   ⇒ 用户看到「右文字 隐私模式 + 一个开关」，误以为它是隐私模式入口（真机截图
+   *   `2026-11-11-privacy-crash/21-info-card-after.png`）。
+   *   现在补齐 `indent=false, hideControl=true`：只画右侧当前名（带下划线提示可点），与
+   *   「首页三段按钮排序」「信息窗位置」同款值行口径。
+   *   参数顺序：showArrow, value, toggleStatus, rightText, bottomText, storageName, indent, hideControl
    */
   @State privacyTitleText: string = '隐私模式'
   @State privacySetList: SetList[] = [
     new SetList(false, '隐私模式', false, this.privacyTitleText,
-      '点击修改书架「更多」弹窗与隐私模式页签显示的名称', 'privacyTitle'),
+      '点击修改书架「更多」弹窗与隐私模式页签显示的名称', 'privacyTitle', false, true),
   ]
   /** commonInputDialog 的 @Link 输入（隐私模式名称修改弹窗用） */
   @State privacyTitleInput: string = ''
