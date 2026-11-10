@@ -29,8 +29,13 @@ export class VipManager {
    *
    * 现在的取值顺序：`IapManager.queryPriceText()` 查 AGC 真价 → 查不到才用本常量。
    * ⇒ **改 AGC 价格时顺手同步这里**；它只兜底，不参与下单。
+   *
+   * ⚠️ 格式必须与 AGC 返回值**逐字符一致**：2026-11-11 真机实测（Mate 80 Pro Max，
+   *   大陆账号）AGC 返回的是 `¥19.90`（两位小数），hilog 原文：
+   *   `A00000/com.jk.reader/IAP: price from AGC: ¥19.90`
+   *   ⇒ 兜底也写两位小数，否则查询失败时会从 `¥19.90` 变成 `¥19.9`，字号 28 下肉眼可见。
    */
-  static readonly PRICE_FALLBACK: string = '¥19.9';
+  static readonly PRICE_FALLBACK: string = '¥19.90';
 
   /**
    * 价格牌数据源开关（**一键回退用**）：

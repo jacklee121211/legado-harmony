@@ -14,13 +14,13 @@ export interface VersionEntry {
 }
 
 /** 读不到 bundle 信息时的兜底版本号（与 app.json5 同源） */
-export const APP_VERSION_FALLBACK: string = 'V3.2.0'
+export const APP_VERSION_FALLBACK: string = 'V3.2.1'
 
 /** 更新日志（默认只含**当前版本**一条；-MaxVersions 调大才有多条历史） */
 export const VERSION_LOGS: VersionEntry[] = [
   {
-    version: 'V3.2.0',
-    date: '2026-11-06',
+    version: 'V3.2.1',
+    date: '2026-11-11',
     items: [
       'UI全面优化，引入鸿蒙7.0沉浸光感材质及特效，全新的动画机制',
       '完全精简的极致体验',
@@ -92,6 +92,7 @@ export const VERSION_LOGS: VersionEntry[] = [
       '「关于我们」新增「更新公告」入口，随时可以再看本版本的公告',
       '修复「无动画」翻页偶发整页黑屏、看不到正文的问题',
       '首次安装时公告会在您同意隐私声明之后再出现，不再被系统弹窗遮住',
+      '永久会员价格恢复为19.9元，已开通用户的权益不受影响',
     ]
   },
 ]
