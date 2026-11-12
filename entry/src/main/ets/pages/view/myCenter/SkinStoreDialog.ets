@@ -113,6 +113,8 @@ export struct SkinStoreDialog {
       return;
     }
     SkinStore.applyPresetPack(entry.id);
+    // 与面板选元素同一口径：确保「阅读皮肤」总开关打开，否则阅读页整层不渲染
+    SkinStore.ensureOn();
     this.tick++;
     this.toast((updating ? '已更新并应用：' : '已安装并应用：') + entry.name);
   }
@@ -120,6 +122,7 @@ export struct SkinStoreDialog {
   private applyPack(entry: CatalogSkin): void {
     Haptics.tap();
     SkinStore.applyPresetPack(entry.id);
+    SkinStore.ensureOn();
     this.tick++;
     this.toast('已应用：' + entry.name);
   }
@@ -165,6 +168,7 @@ export struct SkinStoreDialog {
       const nm: string = pack !== null ? pack.name : '';
       if (id.length > 0) {
         SkinStore.applyPresetPack(id);
+        SkinStore.ensureOn();
       }
       this.tick++;
       this.toast('已导入并应用：' + nm);

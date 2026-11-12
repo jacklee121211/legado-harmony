@@ -15,6 +15,9 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+// 「阅读皮肤」总开关读写（ensureOn 唯一写入口；键在 MySetConstants）
+import { PreferencesUtil } from '@pura/harmony-utils';
+import MySetConstants from '../constants/MySetConstants';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlice, SkinSlot,
   findDarkSlot, findSlot, SKIN_FORMAT_VERSION, SKIN_SOURCE_LOCAL,
   SKIN_BORDER_STYLE_SOLID, SKIN_BORDER_STYLE_DASHED,
@@ -519,6 +522,17 @@ export class SkinStore {
   }
 
   /**
+   * 打开「阅读皮肤」总开关（阅读页渲染门禁 `SET_READER_SKIN_ON`）。
+   *
+   * 2026-11-13 收口：以前只有面板私有的 `ensureOn()` 写它 ⇒ 从**主题库安装/应用**
+   * 或从素材库重应用时漏写，表现为"面板显示选了、阅读页什么都不显示"。
+   * 现在唯一写入口 = 本方法（面板、主题库弹窗都调它）；「默认外观」的关闸仍在面板里。
+   */
+  static ensureOn(): void {
+    PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, true);
+  }
+
+  /**
    * 参数表全部归零（2026-11-12「默认外观 = 全部重置」口径）：图层/微调/增高/横位/大小
    * 清空（缺 key = 各自默认值），边框整表清空（elemBorder 缺 key = 默认关）。
    * 不碰选择表（面板配合 applyPresetPack('') 清）、呈现开关与状态旗（面板收口写）。
@@ -939,7 +953,10 @@ export class SkinStore {
     if (pack === null) {
       return null;
     }
-    const slot: SkinSlot | null = dark ? findDarkSlot(pack, sel.key) : findSlot(pack, sel.key);
+    // ⚠️ 2026-11-13 修：旧实现 `dark ? findDarkSlot : findSlot` **没有回落** ——
+    // 没有 `dark` 段的包在深色档下整块渲染为 null（表现为"面板选了、阅读页什么都没有"）。
+    // 规范 §4.1 规则 2 要求：dark[key] → elements[key] → 默认，`resolve()` 就是这条链。
+    const slot: SkinSlot | null = SkinStore.resolve(pack, sel.key, dark);
     if (slot === null) {
       return null;
     }

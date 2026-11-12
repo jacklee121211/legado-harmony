@@ -1031,7 +1031,8 @@ export struct ReaderSkinPanel {
    * 选择了任何元素 = 自动开；「默认外观」= 自动关。键与阅读页门禁逻辑不变。
    */
   private ensureOn(): void {
-    PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_ON, true);
+    // 2026-11-13：写入口收口到 SkinStore.ensureOn（主题库安装/应用也走同一处）
+    SkinStore.ensureOn();
   }
 
   /** 对一组键写同一个选择（预制） */
