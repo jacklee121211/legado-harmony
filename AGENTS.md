@@ -1,6 +1,26 @@
-# 本项目工作规则（legado-harmony / Edge TTS 听书）
+# 本项目工作规则（喵阅 Miaoyue / com.jk.reader / Edge TTS 听书）
 
 > 这些是**硬门槛**，不是建议。违反 → 该条结论无效，必须重做。
+
+## -1. 命名口径（2026-11-13 用户当面纠正，最高优先）
+
+**产品名 = 喵阅**（bundleName `com.jk.reader`）。"legado / 开源阅读"是上游历史，**与本产品无关**，
+不得在回答、文档、注释、提交信息里把本项目称作 legado。
+
+为什么模型以前总叫错 —— 工程里有 **5 处 legado 历史痕迹**，都是工具链/路径，**不是产品名**：
+
+| # | 位置 | 现状 | 性质 |
+|---|---|---|---|
+| 1 | 工程目录 | `D:\Arkts\3.8.11\legado-harmonydsh` | 本地目录名（历史） |
+| 2 | git remote | `github.com/jacklee121211/legado-harmony.git` | 上游仓库名（历史） |
+| 3 | `oh-package.json5` | `"name": "legado"` | 历史包名（**待用户决定是否改**） |
+| 4 | CMake 构建产物目录 | `entry/.cxx/default/Legado/…` | DevEco 构建风味名（历史） |
+| 5 | 自动生成文件 | `compile_commands.json` 里全是上述路径 | 自动生成，改了也会再生 |
+
+⇒ 判断"这是什么产品"的**唯一依据**：`AppScope/app.json5` 的 `bundleName`（`com.jk.reader`）与
+`label`（`$string:app_name` = 喵阅）。看到 legado 一律当**路径历史**，不要复述成产品名。
+
+配套仓库：字体库 `jacklee1202/openfonts`；**主题库 `jacklee1202/openskins`**（App 内代码 `SkinCatalog.OWNER/REPO`）。
 
 ## 0. 最高优先级：禁止经验主义
 

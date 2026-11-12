@@ -98,11 +98,11 @@ interface CatalogCache {
 
 export class SkinCatalog {
   /**
-   * 仓库归属。**建库后改这里**（或按"字体库"同样的 owner）。
-   * 仓库内目录固定为 `packs/`（见文件头）。
+   * 仓库归属：**喵阅在线主题库**（GitCode）。改仓库先改这两行。
+   * 仓库结构见 `openskins` 仓库 README（packs/index.json + <id>_v<ver>.zip）。
    */
   static readonly OWNER: string = 'jacklee1202';
-  static readonly REPO: string = 'legado-skins';
+  static readonly REPO: string = 'openskins';
   private static readonly DIR: string = 'packs';
   private static readonly KEY: string = 'SkinCatalog';
   /**
