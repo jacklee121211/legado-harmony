@@ -482,6 +482,12 @@ export class ReaderSession {
       skin: skinJson,
       skinSig: skinSig,
       settings: settingsJson,
+      // 主题包元数据（2026-11-13 接续传包）：真正取值在 `ContinueBridge.fillWantParam`
+      // 里按"正在使用的下载包"现补（`SkinStore.localPackInUse()`），这里占位。
+      packId: '',
+      packVer: 0,
+      packSha: '',
+      packName: '',
       hasVisual: true,
       pdfPage: -1,
       pdfPageCount: 0,

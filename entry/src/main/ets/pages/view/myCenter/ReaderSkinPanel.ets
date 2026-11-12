@@ -33,6 +33,8 @@ import { pickerAvatar } from '../../../common/utils/photoViewPicker';
 import { DialogHost } from '../../../common/dialog/DialogHost';
 import { NightMode } from '../../../common/utils/NightMode';
 import { CropEditorDialog } from './CropEditorDialog';
+// 在线主题库弹窗（2026-11-13）：目录/下载/更新/删除/应用 + 从文件导入
+import { SkinStoreDialog } from './SkinStoreDialog';
 import MarkToolButton from '../../../componets/common/MarkToolButton';
 import { Books } from '../../../database/entities/Books';
 import { ReaderEntry } from '../../../common/reader/ReaderEntry';
@@ -615,6 +617,11 @@ export struct ReaderSkinPanel {
   @State skinTile: boolean = false
   /** 按元素选择表（原始 JSON；@StorageProp 驱动重渲染，选中态读 SkinStore.elemSel） */
   @StorageProp('readerSkinElemSel') selsRaw: string = '[]'
+  /**
+   * 在线主题库变更计数（2026-11-13）：下载/删除会改 `SkinStore.packs` 注册表，
+   * 但那不是可观察状态 ⇒ 关掉主题库弹窗后自增一次，把 chips 行 ForEach 的 key 顶掉重建。
+   */
+  @State packsVer: number = 0
   /**
    * 图层排布表（原始 JSON；@StorageProp 驱动重渲染）。
    * ⚠️ 2026-11-08 第二次踩坑后的统一规范：**渲染只许读观察串**（layerOf 等 helper 解析
@@ -1438,6 +1445,35 @@ export struct ReaderSkinPanel {
     }))
   }
 
+  /**
+   * 在线主题库（2026-11-13）：目录浏览 + 下载/更新/删除/应用。
+   * 弹窗内所有安装动作都走 `SkinInstaller` 单一通路；关闭后本面板的 chips 行因
+   * `SkinStore.visiblePacks()` 变化自然刷新（selsRaw 变了会重建）。
+   */
+  private openSkinStore(): void {
+    Haptics.tap();
+    DialogHost.open(new CustomDialogController({
+      builder: SkinStoreDialog({
+        onClose: (): void => {
+          DialogHost.closeCurrent()
+          // 下载/删除会改注册表 ⇒ 顶掉 chips 行 key 强制重建（注册表不是可观察状态）
+          this.packsVer++
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '92%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        DialogHost.closeCurrent()
+      }
+    }))
+  }
+
   private textColor(): string {
     return NightMode.isDarkSurface() ? 'rgba(248, 249, 250, 0.72)' : 'rgba(0, 0, 0, 0.62)';
   }
@@ -1755,7 +1791,7 @@ export struct ReaderSkinPanel {
                 this.applyPresetToGroup(def, pack)
               })
             }
-          }, (pack: SkinPack) => pack.id + '_' + this.selsRaw)
+          }, (pack: SkinPack) => pack.id + '_' + this.selsRaw + '_' + String(this.packsVer))
           this.selChip('自定义导入…', this.isCustomSel(def.keys), (): void => {
             this.importCustom(def)
           })
@@ -1937,6 +1973,32 @@ export struct ReaderSkinPanel {
         }
         .width('100%')
 
+        // ── 在线主题库（2026-11-13）：浏览/下载/更新/删除主题包 ────────────────────
+        // 装好的包会自动出现在下面各元素的 chips 行（同一份 `SkinStore.visiblePacks()`），
+        // 所以这里只做"入口"，不再造第二套应用逻辑。
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('在线主题库')
+              .fontSize(15)
+              .fontColor(this.textColor())
+            Text('下载官方主题包；装好后即可在下面按元素选用')
+              .fontSize(11)
+              .fontColor(this.subTextColor())
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Text('›')
+            .fontSize(20)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
+        .onClick((): void => {
+          this.openSkinStore()
+        })
+
         // ── 四元素独立选择 ──────────────────────────────────────────────────────
         // （预览入口 2026-11-12 改为右下角悬浮「预览」面包屑，见 build 尾部 overlay；
         //  原长条按钮删除——单一通路，不留第二个预览入口。）
@@ -1959,7 +2021,7 @@ export struct ReaderSkinPanel {
             this.groupSection(def, this.isLeanDef(def))
           }
         }, (def: SkinGroupDef) =>
-          def.title + '_' + this.selsRaw
+          def.title + '_' + this.selsRaw + '_' + String(this.packsVer)
           + (this.isInfoDef(def) ? '_' + String(this.infoWinOn) : '')
           + (this.isLeanDef(def) ? '_' + String(this.skinLeanPos) : '')
           // 2026-11-08 统一规范：key 拼**会驱动 UI 的**观察串（选择/图层/素材库）——

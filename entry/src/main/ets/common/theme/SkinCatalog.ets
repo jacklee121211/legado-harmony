@@ -1,0 +1,405 @@
+/**
+ * 主题库 · 远端目录（GitCode 仓库，2026-11-13；对标字体库 `ReaderFontCatalog`）。
+ *
+ * ── 仓库结构（P1 定稿，**扁平 packs/ 目录**）────────────────────────────────
+ *   https://gitcode.com/<owner>/<repo>/packs/
+ *     ├─ index.json                 # 目录：展示元数据 + 版本（人工/脚本维护）
+ *     ├─ <id>_v<ver>.zip            # 包体（manifest.json + 素材，zip 根目录）
+ *     ├─ <id>_preview.png           # 列表缩略图（可选）
+ *     └─ …
+ *   为什么扁平：目录 API `contents/packs` **一次调用**就能拿到所有文件名 + `download_url`，
+ *   不用每包一次请求（字库也是这个模式，`ReaderFontCatalog.ets:11-19`）。
+ *
+ * ── 取数口径（字库实测过的坑，直接沿用）─────────────────────────────────────
+ *   · 目录 API：`https://api.gitcode.com/api/v5/repos/<owner>/<repo>/contents/packs`
+ *   · **只信 API 返回的 `download_url`**（`raw.<host>/<owner>/<repo>/blobs/<sha>/<name>`）；
+ *     分支式直链（`/raw/main/...`）实测 403（`ReaderFontCatalog.ets:16-17`）；
+ *   · 内容版本 = `index.json` 里的 `version`；字节指纹 = `sha256`（git blob sha 是 SHA-1，
+ *     不能当 sha256 用 —— 所以**下载校验只认 index 里的 sha256**，缺了就不校验并记日志）。
+ *   · 缓存：`PreferencesUtil`（键 `SkinCatalog`）+ 5 分钟 TTL；刷新失败一律静默降级到缓存。
+ *
+ * ⚠️ 本文件与 `SkinStore/SkinInstaller` 的边界：
+ *   · 这里**只负责"拿到目录 + 下载字节到文件"**；
+ *   · 校验/解压/注册**一律走 `SkinInstaller.installZipFile()`**（单一通路，接续传包同一条）。
+ */
+import { http } from '@kit.NetworkKit';
+import { PreferencesUtil } from '@pura/harmony-utils';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { bundleManager } from '@kit.AbilityKit';
+import { SKIN_PACK_MAX_BYTES, SKIN_FORMAT_VERSION } from './SkinCore';
+import { fileIo as fs } from '@kit.CoreFileKit';
+
+const TAG: string = 'SkinCatalog';
+const DOMAIN: number = 0x0000;
+
+/** 一条可下载的主题包（目录项） */
+export interface CatalogSkin {
+  id: string;
+  name: string;
+  author: string;
+  /** 内容版本（更新检测：与本地已装包比） */
+  version: number;
+  formatVersion: number;
+  /** 最低 App versionCode（0 = 不限） */
+  minAppVersion: number;
+  /** 期望字节数（0 = 未知，仅展示） */
+  size: number;
+  /** zip 的 sha256（'' = 目录没给，跳过校验并记日志） */
+  sha256: string;
+  /** zip 直链（目录 API 的 download_url） */
+  url: string;
+  /** 预览图直链（'' = 没有） */
+  previewUrl: string;
+  previewColor: string;
+  tags: string;
+  changelog: string;
+  /** 包文件名（`<id>_v<ver>.zip`） */
+  file: string;
+}
+
+/** 目录 API 单项（只取用到的字段） */
+interface ContentsItem {
+  type: string;
+  name: string;
+  path: string;
+  download_url: string;
+  sha: string;
+  size?: number;
+}
+
+/** index.json 结构 */
+interface IndexFile {
+  schema: number;
+  packs: IndexPack[];
+}
+
+interface IndexPack {
+  id: string;
+  name: string;
+  author?: string;
+  version?: number;
+  formatVersion?: number;
+  minAppVersion?: number;
+  sha256?: string;
+  size?: number;
+  file?: string;
+  preview?: string;
+  previewColor?: string;
+  tags?: string;
+  changelog?: string;
+}
+
+/** 缓存结构 */
+interface CatalogCache {
+  updatedAt: number;
+  items: CatalogSkin[];
+}
+
+export class SkinCatalog {
+  /**
+   * 仓库归属。**建库后改这里**（或按"字体库"同样的 owner）。
+   * 仓库内目录固定为 `packs/`（见文件头）。
+   */
+  static readonly OWNER: string = 'jacklee1202';
+  static readonly REPO: string = 'legado-skins';
+  private static readonly DIR: string = 'packs';
+  private static readonly KEY: string = 'SkinCatalog';
+  /**
+   * ⚠️ 调试用：非空时用它替代 GitCode API 基址（本地 mock 服务器）。
+   * **提交进版本库时必须为空串** —— 生产只能走下面的 GitCode 地址。
+   */
+  private static readonly DEV_BASE: string = '';
+  /** 自动刷新间隔（与字库一致：5 分钟） */
+  private static readonly TTL_MS: number = 5 * 60 * 1000;
+
+  private static memo: CatalogSkin[] | null = null;
+  private static lastFailedReason: string = '';
+  private static inflight: Promise<CatalogSkin[]> | null = null;
+
+  /** 目录 API 地址（contents/packs） */
+  static contentsUrl(): string {
+    if (SkinCatalog.DEV_BASE.length > 0) {
+      return SkinCatalog.DEV_BASE + '/contents/packs';
+    }
+    return 'https://api.gitcode.com/api/v5/repos/' + SkinCatalog.OWNER + '/'
+      + SkinCatalog.REPO + '/contents/' + SkinCatalog.DIR;
+  }
+
+  /** 上一次刷新失败的具体原因（'' = 没失败；UI 直接展示） */
+  static lastFail(): string {
+    return SkinCatalog.lastFailedReason;
+  }
+
+  /** 读缓存（同步；冷启动先出列表，再后台刷新） */
+  static load(): CatalogSkin[] {
+    if (SkinCatalog.memo !== null) {
+      return SkinCatalog.memo;
+    }
+    let items: CatalogSkin[] = [];
+    try {
+      const raw: string = PreferencesUtil.getSync(SkinCatalog.KEY, '') as string;
+      if (raw.length > 0) {
+        const cache: CatalogCache = JSON.parse(raw) as CatalogCache;
+        if (cache !== null && cache !== undefined && cache.items !== undefined && cache.items !== null) {
+          items = cache.items;
+        }
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'load cache failed: %{public}s', String(e));
+    }
+    SkinCatalog.memo = items;
+    return items;
+  }
+
+  /** 距上次成功刷新超过 TTL 才联网（打开面板时调用） */
+  static refreshIfStale(): Promise<CatalogSkin[]> {
+    if (SkinCatalog.inflight !== null) {
+      return SkinCatalog.inflight;
+    }
+    let updatedAt: number = 0;
+    try {
+      const raw: string = PreferencesUtil.getSync(SkinCatalog.KEY, '') as string;
+      if (raw.length > 0) {
+        const cache: CatalogCache = JSON.parse(raw) as CatalogCache;
+        updatedAt = cache?.updatedAt ?? 0;
+      }
+    } catch (e) {
+      updatedAt = 0;
+    }
+    if (Date.now() - updatedAt < SkinCatalog.TTL_MS) {
+      const cached: CatalogSkin[] = SkinCatalog.load();
+      const p: Promise<CatalogSkin[]> = new Promise<CatalogSkin[]>((resolve) => {
+        resolve(cached);
+      });
+      return p;
+    }
+    return SkinCatalog.refreshNow();
+  }
+
+  /** 强制刷新（面板上的"刷新"按钮） */
+  static refreshNow(): Promise<CatalogSkin[]> {
+    if (SkinCatalog.inflight !== null) {
+      return SkinCatalog.inflight;
+    }
+    const task: Promise<CatalogSkin[]> = SkinCatalog.doRefresh();
+    SkinCatalog.inflight = task;
+    task.then((): void => {
+      SkinCatalog.inflight = null;
+    }).catch((): void => {
+      SkinCatalog.inflight = null;
+    });
+    return task;
+  }
+
+  private static async doRefresh(): Promise<CatalogSkin[]> {
+    SkinCatalog.lastFailedReason = '';
+    let listText: string = '';
+    try {
+      listText = await SkinCatalog.getText(SkinCatalog.contentsUrl());
+    } catch (e) {
+      SkinCatalog.lastFailedReason = SkinCatalog.reasonOf(e);
+      hilog.warn(DOMAIN, TAG, 'contents api failed: %{public}s', SkinCatalog.lastFailedReason);
+      return SkinCatalog.load();
+    }
+    let items: ContentsItem[] = [];
+    try {
+      items = JSON.parse(listText) as ContentsItem[];
+    } catch (e) {
+      SkinCatalog.lastFailedReason = '主题库目录格式异常';
+      return SkinCatalog.load();
+    }
+    if (items === null || items === undefined || items.length === 0) {
+      SkinCatalog.lastFailedReason = '主题库目录为空';
+      return SkinCatalog.load();
+    }
+    const urlOf = new Map<string, string>();
+    let indexUrl: string = '';
+    for (let i = 0; i < items.length; i++) {
+      const it: ContentsItem = items[i];
+      if (it === null || it === undefined || it.type !== 'file') {
+        continue;
+      }
+      urlOf.set(it.name, it.download_url);
+      if (it.name === 'index.json') {
+        indexUrl = it.download_url;
+      }
+    }
+    if (indexUrl.length === 0) {
+      SkinCatalog.lastFailedReason = '主题库缺少 packs/index.json';
+      return SkinCatalog.load();
+    }
+    let indexText: string = '';
+    try {
+      indexText = await SkinCatalog.getText(indexUrl);
+    } catch (e) {
+      SkinCatalog.lastFailedReason = '读取主题库清单失败';
+      return SkinCatalog.load();
+    }
+    let idx: IndexFile | null = null;
+    try {
+      idx = JSON.parse(indexText) as IndexFile;
+    } catch (e) {
+      SkinCatalog.lastFailedReason = '主题库清单格式异常';
+      return SkinCatalog.load();
+    }
+    if (idx === null || idx === undefined || idx.packs === undefined || idx.packs === null) {
+      SkinCatalog.lastFailedReason = '主题库清单为空';
+      return SkinCatalog.load();
+    }
+    const appCode: number = SkinCatalog.appVersionCode();
+    const out: CatalogSkin[] = [];
+    for (let i = 0; i < idx.packs.length; i++) {
+      const p: IndexPack = idx.packs[i];
+      if (p === null || p === undefined) {
+        continue;
+      }
+      const id: string = typeof p.id === 'string' ? p.id : '';
+      if (id.length === 0) {
+        continue;
+      }
+      const fv: number = p.formatVersion ?? SKIN_FORMAT_VERSION;
+      if (fv !== SKIN_FORMAT_VERSION) {
+        continue; // 协议不兼容：整条隐藏（不让用户下到装不上的包）
+      }
+      const minVer: number = p.minAppVersion ?? 0;
+      if (minVer > 0 && appCode > 0 && minVer > appCode) {
+        continue; // 需要更高版本客户端
+      }
+      const ver: number = p.version ?? 0;
+      const file: string = (p.file !== undefined && p.file !== '') ? p.file
+        : (id + '_v' + String(ver) + '.zip');
+      const url: string = urlOf.get(file) ?? '';
+      if (url.length === 0) {
+        hilog.warn(DOMAIN, TAG, 'skip %{public}s: zip not found in repo (%{public}s)', id, file);
+        continue;
+      }
+      const previewName: string = (p.preview !== undefined && p.preview !== '') ? p.preview : '';
+      const entry: CatalogSkin = {
+        id: id,
+        name: typeof p.name === 'string' ? p.name : id,
+        author: typeof p.author === 'string' ? p.author : '',
+        version: ver,
+        formatVersion: fv,
+        minAppVersion: minVer,
+        size: p.size ?? 0,
+        sha256: typeof p.sha256 === 'string' ? p.sha256 : '',
+        url: url,
+        previewUrl: previewName.length > 0 ? (urlOf.get(previewName) ?? '') : '',
+        previewColor: typeof p.previewColor === 'string' ? p.previewColor : '',
+        tags: typeof p.tags === 'string' ? p.tags : '',
+        changelog: typeof p.changelog === 'string' ? p.changelog : '',
+        file: file
+      };
+      out.push(entry);
+    }
+    SkinCatalog.memo = out;
+    try {
+      const cache: CatalogCache = { updatedAt: Date.now(), items: out };
+      PreferencesUtil.putSync(SkinCatalog.KEY, JSON.stringify(cache));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'save cache failed: %{public}s', String(e));
+    }
+    hilog.info(DOMAIN, TAG, 'catalog ok: %{public}d packs', out.length);
+    return out;
+  }
+
+  /**
+   * 下载 zip 到指定路径（覆盖写）。
+   * @returns true = 成功；false = 失败（原因见 `lastFail()`）
+   */
+  static async downloadToFile(url: string, dest: string): Promise<boolean> {
+    let req: http.HttpRequest | null = null;
+    try {
+      req = http.createHttp();
+      const resp: http.HttpResponse = await req.request(url, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: 15000,
+        readTimeout: 120000
+      });
+      if (resp.responseCode !== http.ResponseCode.OK) {
+        SkinCatalog.lastFailedReason = '下载失败（HTTP ' + String(resp.responseCode) + '）';
+        return false;
+      }
+      const data: ArrayBuffer = resp.result as ArrayBuffer;
+      if (data === undefined || data === null || data.byteLength <= 0) {
+        SkinCatalog.lastFailedReason = '下载内容为空';
+        return false;
+      }
+      if (data.byteLength > SKIN_PACK_MAX_BYTES) {
+        SkinCatalog.lastFailedReason = '主题包超过 50MB 上限';
+        return false;
+      }
+      const f = fs.openSync(dest, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(f.fd, data);
+      } finally {
+        fs.closeSync(f);
+      }
+      hilog.info(DOMAIN, TAG, 'downloaded: %{public}d bytes -> %{public}s', data.byteLength, dest);
+      return true;
+    } catch (e) {
+      SkinCatalog.lastFailedReason = SkinCatalog.reasonOf(e);
+      hilog.error(DOMAIN, TAG, 'download failed: %{public}s', SkinCatalog.lastFailedReason);
+      return false;
+    } finally {
+      if (req !== null) {
+        req.destroy();
+      }
+    }
+  }
+
+  // ── 内部：HTTP 取文本 ─────────────────────────────────────────────────────
+  private static async getText(url: string): Promise<string> {
+    let req: http.HttpRequest | null = null;
+    try {
+      req = http.createHttp();
+      const resp: http.HttpResponse = await req.request(url, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 15000,
+        readTimeout: 30000,
+        header: { 'Accept': 'application/json' } as Record<string, string>
+      });
+      if (resp.responseCode !== http.ResponseCode.OK) {
+        throw new Error('HTTP ' + String(resp.responseCode));
+      }
+      return resp.result as string;
+    } finally {
+      if (req !== null) {
+        req.destroy();
+      }
+    }
+  }
+
+  /** 把异常翻译成用户能看懂的原因（字库踩过"全塌缩成网络问题"的坑） */
+  private static reasonOf(e: Object | BusinessError): string {
+    const err: BusinessError = e as BusinessError;
+    const msg: string = err?.message ?? String(e);
+    const low: string = msg.toLowerCase();
+    if (low.indexOf('timeout') >= 0 || low.indexOf('timed out') >= 0) {
+      return '网络超时，请稍后重试';
+    }
+    if (low.indexOf('resolve') >= 0 || low.indexOf('dns') >= 0) {
+      return '域名解析失败，请检查网络';
+    }
+    if (low.indexOf('connect') >= 0) {
+      return '连接服务器失败，请检查网络';
+    }
+    return msg.length > 0 ? ('网络异常：' + msg) : '网络异常';
+  }
+
+  /** 本机 App versionCode（读不到 = 0，此时不做 minAppVersion 过滤） */
+  private static appVersionCode(): number {
+    try {
+      const info: bundleManager.BundleInfo =
+        bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      return info.versionCode;
+    } catch (e) {
+      return 0;
+    }
+  }
+}
+
+export default SkinCatalog;

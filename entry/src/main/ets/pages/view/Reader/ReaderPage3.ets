@@ -2193,6 +2193,15 @@ oAnimInitNode 配套） */
    * greater than or equal to the display boundary」，@since 7）；预制素材 = Fill（按规范画布设计）。
    */
   private skinImgFit(slot: SkinSlot): ImageFit {
+    // 2026-11-13 在线主题库：下载包/接续传包的素材在沙箱（file://）但**按规范画布整体拉伸**，
+    // 由 SkinStore.selToSlot 显式给出 fit；缺省仍按路径判据回落（自定义导入 ⇒ Cover）。
+    const f: string = slot.fit ?? '';
+    if (f === 'fill') {
+      return ImageFit.Fill;
+    }
+    if (f === 'cover') {
+      return ImageFit.Cover;
+    }
     return (slot.resolvedPath ?? '').startsWith('file://') ? ImageFit.Cover : ImageFit.Fill;
   }
 

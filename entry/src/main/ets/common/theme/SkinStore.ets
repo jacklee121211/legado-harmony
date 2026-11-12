@@ -14,8 +14,9 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlice, SkinSlot,
-  findDarkSlot, findSlot, SKIN_FORMAT_VERSION,
+  findDarkSlot, findSlot, SKIN_FORMAT_VERSION, SKIN_SOURCE_LOCAL,
   SKIN_BORDER_STYLE_SOLID, SKIN_BORDER_STYLE_DASHED,
   SKIN_BORDER_WIDTH_MIN_VP, SKIN_BORDER_WIDTH_MAX_VP,
   SKIN_BORDER_RADIUS_MIN_VP, SKIN_BORDER_RADIUS_MAX_VP } from './SkinCore';
@@ -135,6 +136,8 @@ export class SkinStore {
     if (context !== undefined && context !== null) {
       SkinStore.appContext = context;
       SkinStore.loadRawfilePacks();
+      // 在线主题库（2026-11-13）：把下载到沙箱的包一并注册（同步扫描，失败静默）
+      SkinStore.loadLocalPacks();
     }
   }
 
@@ -212,6 +215,166 @@ export class SkinStore {
 
   static listPacks(): SkinPack[] {
     return SkinStore.packs;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 在线主题库 · 沙箱包（2026-11-13）
+  //   结构与 rawfile 包**完全一致**（`manifest.json` + 素材），只是根目录在沙箱：
+  //   `<filesDir>/skins/<packId>/`；zip 副本留在 `<filesDir>/skins_zips/<id>_v<ver>.zip`
+  //   （接续传包直接复用副本，不重新压缩）。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 沙箱皮肤包根目录（'' = 尚未 init） */
+  static localRoot(): string {
+    const ctx: common.UIAbilityContext | null = SkinStore.appContext;
+    return ctx === null ? '' : ctx.filesDir + '/skins';
+  }
+
+  /** zip 副本目录（接续传包/重装用） */
+  static localZipRoot(): string {
+    const ctx: common.UIAbilityContext | null = SkinStore.appContext;
+    return ctx === null ? '' : ctx.filesDir + '/skins_zips';
+  }
+
+  /** 单个下载包的目录：`<filesDir>/skins/<id>` */
+  static localDir(packId: string): string {
+    return SkinStore.localRoot() + '/' + packId;
+  }
+
+  /** zip 副本路径：`<id>_v<version>.zip` */
+  static localZipPath(packId: string, version: number): string {
+    return SkinStore.localZipRoot() + '/' + packId + '_v' + String(version) + '.zip';
+  }
+
+  /**
+   * 启动时扫描沙箱包并注册（同步，失败静默）。
+   * 约定：`skins/<id>/manifest.json`，且**目录名必须等于 manifest.id**（防手滑改名导致路径对不上）。
+   */
+  static loadLocalPacks(): void {
+    const root: string = SkinStore.localRoot();
+    if (root.length === 0 || !fs.accessSync(root)) {
+      return;
+    }
+    let names: string[] = [];
+    try {
+      names = fs.listFileSync(root);
+    } catch (e) {
+      console.info('[SkinStore] local list failed: ' + String(e));
+      return;
+    }
+    for (let i = 0; i < names.length; i++) {
+      const dir: string = names[i];
+      if (dir.startsWith('.incoming') || dir.endsWith('.bak')) {
+        continue; // 安装中的临时目录 / 回滚备份
+      }
+      const mf: string = root + '/' + dir + '/manifest.json';
+      if (!fs.accessSync(mf)) {
+        continue;
+      }
+      try {
+        const pack: SkinPack = JSON.parse(fs.readTextSync(mf)) as SkinPack;
+        if (pack === null || pack === undefined || pack.id !== dir) {
+          console.info('[SkinStore] local pack skipped (id mismatch): ' + dir);
+          continue;
+        }
+        SkinStore.registerLocal(pack);
+      } catch (e) {
+        console.info('[SkinStore] local pack skipped: ' + dir + ' ' + String(e));
+      }
+    }
+  }
+
+  /**
+   * 注册下载包（`source = local`；同 id 旧版本直接替换）。
+   * ⚠️ 与内置包同 id 时**内置优先**（永不覆盖 rawfile 包），避免"下载包顶掉内置素材"。
+   */
+  static registerLocal(pack: SkinPack): void {
+    if (pack.formatVersion !== SKIN_FORMAT_VERSION) {
+      return;
+    }
+    pack.source = SKIN_SOURCE_LOCAL;
+    for (let i = SkinStore.packs.length - 1; i >= 0; i--) {
+      if (SkinStore.packs[i].id !== pack.id) {
+        continue;
+      }
+      if (SkinStore.packs[i].source !== SKIN_SOURCE_LOCAL) {
+        return; // 内置包占用该 id ⇒ 拒绝
+      }
+      SkinStore.packs.splice(i, 1);
+    }
+    SkinStore.packs.push(pack);
+  }
+
+  /** 已安装的下载包版本（未安装 = -1） */
+  static installedVersion(packId: string): number {
+    for (let i = 0; i < SkinStore.packs.length; i++) {
+      const p: SkinPack = SkinStore.packs[i];
+      if (p.id === packId && p.source === SKIN_SOURCE_LOCAL) {
+        return p.version ?? 0;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * 当前正在使用的**下载包**（接续传包用，2026-11-13）：
+   * 扫 6 个可选元素的 `sourcePack`，第一个指向 local 包的就是"正在用的主题包"。
+   * 内置包（rawfile）不算 —— 两端都有，不需要传。没有任何下载包在用 ⇒ null。
+   */
+  static localPackInUse(): SkinPack | null {
+    const keys: string[] = [
+      SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM, SkinElementKey.TEXT_FRAME,
+      SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM, SkinElementKey.INFOBAR_LEAN
+    ];
+    for (let i = 0; i < keys.length; i++) {
+      const sel: SkinElemSel | null = SkinStore.elemSel(keys[i]);
+      if (sel === null || sel.sourcePack === undefined || sel.sourcePack === '') {
+        continue;
+      }
+      const pack: SkinPack | null = SkinStore.activePackById(sel.sourcePack);
+      if (pack !== null && pack.source === SKIN_SOURCE_LOCAL) {
+        return pack;
+      }
+    }
+    return null;
+  }
+
+  /** 正在使用的下载包的 zip 副本路径（'' = 没有/文件不在） */
+  static zipOfInUse(): string {
+    const pack: SkinPack | null = SkinStore.localPackInUse();
+    if (pack === null) {
+      return '';
+    }
+    const p: string = SkinStore.localZipPath(pack.id, pack.version ?? 0);
+    return fs.accessSync(p) ? p : '';
+  }
+
+  /** 是否已安装为该 id 的下载包 */
+  static isLocalInstalled(packId: string): boolean {
+    return SkinStore.installedVersion(packId) >= 0;
+  }
+
+  /**
+   * 卸载下载包：从注册表移除 + 把所有指向它的元素选择写回"无"
+   * （走 `setElemSel` 单一写入口 ⇒ 会自动切「自定义外观」旗子，与手动清空同语义）。
+   */
+  static unregister(packId: string): void {
+    for (let i = SkinStore.packs.length - 1; i >= 0; i--) {
+      const p: SkinPack = SkinStore.packs[i];
+      if (p.id === packId && p.source === SKIN_SOURCE_LOCAL) {
+        SkinStore.packs.splice(i, 1);
+      }
+    }
+    const keys: string[] = [
+      SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM, SkinElementKey.TEXT_FRAME,
+      SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM, SkinElementKey.INFOBAR_LEAN
+    ];
+    for (let i = 0; i < keys.length; i++) {
+      const sel: SkinElemSel | null = SkinStore.elemSel(keys[i]);
+      if (sel !== null && sel.sourcePack === packId) {
+        SkinStore.setElemSel(keys[i], null);
+      }
+    }
   }
 
   /** 当前皮肤包 id（'' = 未启用） */
@@ -780,11 +943,19 @@ export class SkinStore {
     if (slot === null) {
       return null;
     }
+    // 下载包（source = local）：素材在沙箱 ⇒ file:// 绝对路径；且**按规范画布整体拉伸**（fit=fill），
+    // 不能沿用"自定义导入 ⇒ Cover"的默认（否则留白带纹样会被裁掉边缘，2026-11-13 在线主题库）。
+    const isLocal: boolean = pack.source === SKIN_SOURCE_LOCAL;
+    const hasAsset: boolean = slot.asset !== undefined && slot.asset !== '';
     const out: SkinSlot = {
       key: slot.key, type: slot.type, color: slot.color, colorEnd: slot.colorEnd,
       slice: slot.slice, insetExtraVp: slot.insetExtraVp,
-      resolvedPath: slot.asset !== undefined && slot.asset !== ''
-        ? SkinStore.rawfilePath(pack.id, slot) : undefined
+      fit: (hasAsset && isLocal) ? 'fill' : undefined,
+      resolvedPath: hasAsset
+        ? (isLocal
+            ? 'file://' + SkinStore.localDir(pack.id) + '/' + (slot.asset ?? '')
+            : SkinStore.rawfilePath(pack.id, slot))
+        : undefined
     };
     return out;
   }

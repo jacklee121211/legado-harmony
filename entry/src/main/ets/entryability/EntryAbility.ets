@@ -368,12 +368,18 @@ export default class EntryAbility extends UIAbility {
     const skinPaths: string[] = SkinContinuity.customPathsInUse();
     const skinAssets: commonType.Assets | undefined =
       ContinueBridge.buildSkinAssets(this.context, skinPaths);
+    // 接续传包（2026-11-13）：源端正在用**下载**主题包 ⇒ 把它的 zip 一起传过去。
+    // 目标端装完再对齐皮肤；传失败/超上限时目标端回落到主题库下载，再不行才降级。
+    const usedPack = SkinStore.localPackInUse();
+    const packZip: commonType.Asset | undefined = usedPack !== null
+      ? ContinueBridge.buildPackZipAsset(this.context, usedPack) : undefined;
     const targetDevice: string = (wantParam.targetDevice !== undefined
       && wantParam.targetDevice !== null) ? String(wantParam.targetDevice) : '';
-    hilog.info(0x0000, 'testTag', 'onContinue: targetDevice=%{public}s skinAssets=%{public}d',
-      targetDevice, skinAssets === undefined ? 0 : skinAssets.length);
+    hilog.info(0x0000, 'testTag', 'onContinue: targetDevice=%{public}s skinAssets=%{public}d pack=%{public}s zip=%{public}s',
+      targetDevice, skinAssets === undefined ? 0 : skinAssets.length,
+      usedPack !== null ? usedPack.id : '', packZip !== undefined ? packZip.size ?? '?' : 'none');
     const sessionId: string = await ContinueBridge.createSession(
-      this.context, asset, skinAssets, targetDevice);
+      this.context, asset, skinAssets, targetDevice, packZip);
     if (sessionId.length > 0) {
       wantParam.ljContinueSession = sessionId;
       hilog.info(0x0000, 'testTag', 'onContinue: session ready %{public}s', sessionId);

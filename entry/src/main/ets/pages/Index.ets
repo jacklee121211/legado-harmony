@@ -32,6 +32,9 @@ import ContinueBookmarks from '../common/reader/ContinueBookmarks'
 import SkinContinuity, { SkinAlignResult } from '../common/theme/SkinContinuity'
 // 设置包（2026-11-13）：设置页开关/档位的接续（信息窗整套 / 左右点按互换 / 音量键 / 状态栏 / 扩展名 / App 主题色）
 import SettingsContinuity from '../common/settings/SettingsContinuity'
+// 接续传包（2026-11-13）：源端在用下载主题包时把 zip 一起传，目标端先装包再对齐皮肤
+import { SkinStore } from '../common/theme/SkinStore'
+import { SkinInstaller, SkinInstallResult } from '../common/theme/SkinInstaller'
 // 2026-10-25：碰一碰/隔空传送的"退后台清空选定"（见 onPageHide）
 import { BookShareBridge } from '../common/share/BookShareBridge'
 import { hilog } from '@kit.PerformanceAnalysisKit'
@@ -777,6 +780,13 @@ struct Main {
    * 上限 10 × 120ms = 1.2s，超时就按"本机没有该素材"降级，绝不无限等。
    */
   private skinWaitTries: number = 0
+  /**
+   * 接续传包（2026-11-13）：源端带了下载主题包的 zip 但还没落到本机时的等待计数
+   * （40 × 150ms = 6s；包比相册素材大，给足时间）。
+   */
+  private packWaitTries: number = 0
+  /** 本次接续的主题包装/装失败都已处理过（避免重复安装或死循环） */
+  private packInstallDone: boolean = false
 
   /**
    * 消费一次接续数据 ⇒ 打开对应书籍并落到接续位置。
@@ -933,6 +943,46 @@ struct Main {
         this.continueOpenReader(p, book)
       }, 120)
       return
+    }
+    // ── 接续传包（2026-11-13）：源端带了**下载主题包**而本机没有/版本旧 ⇒
+    //    等 zip 落地 → 安装 → 再对齐皮肤。装包必须在对齐**之前**，
+    //    否则 `SkinStore.packHasSlot()` 查不到包，元素会被当成"缺素材"降级。
+    //    失败不阻断：继续对齐，缺的元素由缺口 D 降级（toast 说明）。
+    if (!this.packInstallDone && p.packId.length > 0
+      && SkinStore.installedVersion(p.packId) < p.packVer) {
+      const zip: string = ContinueBridge.packZipPath()
+      if (zip.length === 0) {
+        if (this.packWaitTries < 40) {
+          this.packWaitTries++
+          hilog.info(0x0000, 'ContinueIdx',
+            'pack: waiting zip id=%{public}s v=%{public}d try=%{public}d',
+            p.packId, p.packVer, this.packWaitTries)
+          setTimeout((): void => {
+            this.continueOpenReader(p, book)
+          }, 150)
+          return
+        }
+        hilog.warn(0x0000, 'ContinueIdx', 'pack: zip wait timeout id=%{public}s', p.packId)
+        this.packInstallDone = true
+      } else {
+        this.packInstallDone = true
+        const pctx: common.UIAbilityContext =
+          this.getUIContext().getHostContext() as common.UIAbilityContext
+        SkinInstaller.installZipFile(pctx, zip, p.packSha, p.packId)
+          .then((res: SkinInstallResult): void => {
+            hilog.info(0x0000, 'ContinueIdx',
+              'pack: install ok=%{public}s reason=%{public}s id=%{public}s v=%{public}d',
+              String(res.ok), res.reason, p.packId, p.packVer)
+            if (!res.ok) {
+              showMessage('主题包未能同步：' + res.reason)
+            }
+            this.continueOpenReader(p, book)
+          }).catch((): void => {
+            hilog.warn(0x0000, 'ContinueIdx', 'pack: install threw, continue without pack')
+            this.continueOpenReader(p, book)
+          })
+        return
+      }
     }
     // ── 设置包（2026-11-13）：**先于皮肤对齐** —— 阅读页 `aboutToAppear` 会读信息窗整套/
     //    左右点按互换/音量键翻页/显示系统状态栏，晚于 push 就只能"下次生效"。

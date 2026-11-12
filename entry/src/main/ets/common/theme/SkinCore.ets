@@ -110,8 +110,16 @@ export interface SkinSlot {
   /** SYMBOL_TTF 通道：unicode 码位（如 '0x100016'，写进 string.json 后经 $r 引用） */
   glyph?: string;
   /**
+   * 渲染期 objectFit 覆盖（2026-11-13 在线主题库）：`'fill'` = 整体拉伸 / `'cover'` = 等比裁切。
+   * 缺省 = 空串 ⇒ 渲染层回落既有判据（`file://` ⇒ Cover / rawfile ⇒ Fill，见 `ReaderPage3.skinImgFit`）。
+   * 为什么需要：**下载包/接续传包的素材在沙箱里（file://），但它们是按规范画布设计、要整体拉伸的**，
+   * 不能沿用"自定义导入 ⇒ Cover"，否则留白带纹样会被裁掉边缘。
+   */
+  fit?: string;
+  /**
    * 渲染期解析好的素材路径（2026-11-06 v2）：SkinStore.selToSlot 按选择来源计算——
    * 预制 = `skins/<包id>/<素材>`（配 $rawfile）；自定义 = file:// 沙箱路径（直接作 Image src）。
+   * 下载包（`source = local`）= `file://<sandbox>/skins/<id>/<素材>`（同样是沙箱路径）。
    * 渲染层**只认这个字段**，不再自行拼包路径。
    */
   resolvedPath?: string;
@@ -134,7 +142,34 @@ export interface SkinPack {
   elements: SkinSlot[];
   /** 深色档可选；解析顺序 dark[key] → elements[key] → 无皮肤（规范 §4.1 回落链） */
   dark?: SkinSlot[];
+  // ── 在线主题库（2026-11-13 新增，P1 起用）──────────────────────────────────
+  /** 包**内容**版本（下载包必填；rawfile 内置包缺省 = 0）。更新检测 = 与目录里的 version 比 */
+  version?: number;
+  /** 最低 App `versionCode`（低于则整包隐藏/拒绝装载；缺省 0 = 不限） */
+  minAppVersion?: number;
+  /** 包体 zip 的 sha256（下载包必填；下载校验 + 接续传包校验用） */
+  sha256?: string;
+  /** 包体 zip 字节数（列表显示 + 上限判断；缺省 0 = 未知） */
+  size?: number;
+  /** 列表缩略图（**相对包目录**的文件名，如 `preview.png`；缺省 = 只用 previewColor 色块） */
+  preview?: string;
+  /**
+   * 来源：`'rawfile'`（内置，从 rawfile 加载）| `'local'`（在线主题库下载到沙箱）。
+   * 缺省/空 = rawfile。`selToSlot()` 按它决定 resolvedPath 是 rawfile 相对路径还是 file:// 绝对路径。
+   */
+  source?: string;
 }
+
+/** 包来源：内置 rawfile */
+export const SKIN_SOURCE_RAWFILE: string = 'rawfile';
+/** 包来源：下载到沙箱（在线主题库） */
+export const SKIN_SOURCE_LOCAL: string = 'local';
+/** 单个皮肤包（zip）体积上限：**50MB**（2026-11-13 用户拍板；实测单个 9.35MB 资产可过河，留足余量） */
+export const SKIN_PACK_MAX_BYTES: number = 50 * 1024 * 1024;
+/** 解压后总大小上限（防 zip 炸弹）= 150MB */
+export const SKIN_PACK_MAX_UNZIPPED_BYTES: number = 150 * 1024 * 1024;
+/** 单包素材文件数上限 */
+export const SKIN_PACK_MAX_FILES: number = 60;
 
 /** 当前 manifest 协议版本（解析时校验，不匹配即整包拒绝并回落默认） */
 export const SKIN_FORMAT_VERSION: number = 1;

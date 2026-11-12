@@ -81,7 +81,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { ReaderCustomBg, ReaderBgRecord } from './ReaderCustomBg';
 // 皮肤自定义素材的资产通道开关（2026-11-13；纯常量文件，无循环依赖）
-import { SKIN_ASSET_TRANSFER_ENABLED } from '../theme/SkinCore';
+import { SKIN_ASSET_TRANSFER_ENABLED, SKIN_PACK_MAX_BYTES, SkinPack } from '../theme/SkinCore';
+import { SkinStore } from '../theme/SkinStore';
 
 /** 一次接续要带过去的东西（元数据走 wantParam） */
 export interface ContinuePayload {
@@ -136,6 +137,18 @@ export interface ContinuePayload {
    */
   settings: string;
   /**
+   * **下载主题包**元数据（2026-11-13 接续传包；空串/0 = 源端没在用下载包）。
+   * 源端用的是 `source = local` 的主题包时，把 zip 作为资产一起传（见 `skinPackZip`），
+   * 目标端按 `packId` 检查本地是否已装同版本，没有才安装 —— 离线也能保持一致。
+   */
+  packId: string;
+  /** 包内容版本（与 `SkinPack.version` 一致） */
+  packVer: number;
+  /** 包 zip 的 sha256（安装时强校验） */
+  packSha: string;
+  /** 包显示名（日志/提示用） */
+  packName: string;
+  /**
    * 是否携带**阅读外观**（字体/颜色/日夜/翻页模式）。
    * PDF 阅读页没有 `ReaderSetting` ⇒ 发 false，对端据此**不套**视觉字段
    * （否则 `nightMode:false` 会把对端的阅读器强行切回日间）。
@@ -183,6 +196,11 @@ interface ContinueDataObject {
   skinAsset3?: commonType.Asset;
   skinAsset4?: commonType.Asset;
   skinAsset5?: commonType.Asset;
+  /**
+   * 下载主题包的 zip（2026-11-13）：**单个** Asset 根属性（同 `bookAsset` 的已验证写法）。
+   * 源端没在用下载包 ⇒ 不填（DDO 形状与旧版一致）；目标端声明空槽位，等源端覆盖。
+   */
+  skinPackZip?: commonType.Asset;
 }
 
 const TAG: string = 'ContinueBridge';
@@ -203,6 +221,11 @@ export class ContinueBridge {
    * 由 `onAssetRestored` 写、`SkinContinuity.apply` 按传输名查；整份接续消费完随 payload 清空。
    */
   static readonly KEY_SKIN_ASSETS: string = 'CONTINUE_SKIN_ASSETS';
+  /**
+   * 对端：接续传过来的**主题包 zip** 的本机路径（2026-11-13；'' = 没带/还没到）。
+   * `Index.continueOpenReader` 轮询它 → `SkinInstaller.installZipFile()` 装完再对齐皮肤。
+   */
+  static readonly KEY_PACK_ZIP: string = 'CONTINUE_PACK_ZIP';
 
   /** wantParam 自定义键前缀（避开系统保留键 version/targetDevice/sessionId） */
   private static readonly W_PREFIX: string = 'ljContinue';
@@ -362,6 +385,12 @@ export class ContinueBridge {
       skin: '',
       skinSig: '',
       settings: '',
+      // PDF 页不走皮肤系统 ⇒ 也不传主题包（fillWantParam 侧仍会按"正在用的下载包"补，
+      // 但 PDF 接续时对端本来就不会应用皮肤，这里显式置空避免误导）
+      packId: '',
+      packVer: 0,
+      packSha: '',
+      packName: '',
       hasVisual: false,
       pdfPage: page,
       pdfPageCount: pageCount,
@@ -406,6 +435,16 @@ export class ContinueBridge {
     wantParam[pre + 'PdfPage'] = p.pdfPage;
     wantParam[pre + 'PdfPages'] = p.pdfPageCount;
     wantParam[pre + 'Listen'] = p.listenMode;
+    // 接续传包（2026-11-13）：源端正在用的**下载包**元数据（内置包不传，两端 rawfile 都有）
+    const usedPack: SkinPack | null = SkinStore.localPackInUse();
+    if (usedPack !== null) {
+      wantParam[pre + 'PackId'] = usedPack.id;
+      wantParam[pre + 'PackVer'] = usedPack.version ?? 0;
+      wantParam[pre + 'PackSha'] = usedPack.sha256 ?? '';
+      wantParam[pre + 'PackName'] = usedPack.name;
+      hilog.info(DOMAIN, TAG, 'fillWantParam: pack=%{public}s v=%{public}d',
+        usedPack.id, usedPack.version ?? 0);
+    }
     hilog.info(DOMAIN, TAG,
       'fillWantParam: book=%{public}s spine=%{public}d node=%{public}d char=%{public}d domPos=%{public}s listen=%{public}s',
       p.bookName, p.spineIndex, p.nodeIndex, p.charOffset, p.domPos, String(p.listenMode));
@@ -523,6 +562,50 @@ export class ContinueBridge {
   }
 
   /**
+   * 源端（2026-11-13 接续传包）：把"正在使用的**下载**主题包"的 zip 拷进 `distributedFilesDir`
+   * 并构造成**单个** Asset（与 `bookAsset` 同一套已验证写法）。
+   *
+   * · 文件名固定 `<id>_v<ver>.zip`（目标端按 `packId` 校验 id，不靠文件名猜内容）；
+   * · 体积超过 `SKIN_PACK_MAX_BYTES`（50MB）直接放弃 —— 目标端会走"主题库下载"兜底；
+   * · 返回 undefined ⇒ DDO 少一个根属性，与旧版行为一致（对端按降级处理）。
+   */
+  static buildPackZipAsset(ctx: common.UIAbilityContext, pack: SkinPack): commonType.Asset | undefined {
+    try {
+      const src: string = SkinStore.localZipPath(pack.id, pack.version ?? 0);
+      if (!fs.accessSync(src)) {
+        hilog.warn(DOMAIN, TAG, 'buildPackZipAsset: zip missing %{public}s', src);
+        return undefined;
+      }
+      const size: number = fs.statSync(src).size;
+      if (size <= 0 || size > SKIN_PACK_MAX_BYTES) {
+        hilog.warn(DOMAIN, TAG, 'buildPackZipAsset: skip (size=%{public}d)', size);
+        return undefined;
+      }
+      const dir: string = ctx.distributedFilesDir;
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+      const name: string = pack.id + '_v' + String(pack.version ?? 0) + '.zip';
+      const dst: string = dir + '/' + name;
+      fs.copyFileSync(src, dst);
+      const st = fs.statSync(dst);
+      const asset: commonType.Asset = {
+        name: name,
+        uri: fileUri.getUriFromPath(dst),
+        path: dst,
+        createTime: String(st.ctime),
+        modifyTime: String(st.mtime),
+        size: String(st.size)
+      };
+      hilog.info(DOMAIN, TAG, 'buildPackZipAsset: ok %{public}s (size=%{public}s)', dst, asset.size);
+      return asset;
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'buildPackZipAsset failed: %{public}s', String(e));
+      return undefined;
+    }
+  }
+
+  /**
    * 源端：创建分布式数据对象并**持久化到对端设备**，返回 sessionId（'' = 失败）。
    *
    * ── 官方要求（documentId `最佳实践/跨端迁移/应用接续数据迁移/bpta-continue-data`）──
@@ -554,10 +637,11 @@ export class ContinueBridge {
    * @param skinAssets 皮肤自定义素材（2026-11-13 缺口 A；undefined = 不带/通道未启用）。
    *   ⚠️ 书文件缺失（`asset === undefined`）时**整条 session 都不建** ⇒ 皮肤素材也不传，
    *   对端按 `cust` 条目走降级（回落默认外观 + 提示），不会把死路径写进选择表。
+   * @param packZip 下载主题包 zip（2026-11-13 接续传包；undefined = 没在用下载包/zip 缺失）
    */
   static async createSession(ctx: common.UIAbilityContext,
     asset: commonType.Asset | undefined, skinAssets: commonType.Assets | undefined,
-    targetDevice: string): Promise<string> {
+    targetDevice: string, packZip?: commonType.Asset): Promise<string> {
     if (asset === undefined) {
       return '';
     }
@@ -588,6 +672,11 @@ export class ContinueBridge {
         if (skinAssets.length > 5) {
           source.skinAsset5 = skinAssets[5];
         }
+      }
+      // 主题包（2026-11-13）：单个 Asset 根属性；**必须在 create 之前**赋值，
+      // 否则对象已经按旧形状建好，后加属性不会同步（与 skinAsset0..5 同一时序要求）。
+      if (packZip !== undefined) {
+        source.skinPackZip = packZip;
       }
       const sessionId: string = distributedDataObject.genSessionId();
       const obj = distributedDataObject.create(ctx, source);
@@ -663,6 +752,10 @@ export class ContinueBridge {
       skin: ContinueBridge.str(params[pre + 'Skin']),
       skinSig: ContinueBridge.str(params[pre + 'SkinSig']),
       settings: ContinueBridge.str(params[pre + 'Settings']),
+      packId: ContinueBridge.str(params[pre + 'PackId']),
+      packVer: ContinueBridge.num(params[pre + 'PackVer']),
+      packSha: ContinueBridge.str(params[pre + 'PackSha']),
+      packName: ContinueBridge.str(params[pre + 'PackName']),
       // ⚠️ 老版本源端不写这个键 ⇒ **默认 true**（维持"外观照旧同步"的老行为）；
       //    只有明确写了 false（PDF 源端）才跳过外观。
       hasVisual: params[pre + 'Visual'] === undefined ? true : ContinueBridge.bool(params[pre + 'Visual']),
@@ -674,6 +767,7 @@ export class ContinueBridge {
     // Asset 路径先清空，等 DataObject restored 再填（避免读到上一轮的残留）
     AppStorage.setOrCreate(ContinueBridge.KEY_ASSET_PATH, '');
     AppStorage.setOrCreate(ContinueBridge.KEY_SKIN_ASSETS, '');
+    AppStorage.setOrCreate(ContinueBridge.KEY_PACK_ZIP, '');
     AppStorage.setOrCreate(ContinueBridge.KEY_PENDING, JSON.stringify(p));
     hilog.info(DOMAIN, TAG,
       'restoreFromWant: book=%{public}s spine=%{public}d node=%{public}d char=%{public}d session=%{public}s listen=%{public}s',
@@ -710,6 +804,8 @@ export class ContinueBridge {
         empty.skinAsset4 = ContinueBridge.emptyAsset();
         empty.skinAsset5 = ContinueBridge.emptyAsset();
       }
+      // 主题包槽位（2026-11-13）：**总是声明**（空字段），源端没带就保持空 ⇒ 不装包。
+      empty.skinPackZip = ContinueBridge.emptyAsset();
       const obj = distributedDataObject.create(ctx, empty);
       ContinueBridge.dstObject = obj;
       // ② 先注册监听
@@ -746,6 +842,13 @@ export class ContinueBridge {
       ContinueBridge.stageSkinAssets(ctx, ContinueBridge.collectSkinAssets(obj));
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'onAssetRestored: stage skin assets failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+    }
+    // 接续传包（2026-11-13）：主题包 zip 也先落地（Index 装完包再对齐皮肤）
+    try {
+      ContinueBridge.stagePackZip(ctx, obj);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'onAssetRestored: stage pack zip failed: %{public}s',
         e instanceof Error ? e.message : String(e));
     }
     try {
@@ -792,6 +895,7 @@ export class ContinueBridge {
     ContinueBridge.dstObject = null;
     AppStorage.setOrCreate(ContinueBridge.KEY_ASSET_PATH, '');
     AppStorage.setOrCreate(ContinueBridge.KEY_SKIN_ASSETS, '');
+    AppStorage.setOrCreate(ContinueBridge.KEY_PACK_ZIP, '');
   }
 
   /**
@@ -802,8 +906,7 @@ export class ContinueBridge {
    * 任何一步失败只跳过该图（该元素随后由 `apply` 走降级），**不阻断**书文件恢复。
    */
   /** 构造一个"全字段空字符串"的资产（官方要求对端资产槽位这么声明，才会被源端数据覆盖） */
-  private static emptyAsset(): commonType.Asset {
-    const a: commonType.Asset = {
+  private static emptyAsset(): commonType.Asset {    const a: commonType.Asset = {
       name: '', uri: '', path: '', createTime: '', modifyTime: '', size: ''
     };
     return a;
@@ -826,9 +929,54 @@ export class ContinueBridge {
     return out;
   }
 
+  /**
+   * 对端（2026-11-13 接续传包）：把同步过来的主题包 zip 落成本机文件并广播路径。
+   * 落点 `filesDir/skins_inbox/`（与已安装目录 `skins/` 分开，装不装由 Index 决定）。
+   * 任何一步失败只记日志 —— 皮肤对齐会走缺口 D 的降级，不阻断开书。
+   */
+  private static stagePackZip(ctx: common.UIAbilityContext,
+    obj: distributedDataObject.DataObject): void {
+    const a = obj['skinPackZip'] as commonType.Asset;
+    if (a === undefined || a === null || a.name === undefined || a.name.length === 0) {
+      hilog.info(DOMAIN, TAG, 'stagePackZip: no pack zip (source not using downloaded pack)');
+      return;
+    }
+    let src: string = '';
+    if (a.path !== undefined && a.path.length > 0 && fs.accessSync(a.path)) {
+      src = a.path;
+    } else if (a.uri !== undefined && a.uri.length > 0) {
+      const p: string = a.uri.startsWith('file://')
+        ? a.uri.substring('file://'.length) : a.uri;
+      if (fs.accessSync(p)) {
+        src = p;
+      }
+    }
+    if (src.length === 0) {
+      hilog.warn(DOMAIN, TAG, 'stagePackZip: asset file not readable (name=%{public}s)', a.name);
+      return;
+    }
+    try {
+      const dir: string = ctx.filesDir + '/skins_inbox';
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+      const dst: string = dir + '/' + a.name;
+      fs.copyFileSync(src, dst);
+      AppStorage.setOrCreate(ContinueBridge.KEY_PACK_ZIP, dst);
+      hilog.info(DOMAIN, TAG, 'stagePackZip: ready %{public}s (size=%{public}s)',
+        dst, String(fs.statSync(dst).size));
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'stagePackZip failed: %{public}s', String(e));
+    }
+  }
+
+  /** 对端：接续主题包 zip 的本机路径（'' = 没带/还没到） */
+  static packZipPath(): string {
+    return AppStorage.get<string>(ContinueBridge.KEY_PACK_ZIP) ?? '';
+  }
+
   private static stageSkinAssets(ctx: common.UIAbilityContext,
-    assets: commonType.Asset[]): void {
-    if (!SKIN_ASSET_TRANSFER_ENABLED) {
+    assets: commonType.Asset[]): void {    if (!SKIN_ASSET_TRANSFER_ENABLED) {
       return;
     }
     if (assets === undefined || assets === null || assets.length === 0) {
@@ -1046,6 +1194,10 @@ export class ContinueBridge {
         skin: typeof p.skin === 'string' ? p.skin : '',
         skinSig: typeof p.skinSig === 'string' ? p.skinSig : '',
         settings: typeof p.settings === 'string' ? p.settings : '',
+        packId: typeof p.packId === 'string' ? p.packId : '',
+        packVer: typeof p.packVer === 'number' ? p.packVer : 0,
+        packSha: typeof p.packSha === 'string' ? p.packSha : '',
+        packName: typeof p.packName === 'string' ? p.packName : '',
         hasVisual: p.hasVisual !== false,
         pdfPage: typeof p.pdfPage === 'number' ? p.pdfPage : -1,
         pdfPageCount: typeof p.pdfPageCount === 'number' ? p.pdfPageCount : 0,
