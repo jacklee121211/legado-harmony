@@ -898,7 +898,8 @@ export class ContinueBridge {
     ContinueBridge.dstObject = null;
     AppStorage.setOrCreate(ContinueBridge.KEY_ASSET_PATH, '');
     AppStorage.setOrCreate(ContinueBridge.KEY_SKIN_ASSETS, '');
-    AppStorage.setOrCreate(ContinueBridge.KEY_PACK_ZIP, '');
+    // ⚠️ 刻意**不**清 `KEY_PACK_ZIP`：本方法可能在"缺书导入"之后、装包之前调用，
+    //    清掉会让 `Index` 的等包分支白等 6s。包路径由 `clearPending()`（用完即丢）统一清理。
   }
 
   /**
@@ -1109,6 +1110,10 @@ export class ContinueBridge {
   /** 跳转成功 / 明确放弃后才清标记 */
   static clearPending(): void {
     AppStorage.setOrCreate(ContinueBridge.KEY_PENDING, '');
+    // 接续参数用完即丢：主题包 zip 的落地路径也在这里清（2026-11-13）。
+    // ⚠️ 不能在 `releaseTarget()` 里清 —— 那条路径发生在"目标端原来没有这本书"的导入之后、
+    // `continueOpenReader()` 装包**之前**，清早了会让装包分支白等 6s 再降级。
+    AppStorage.setOrCreate(ContinueBridge.KEY_PACK_ZIP, '');
   }
 
   /** 兼容旧调用：等价于 peek（不清除） */
