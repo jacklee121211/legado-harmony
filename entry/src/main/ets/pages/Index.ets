@@ -916,6 +916,29 @@ struct Main {
   }
 
   /**
+   * 接续传包失败后的**回落通道**（2026-11-13，需求 ⑥）：
+   * 按 `packId` 去主题库目录缓存里找同款 → 下载 → 同一个安装器安装；
+   * 目录里没有 / 版本更旧 / 下载失败 ⇒ 才真正降级（元素写回"无"，阅读页显示默认外观）。
+   * 无论成败都继续开书 —— 主题包不该阻断用户阅读。
+   */
+  private packFallbackDownload(p: ContinuePayload, book: Books): void {
+    const ctx: common.UIAbilityContext =
+      this.getUIContext().getHostContext() as common.UIAbilityContext
+    SkinInstaller.installFromCatalog(ctx, p.packId, p.packVer).then((res: SkinInstallResult): void => {
+      hilog.info(0x0000, 'ContinueIdx',
+        'pack: catalog fallback ok=%{public}s reason=%{public}s id=%{public}s',
+        String(res.ok), res.reason, p.packId)
+      if (!res.ok) {
+        showMessage('主题包未能同步，已回落默认外观')
+      }
+      this.continueOpenReader(p, book)
+    }).catch((): void => {
+      hilog.warn(0x0000, 'ContinueIdx', 'pack: catalog fallback threw, degrade')
+      this.continueOpenReader(p, book)
+    })
+  }
+
+  /**
    * 接续：书签补好之后的**真正开卷**动作（2026-11-09 从 `open` 闭包里抽出来）。
    *
    * ── 为什么单独抽一个方法 ──────────────────────────────────────────────────
@@ -962,8 +985,11 @@ struct Main {
           }, 150)
           return
         }
-        hilog.warn(0x0000, 'ContinueIdx', 'pack: zip wait timeout id=%{public}s', p.packId)
+        hilog.warn(0x0000, 'ContinueIdx', 'pack: zip wait timeout id=%{public}s, fallback to catalog',
+          p.packId)
         this.packInstallDone = true
+        this.packFallbackDownload(p, book)
+        return
       } else {
         this.packInstallDone = true
         const pctx: common.UIAbilityContext =
@@ -973,13 +999,15 @@ struct Main {
             hilog.info(0x0000, 'ContinueIdx',
               'pack: install ok=%{public}s reason=%{public}s id=%{public}s v=%{public}d',
               String(res.ok), res.reason, p.packId, p.packVer)
-            if (!res.ok) {
-              showMessage('主题包未能同步：' + res.reason)
+            if (res.ok) {
+              this.continueOpenReader(p, book)
+              return
             }
-            this.continueOpenReader(p, book)
+            // 装包失败 ⇒ 自动回落到主题库下载（有网时），仍失败才降级
+            this.packFallbackDownload(p, book)
           }).catch((): void => {
-            hilog.warn(0x0000, 'ContinueIdx', 'pack: install threw, continue without pack')
-            this.continueOpenReader(p, book)
+            hilog.warn(0x0000, 'ContinueIdx', 'pack: install threw, try catalog fallback')
+            this.packFallbackDownload(p, book)
           })
         return
       }

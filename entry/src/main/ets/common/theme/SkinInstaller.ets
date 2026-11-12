@@ -29,6 +29,8 @@ import { SkinPack, SkinSlot, SKIN_FORMAT_VERSION, SKIN_PACK_MAX_BYTES,
   SKIN_PACK_MAX_FILES, SKIN_PACK_MAX_UNZIPPED_BYTES, SkinAssetType,
   SkinElementKey, SkinSlice } from './SkinCore';
 import { SkinStore } from './SkinStore';
+// 接续传包失败的回落通道：按 packId 查主题库目录（只读缓存，不额外联网）
+import { SkinCatalog, CatalogSkin } from './SkinCatalog';
 
 const TAG: string = 'SkinInst';
 const DOMAIN: number = 0x0000;
@@ -165,8 +167,50 @@ export class SkinInstaller {
     return ok;
   }
 
-  /** 从文件选择器的 uri 安装（隐藏的"从文件导入主题包"入口） */
-  static async installFromUri(ctx: common.UIAbilityContext, uri: string): Promise<SkinInstallResult> {
+  /**
+   * 接续传包失败时的**回落通道**（2026-11-13，需求 ⑥"失败自动回落下载再降级"）：
+   * 按 `packId` 去主题库目录缓存里找同款，版本不低于源端才下；下载后走同一个安装器。
+   * 目录里没有 / 版本更旧 / 下载失败 ⇒ 返回失败，调用方继续走缺口 D 的降级（元素写回"无"）。
+   */
+  static async installFromCatalog(ctx: common.UIAbilityContext, packId: string,
+    minVersion: number): Promise<SkinInstallResult> {
+    const fail = (why: string): SkinInstallResult => {
+      hilog.warn(DOMAIN, TAG, 'installFromCatalog failed: %{public}s (id=%{public}s)', why, packId);
+      const r: SkinInstallResult = { ok: false, reason: why, pack: null };
+      return r;
+    };
+    const entry: CatalogSkin | null = SkinCatalog.findById(packId);
+    if (entry === null) {
+      return fail('主题库里没有这个包');
+    }
+    if (entry.version < minVersion) {
+      return fail('主题库版本比源端更旧');
+    }
+    let dir: string = ctx.cacheDir + '/skin_dl';
+    try {
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+    } catch (e) {
+      return fail('准备下载目录失败');
+    }
+    const tmp: string = dir + '/' + entry.file;
+    hilog.info(DOMAIN, TAG, 'installFromCatalog: download id=%{public}s v=%{public}d',
+      entry.id, entry.version);
+    const ok: boolean = await SkinCatalog.downloadToFile(entry.url, tmp);
+    if (!ok) {
+      return fail(SkinCatalog.lastFail());
+    }
+    const res: SkinInstallResult = await SkinInstaller.installZipFile(ctx, tmp, entry.sha256, packId);
+    try {
+      fs.unlinkSync(tmp);
+    } catch (e) {
+      // 清理失败不影响安装结果
+    }
+    return res;
+  }
+
+  /** 从文件选择器的 uri 安装（隐藏的"从文件导入主题包"入口） */  static async installFromUri(ctx: common.UIAbilityContext, uri: string): Promise<SkinInstallResult> {
     const fail = (why: string): SkinInstallResult => {
       const r: SkinInstallResult = { ok: false, reason: why, pack: null };
       return r;

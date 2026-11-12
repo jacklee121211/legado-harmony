@@ -117,6 +117,17 @@ export class SkinCatalog {
   private static lastFailedReason: string = '';
   private static inflight: Promise<CatalogSkin[]> | null = null;
 
+  /** 按 id 找目录项（**缓存优先**，不触发联网；找不到 = null） */
+  static findById(packId: string): CatalogSkin | null {
+    const list: CatalogSkin[] = SkinCatalog.load();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === packId) {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
   /** 目录 API 地址（contents/packs） */
   static contentsUrl(): string {
     if (SkinCatalog.DEV_BASE.length > 0) {
