@@ -16,7 +16,7 @@ export class SkinAssetType {
   static readonly CODE: string = 'code';
   /** 位图：PNG/JPG，九宫格或整体拉伸；不可染色（Index.ets PNG fillColor 实测不生效） */
   static readonly IMAGE: string = 'image';
-  /** 矢量：可随主题染色（fillColor） */
+  /** 矢量：**按原图渲染，不做主题染色**（2026-11-13 起与位图同路径渲染；需要随主题变色用 `code`） */
   static readonly SVG: string = 'svg';
   /** 自定义 symbol 字体：整包注册（symbolRegister），P3 + 真机验证后启用 */
   static readonly SYMBOL_TTF: string = 'symbol-ttf';
@@ -151,8 +151,6 @@ export interface SkinPack {
   sha256?: string;
   /** 包体 zip 字节数（列表显示 + 上限判断；缺省 0 = 未知） */
   size?: number;
-  /** 列表缩略图（**相对包目录**的文件名，如 `preview.png`；缺省 = 只用 previewColor 色块） */
-  preview?: string;
   /**
    * 来源：`'rawfile'`（内置，从 rawfile 加载）| `'local'`（在线主题库下载到沙箱）。
    * 缺省/空 = rawfile。`selToSlot()` 按它决定 resolvedPath 是 rawfile 相对路径还是 file:// 绝对路径。

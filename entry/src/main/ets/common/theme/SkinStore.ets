@@ -121,6 +121,17 @@ export class SkinStore {
   private static appContext: common.UIAbilityContext | null = null;
 
   /**
+   * 渲染层实际消费的 6 个**素材型**元素 key（2026-11-13 单一通路提取）：
+   * 整套应用（applyPresetPack）、在用包判定（localPackInUse / isPackInUse）、
+   * 卸载清选择（unregister）、接续对齐（SkinContinuity.SYNC_KEYS）都以同一份为准。
+   * ⚠️ 新增元素先改规范文档再改这里（§3.1 注册表）。
+   */
+  private static readonly RENDER_KEYS: string[] = [
+    SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM, SkinElementKey.TEXT_FRAME,
+    SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM, SkinElementKey.INFOBAR_LEAN
+  ];
+
+  /**
    * 应用启动时调用一次（EntryAbility，与 themeManager.init() 同点）。
    * context 用于读 rawfile 皮肤包（P2.1）；不传 = 只注册 code 内置包（向后兼容）。
    */
@@ -351,10 +362,7 @@ export class SkinStore {
    * 内置包（rawfile）不算 —— 两端都有，不需要传。没有任何下载包在用 ⇒ null。
    */
   static localPackInUse(): SkinPack | null {
-    const keys: string[] = [
-      SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM, SkinElementKey.TEXT_FRAME,
-      SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM, SkinElementKey.INFOBAR_LEAN
-    ];
+    const keys: string[] = SkinStore.RENDER_KEYS;
     for (let i = 0; i < keys.length; i++) {
       const sel: SkinElemSel | null = SkinStore.elemSel(keys[i]);
       if (sel === null || sel.sourcePack === undefined || sel.sourcePack === '') {
@@ -384,8 +392,9 @@ export class SkinStore {
   }
 
   /**
-   * 卸载下载包：从注册表移除 + 把所有指向它的元素选择写回"无"
-   * （走 `setElemSel` 单一写入口 ⇒ 会自动切「自定义外观」旗子，与手动清空同语义）。
+   * 卸载下载包：从注册表移除 + 把所有指向它的元素选择写回"无"。
+   * ⚠️ 清选择走 **silent** 写入口（2026-11-13）：删除包不是"用户调参"动作，不该把
+   * 「外观状态旗」翻成自定义（旗子已是 '1' 时无影响；防的是未来"默认外观态删包"路径）。
    */
   static unregister(packId: string): void {
     for (let i = SkinStore.packs.length - 1; i >= 0; i--) {
@@ -394,16 +403,25 @@ export class SkinStore {
         SkinStore.packs.splice(i, 1);
       }
     }
-    const keys: string[] = [
-      SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM, SkinElementKey.TEXT_FRAME,
-      SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM, SkinElementKey.INFOBAR_LEAN
-    ];
+    const keys: string[] = SkinStore.RENDER_KEYS;
     for (let i = 0; i < keys.length; i++) {
       const sel: SkinElemSel | null = SkinStore.elemSel(keys[i]);
       if (sel !== null && sel.sourcePack === packId) {
-        SkinStore.setElemSel(keys[i], null);
+        SkinStore.setElemSelSilent(keys[i], null);
       }
     }
+  }
+
+  /** 该下载包是否正被 6 个元素之一使用（删除确认弹窗的"正在使用中"提示用） */
+  static isPackInUse(packId: string): boolean {
+    const keys: string[] = SkinStore.RENDER_KEYS;
+    for (let i = 0; i < keys.length; i++) {
+      const sel: SkinElemSel | null = SkinStore.elemSel(keys[i]);
+      if (sel !== null && sel.sourcePack === packId) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** 当前皮肤包 id（'' = 未启用） */
@@ -471,6 +489,15 @@ export class SkinStore {
    */
   static setElemSel(key: string, sel: SkinElemSel | null): void {
     SkinStore.touchCustom();
+    SkinStore.setElemSelSilent(key, sel);
+  }
+
+  /**
+   * silent 写（不触发 touchCustom）：**只有"非用户调参"的系统动作**用——
+   * 目前唯一调用方 = `unregister()`（卸载包清选择）。面板/主题库/接续对齐等
+   * 一切"用户可感知的外观变化"必须走 `setElemSel`（保持外观状态旗口径）。
+   */
+  static setElemSelSilent(key: string, sel: SkinElemSel | null): void {
     const arr: SkinElemSel[] = SkinStore.elemSels();
     const out: SkinElemSel[] = [];
     for (let i = 0; i < arr.length; i++) {
@@ -493,11 +520,7 @@ export class SkinStore {
    * 面板「默认外观 = 全部重置」（applyDefaultLook）继续使用。
    */
   static applyPresetPack(packId: string): void {
-    const keys: string[] = [
-      SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM,
-      SkinElementKey.TEXT_FRAME, SkinElementKey.INFOBAR_BG_TOP,
-      SkinElementKey.INFOBAR_BG_BOTTOM, SkinElementKey.INFOBAR_LEAN
-    ];
+    const keys: string[] = SkinStore.RENDER_KEYS;
     if (packId === '') {
       for (let i = 0; i < keys.length; i++) {
         SkinStore.setElemSel(keys[i], null);

@@ -18,9 +18,12 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Haptics } from '../../../common/utils/Haptics';
+import { DialogHost } from '../../../common/dialog/DialogHost';
+import confirmDialogExample from '../../../componets/common/confirmDialog';
 import { SkinStore } from '../../../common/theme/SkinStore';
 import { SkinCatalog, CatalogSkin } from '../../../common/theme/SkinCatalog';
 import { SkinInstaller, SkinInstallResult } from '../../../common/theme/SkinInstaller';
+import { SkinPack, SKIN_SOURCE_LOCAL } from '../../../common/theme/SkinCore';
 
 const TAG: string = 'SkinStoreUI';
 const DOMAIN: number = 0x0000;
@@ -36,6 +39,8 @@ export struct SkinStoreDialog {
   @State private failMsg: string = '';
   /** 安装/删除后自增，用来强制列表重算（SkinStore 的注册表不是可观察状态） */
   @State private tick: number = 0;
+  /** 删除确认框（瞬时二级确认，规范 §4.3 允许叠放；参数随包变化 ⇒ 打开瞬间 new 新实例） */
+  private delDialog: CustomDialogController | null = null;
 
   aboutToAppear(): void {
     this.items = SkinCatalog.load();
@@ -131,19 +136,75 @@ export struct SkinStoreDialog {
     this.toast((updating ? '已更新并应用：' : '已安装并应用：') + entry.name);
   }
 
-  private applyPack(entry: CatalogSkin): void {
+  private applyPackById(packId: string, packName: string): void {
     Haptics.tap();
-    SkinStore.applyPresetPack(entry.id);
+    SkinStore.applyPresetPack(packId);
     SkinStore.ensureOn();
     this.tick++;
-    this.toast('已应用：' + entry.name);
+    this.toast('已应用：' + packName);
   }
 
-  private deletePack(entry: CatalogSkin): void {
+  /**
+   * 删除前**瞬时确认**（2026-11-13）：删除不可逆（包目录 + zip 副本 + 缩略图一并清掉，
+   * 恢复需重新下载），且正在使用中的包删除后相关元素会当场回落默认外观 ⇒ 必须写清后果。
+   * 二级短确认框走 `DialogHost.openNested`（规范 §4.3：叠在当前弹窗上、不执行父退）。
+   */
+  private openDeleteConfirm(packId: string, packName: string): void {
     Haptics.tap();
-    SkinInstaller.deleteInstalled(this.ctx(), entry.id);
-    this.tick++;
-    this.toast('已删除：' + entry.name);
+    const inUse: boolean = SkinStore.isPackInUse(packId);
+    this.delDialog = new CustomDialogController({
+      builder: confirmDialogExample({
+        title: '删除「' + packName + '」',
+        content: inUse
+          ? '该主题正在使用中，删除后相关元素会恢复默认外观；删除后需重新下载才能恢复。'
+          : '将删除主题包、副本与离线缩略图，删除后需重新下载。',
+        confirm: (): void => {
+          DialogHost.closeNested(this.delDialog);
+          this.delDialog = null;
+          SkinInstaller.deleteInstalled(this.ctx(), packId);
+          this.tick++;
+          this.toast('已删除：' + packName);
+        },
+        cancel: (): void => {
+          DialogHost.closeNested(this.delDialog);
+          this.delDialog = null;
+        }
+      }),
+      autoCancel: true,
+      cancel: (): void => {
+        // 遮罩/返回路径（confirmDialog 的取消按钮回调之外，框架 options.cancel 也要记账）
+        DialogHost.closeNested(this.delDialog);
+        this.delDialog = null;
+      },
+      alignment: DialogAlignment.Center,
+      gridCount: 4,
+      customStyle: false,
+      cornerRadius: 25
+    });
+    DialogHost.openNested(this.delDialog);
+  }
+
+  /** 本机已安装但不在当前目录里的包（目录下架 / 目录拉取失败 / 本地导入 / 接续装包） */
+  private offPacks(): SkinPack[] {
+    const packs: SkinPack[] = SkinStore.listPacks();
+    const out: SkinPack[] = [];
+    for (let i = 0; i < packs.length; i++) {
+      const p: SkinPack = packs[i];
+      if (p.source !== SKIN_SOURCE_LOCAL) {
+        continue;
+      }
+      let inCatalog: boolean = false;
+      for (let j = 0; j < this.items.length; j++) {
+        if (this.items[j].id === p.id) {
+          inCatalog = true;
+          break;
+        }
+      }
+      if (!inCatalog) {
+        out.push(p);
+      }
+    }
+    return out;
   }
 
   /** 从文件导入（离线/调试入口）：选一个 zip → 同一条安装链路 */
@@ -278,8 +339,7 @@ export struct SkinStoreDialog {
               .height(32)
               .padding({ left: 14, right: 14 })
               .onClick((): void => {
-                Haptics.tap();
-                this.applyPack(entry);
+                this.applyPackById(entry.id, entry.name);
               })
             Button('删除')
               .fontSize(13)
@@ -289,8 +349,7 @@ export struct SkinStoreDialog {
               .fontColor('rgba(0,0,0,0.65)')
               .padding({ left: 12, right: 12 })
               .onClick((): void => {
-                Haptics.tap();
-                this.deletePack(entry);
+                this.openDeleteConfirm(entry.id, entry.name);
               })
           }
         }
@@ -310,6 +369,58 @@ export struct SkinStoreDialog {
           .fontSize(10)
           .fontColor('rgba(0,0,0,0.35)')
           .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor('rgba(0,0,0,0.04)')
+  }
+
+  /** 本机包卡片（不在目录里的已安装包：只有「应用/删除」，没有下载/更新概念） */
+  @Builder
+  private offPackCard(p: SkinPack) {
+    Row({ space: 10 }) {
+      Text(p.name.length > 0 ? p.name.substring(0, 1) : '主')
+        .width(52)
+        .height(52)
+        .borderRadius(10)
+        .textAlign(TextAlign.Center)
+        .fontSize(18)
+        .backgroundColor(p.previewColor ? p.previewColor : 'rgba(0,0,0,0.06)')
+      Column({ space: 3 }) {
+        Text(p.name)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text((p.author ? p.author : '本地') + ' · v' + String(p.version ?? 0))
+          .fontSize(11)
+          .fontColor('rgba(0,0,0,0.5)')
+        Text('不在主题库目录中（已下架或本地导入）')
+          .fontSize(10)
+          .fontColor('rgba(0,0,0,0.4)')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Row({ space: 6 }) {
+        Button('应用')
+          .fontSize(13)
+          .height(32)
+          .padding({ left: 14, right: 14 })
+          .onClick((): void => {
+            this.applyPackById(p.id, p.name);
+          })
+        Button('删除')
+          .fontSize(13)
+          .height(32)
+          .type(ButtonType.Normal)
+          .backgroundColor('rgba(0,0,0,0.06)')
+          .fontColor('rgba(0,0,0,0.65)')
+          .padding({ left: 12, right: 12 })
+          .onClick((): void => {
+            this.openDeleteConfirm(p.id, p.name);
+          })
       }
     }
     .width('100%')
@@ -343,7 +454,7 @@ export struct SkinStoreDialog {
           .width('100%')
       }
 
-      if (this.items.length === 0) {
+      if (this.items.length === 0 && this.offPacks().length === 0) {
         Column({ space: 8 }) {
           Text(this.loading ? '正在拉取主题库…' : '主题库暂时没有内容')
             .fontSize(14)
@@ -363,6 +474,20 @@ export struct SkinStoreDialog {
             }, (entry: CatalogSkin) => entry.id + '_v' + String(entry.version)
               + '_' + String(this.tick) + '_' + String(this.installedVersion(entry.id))
               + '_' + this.busyId)
+            // ── 本机安装的主题包（2026-11-13）：目录里已看不到的包也必须有「应用/删除」，
+            //    否则下架/目录失败/本地导入的包成为 UI 不可管理的残留 ──────────────
+            if (this.offPacks().length > 0) {
+              Text('本机安装的主题包')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('rgba(0,0,0,0.65)')
+                .width('100%')
+                .margin({ top: 6 })
+              ForEach(this.offPacks(), (p: SkinPack) => {
+                this.offPackCard(p)
+              }, (p: SkinPack) => p.id + '_off_' + String(this.tick)
+                + '_' + String(this.installedVersion(p.id)))
+            }
           }
           .width('100%')
         }

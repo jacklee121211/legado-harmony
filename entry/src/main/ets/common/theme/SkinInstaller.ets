@@ -27,7 +27,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SkinPack, SkinSlot, SKIN_FORMAT_VERSION, SKIN_PACK_MAX_BYTES,
   SKIN_PACK_MAX_FILES, SKIN_PACK_MAX_UNZIPPED_BYTES, SkinAssetType,
-  SkinElementKey, SkinSlice, skinSafeFileName } from './SkinCore';
+  SkinElementKey, SkinSlice, skinSafeFileName, SKIN_SOURCE_LOCAL } from './SkinCore';
 import { SkinStore } from './SkinStore';
 // 接续传包失败的回落通道：按 packId 查主题库目录（只读缓存，不额外联网）
 import { SkinCatalog, CatalogSkin } from './SkinCatalog';
@@ -142,6 +142,14 @@ export class SkinInstaller {
       return fail(parsed.substring(4));
     }
     const pack: SkinPack = JSON.parse(parsed) as SkinPack;
+    // 内置包占用该 id 时 `registerLocal` 会拒绝注册（内置优先，SkinStore）⇒ 文件已替换却
+    // 永远不生效、"下载成功但每次白装"的无提示死角。提前在这里拒绝（仍在临时目录，无残留）。
+    const builtin: SkinPack | null = SkinStore.activePackById(pack.id);
+    if (builtin !== null && builtin.source !== SKIN_SOURCE_LOCAL) {
+      SkinInstaller.safeRmdir(tmp);
+      hilog.warn(DOMAIN, TAG, 'install rejected: builtin id conflict %{public}s', pack.id);
+      return fail('该主题 id 与内置主题冲突（' + pack.id + '），请联系作者更换包 id');
+    }
     // ⑥ 清理清单外文件 + 体积/文件数复核（2026-11-13：以前不清理，"≤150MB/≤60 文件"
     //    只按声明素材统计，夹带的额外文件能绕过上限并长期留在沙箱）
     const keepErr: string = SkinInstaller.purgeUndeclared(tmp, pack);
@@ -341,7 +349,9 @@ export class SkinInstaller {
       try {
         const names: string[] = fs.listFileSync(zips);
         for (let i = 0; i < names.length; i++) {
-          if (names[i].startsWith(packId + '_v')) {
+          // 精确匹配 `<packId>_v<数字>.zip`（2026-11-13）：前缀 startsWith 会把
+          // 更长 id 的副本误删（id 允许 `_`，如删 foo 会命中 foo_v2_v1.zip = foo_v2 的副本）
+          if (SkinInstaller.isVersionedZipOf(packId, names[i])) {
             fs.unlinkSync(zips + '/' + names[i]);
           }
         }
@@ -613,6 +623,25 @@ export class SkinInstaller {
    */
   static safeZipFileName(name: string): string {
     return skinSafeFileName(name);
+  }
+
+  /** 文件名是否为 `packId_v<纯数字>.zip` 的精确形态（删副本用；不误伤更长 id 的包） */
+  private static isVersionedZipOf(packId: string, fileName: string): boolean {
+    const prefix: string = packId + '_v';
+    if (!fileName.startsWith(prefix) || !fileName.endsWith('.zip')) {
+      return false;
+    }
+    const ver: string = fileName.substring(prefix.length, fileName.length - 4);
+    if (ver.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < ver.length; i++) {
+      const c: number = ver.charCodeAt(i);
+      if (c < 48 || c > 57) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** id 形态：小写字母/数字开头，只允许小写字母/数字/点/下划线/中划线，≤64 */
