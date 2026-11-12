@@ -435,15 +435,18 @@ export class ContinueBridge {
     wantParam[pre + 'PdfPage'] = p.pdfPage;
     wantParam[pre + 'PdfPages'] = p.pdfPageCount;
     wantParam[pre + 'Listen'] = p.listenMode;
-    // 接续传包（2026-11-13）：源端正在用的**下载包**元数据（内置包不传，两端 rawfile 都有）
+    // 接续传包（2026-11-13）：源端正在用的**下载包**元数据（内置包不传，两端 rawfile 都有）。
+    // ⚠️ 没有 zip 副本时**连元数据也不发** —— 否则目标端会白等 6s（等一个永远不会到的包）
+    // 再走降级，用户看到的是"卡一下 + 主题包未同步"。
     const usedPack: SkinPack | null = SkinStore.localPackInUse();
-    if (usedPack !== null) {
+    const usedZip: string = SkinStore.zipOfInUse();
+    if (usedPack !== null && usedZip.length > 0) {
       wantParam[pre + 'PackId'] = usedPack.id;
       wantParam[pre + 'PackVer'] = usedPack.version ?? 0;
       wantParam[pre + 'PackSha'] = usedPack.sha256 ?? '';
       wantParam[pre + 'PackName'] = usedPack.name;
-      hilog.info(DOMAIN, TAG, 'fillWantParam: pack=%{public}s v=%{public}d',
-        usedPack.id, usedPack.version ?? 0);
+      hilog.info(DOMAIN, TAG, 'fillWantParam: pack=%{public}s v=%{public}d zip=%{public}s',
+        usedPack.id, usedPack.version ?? 0, usedZip);
     }
     hilog.info(DOMAIN, TAG,
       'fillWantParam: book=%{public}s spine=%{public}d node=%{public}d char=%{public}d domPos=%{public}s listen=%{public}s',
