@@ -27,7 +27,7 @@ import { PreferencesUtil } from '@pura/harmony-utils';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { bundleManager } from '@kit.AbilityKit';
-import { SKIN_PACK_MAX_BYTES, SKIN_FORMAT_VERSION } from './SkinCore';
+import { SKIN_PACK_MAX_BYTES, SKIN_FORMAT_VERSION, skinSafeFileName } from './SkinCore';
 import { fileIo as fs } from '@kit.CoreFileKit';
 
 const TAG: string = 'SkinCatalog';
@@ -90,9 +90,11 @@ interface IndexPack {
   changelog?: string;
 }
 
-/** 缓存结构 */
+/** 缓存结构（带仓库身份：换仓库/镜像后旧缓存自动作废，避免拿到旧 URL） */
 interface CatalogCache {
   updatedAt: number;
+  /** `owner/repo`（2026-11-13 新增；老缓存没有该字段 ⇒ 直接作废重拉） */
+  repo: string;
   items: CatalogSkin[];
 }
 
@@ -142,7 +144,12 @@ export class SkinCatalog {
     return SkinCatalog.lastFailedReason;
   }
 
-  /** 读缓存（同步；冷启动先出列表，再后台刷新） */
+  /** 当前仓库身份（`owner/repo`），缓存里存一份用于作废旧仓库的缓存 */
+  private static repoId(): string {
+    return SkinCatalog.OWNER + '/' + SkinCatalog.REPO;
+  }
+
+  /** 读缓存（同步；冷启动先出列表，再后台刷新）。仓库变更/老缓存无 repo 字段 ⇒ 丢弃 */
   static load(): CatalogSkin[] {
     if (SkinCatalog.memo !== null) {
       return SkinCatalog.memo;
@@ -152,8 +159,11 @@ export class SkinCatalog {
       const raw: string = PreferencesUtil.getSync(SkinCatalog.KEY, '') as string;
       if (raw.length > 0) {
         const cache: CatalogCache = JSON.parse(raw) as CatalogCache;
-        if (cache !== null && cache !== undefined && cache.items !== undefined && cache.items !== null) {
+        if (cache !== null && cache !== undefined && cache.repo === SkinCatalog.repoId()
+          && cache.items !== undefined && cache.items !== null) {
           items = cache.items;
+        } else {
+          hilog.info(DOMAIN, TAG, 'cache dropped: repo changed or legacy cache');
         }
       }
     } catch (e) {
@@ -173,7 +183,9 @@ export class SkinCatalog {
       const raw: string = PreferencesUtil.getSync(SkinCatalog.KEY, '') as string;
       if (raw.length > 0) {
         const cache: CatalogCache = JSON.parse(raw) as CatalogCache;
-        updatedAt = cache?.updatedAt ?? 0;
+        if (cache !== null && cache !== undefined && cache.repo === SkinCatalog.repoId()) {
+          updatedAt = cache.updatedAt ?? 0;
+        }
       }
     } catch (e) {
       updatedAt = 0;
@@ -258,6 +270,12 @@ export class SkinCatalog {
       SkinCatalog.lastFailedReason = '主题库清单为空';
       return SkinCatalog.load();
     }
+    // 协议版本必须匹配（2026-11-13：以前只声明不校验，协议换了会"看起来能用但解析错"）
+    if (idx.schema !== 1) {
+      SkinCatalog.lastFailedReason = '主题库协议版本不兼容（schema=' + String(idx.schema) + '，需要 1）';
+      hilog.warn(DOMAIN, TAG, 'catalog schema mismatch: %{public}s', String(idx.schema));
+      return SkinCatalog.load();
+    }
     const appCode: number = SkinCatalog.appVersionCode();
     const out: CatalogSkin[] = [];
     for (let i = 0; i < idx.packs.length; i++) {
@@ -266,7 +284,8 @@ export class SkinCatalog {
         continue;
       }
       const id: string = typeof p.id === 'string' ? p.id : '';
-      if (id.length === 0) {
+      if (!SkinCatalog.validId(id)) {
+        hilog.warn(DOMAIN, TAG, 'skip entry: bad id %{public}s', id);
         continue;
       }
       const fv: number = p.formatVersion ?? SKIN_FORMAT_VERSION;
@@ -278,14 +297,22 @@ export class SkinCatalog {
         continue; // 需要更高版本客户端
       }
       const ver: number = p.version ?? 0;
-      const file: string = (p.file !== undefined && p.file !== '') ? p.file
+      // 文件名一律过安全校验（目录是远端内容，`../` 能造成路径穿越）
+      const rawFile: string = (p.file !== undefined && p.file !== '') ? p.file
         : (id + '_v' + String(ver) + '.zip');
+      const file: string = skinSafeFileName(rawFile);
+      if (file.length === 0) {
+        hilog.warn(DOMAIN, TAG, 'skip %{public}s: unsafe file name %{public}s', id, rawFile);
+        continue;
+      }
       const url: string = urlOf.get(file) ?? '';
       if (url.length === 0) {
         hilog.warn(DOMAIN, TAG, 'skip %{public}s: zip not found in repo (%{public}s)', id, file);
         continue;
       }
-      const previewName: string = (p.preview !== undefined && p.preview !== '') ? p.preview : '';
+      const previewName: string = (p.preview !== undefined && p.preview !== '')
+        ? skinSafeFileName(p.preview) : '';
+      const colorRaw: string = typeof p.previewColor === 'string' ? p.previewColor : '';
       const entry: CatalogSkin = {
         id: id,
         name: typeof p.name === 'string' ? p.name : id,
@@ -297,22 +324,45 @@ export class SkinCatalog {
         sha256: typeof p.sha256 === 'string' ? p.sha256 : '',
         url: url,
         previewUrl: previewName.length > 0 ? (urlOf.get(previewName) ?? '') : '',
-        previewColor: typeof p.previewColor === 'string' ? p.previewColor : '',
+        previewColor: /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(colorRaw) ? colorRaw : '#F2F2F2',
         tags: typeof p.tags === 'string' ? p.tags : '',
         changelog: typeof p.changelog === 'string' ? p.changelog : '',
         file: file
       };
-      out.push(entry);
+      // 同一 id 重复出现 ⇒ 只保留版本最高的那条（避免列表里出现两个同名卡片）
+      let replaced: boolean = false;
+      for (let j = 0; j < out.length; j++) {
+        if (out[j].id === id) {
+          if (entry.version > out[j].version) {
+            out[j] = entry;
+          }
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        out.push(entry);
+      }
     }
     SkinCatalog.memo = out;
     try {
-      const cache: CatalogCache = { updatedAt: Date.now(), items: out };
+      const cache: CatalogCache = {
+        updatedAt: Date.now(), repo: SkinCatalog.repoId(), items: out
+      };
       PreferencesUtil.putSync(SkinCatalog.KEY, JSON.stringify(cache));
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'save cache failed: %{public}s', String(e));
     }
     hilog.info(DOMAIN, TAG, 'catalog ok: %{public}d packs', out.length);
     return out;
+  }
+
+  /** id 形态：小写字母/数字开头，只允许小写字母/数字/点/下划线/中划线，≤64 */
+  private static validId(id: string): boolean {
+    if (id.length === 0 || id.length > 64) {
+      return false;
+    }
+    return new RegExp('^[a-z0-9][a-z0-9._-]*$').test(id);
   }
 
   /**

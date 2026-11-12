@@ -994,7 +994,7 @@ struct Main {
         this.packInstallDone = true
         const pctx: common.UIAbilityContext =
           this.getUIContext().getHostContext() as common.UIAbilityContext
-        SkinInstaller.installZipFile(pctx, zip, p.packSha, p.packId)
+        SkinInstaller.installZipFile(pctx, zip, p.packSha, p.packId, p.packVer)
           .then((res: SkinInstallResult): void => {
             hilog.info(0x0000, 'ContinueIdx',
               'pack: install ok=%{public}s reason=%{public}s id=%{public}s v=%{public}d',

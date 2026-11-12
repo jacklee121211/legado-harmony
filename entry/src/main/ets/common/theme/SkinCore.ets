@@ -171,6 +171,24 @@ export const SKIN_PACK_MAX_UNZIPPED_BYTES: number = 150 * 1024 * 1024;
 /** 单包素材文件数上限 */
 export const SKIN_PACK_MAX_FILES: number = 60;
 
+/**
+ * 目录/zip 里"文件名"的安全校验（2026-11-13，单一通路：安装器与目录都调它）。
+ * 只允许 `[A-Za-z0-9][A-Za-z0-9._-]*`，且不含 `/`、`\`、`..` —— 防路径穿越。
+ * @returns 安全则原样返回；不安全返回 ''
+ */
+export function skinSafeFileName(name: string): string {
+  if (name.length === 0 || name.length > 128) {
+    return '';
+  }
+  if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('..') >= 0) {
+    return '';
+  }
+  if (!new RegExp('^[A-Za-z0-9][A-Za-z0-9._-]*$').test(name)) {
+    return '';
+  }
+  return name;
+}
+
 /** 当前 manifest 协议版本（解析时校验，不匹配即整包拒绝并回落默认） */
 export const SKIN_FORMAT_VERSION: number = 1;
 

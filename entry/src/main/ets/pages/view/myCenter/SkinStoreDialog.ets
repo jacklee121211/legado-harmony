@@ -82,13 +82,20 @@ export struct SkinStoreDialog {
     const ctx: common.UIAbilityContext = this.ctx();
     const updating: boolean = SkinStore.installedVersion(entry.id) >= 0;
     this.busyId = entry.id;
+    // 文件名必须消毒（目录是远端内容，`../` 会把文件写到 cache 之外）
+    const safeFile: string = SkinInstaller.safeZipFileName(entry.file);
+    if (safeFile.length === 0) {
+      this.busyId = '';
+      this.toast('主题库文件名不合法');
+      return;
+    }
     const dir: string = ctx.cacheDir + '/skin_dl';
     let tmp: string = '';
     try {
       if (!fs.accessSync(dir)) {
         fs.mkdirSync(dir, true);
       }
-      tmp = dir + '/' + entry.file;
+      tmp = dir + '/' + safeFile;
     } catch (e) {
       this.busyId = '';
       this.toast('准备下载目录失败');
@@ -100,7 +107,12 @@ export struct SkinStoreDialog {
       this.toast(SkinCatalog.lastFail());
       return;
     }
-    const res: SkinInstallResult = await SkinInstaller.installZipFile(ctx, tmp, entry.sha256, entry.id);
+    // 装包顺手缓存缩略图（列表离线也有图）
+    if (entry.previewUrl.length > 0) {
+      SkinInstaller.cachePreview(ctx, entry.id, entry.previewUrl);
+    }
+    const res: SkinInstallResult = await SkinInstaller.installZipFile(ctx, tmp, entry.sha256,
+      entry.id, entry.version);
     try {
       fs.unlinkSync(tmp);
     } catch (e) {
@@ -187,13 +199,22 @@ export struct SkinStoreDialog {
     return Math.round(bytes / 1024) + 'KB';
   }
 
+  /** 预览图源：**本地缓存优先**（装包时落盘，断网也有图），否则用目录里的远端地址 */
+  private previewSrc(entry: CatalogSkin): string {
+    const local: string = SkinStore.localPreviewPath(entry.id);
+    if (local.length > 0) {
+      return local;
+    }
+    return entry.previewUrl;
+  }
+
   @Builder
   private packCard(entry: CatalogSkin) {
     Column({ space: 8 }) {
       Row({ space: 10 }) {
         // 预览：有预览图用图，没有就用主色块
-        if (entry.previewUrl.length > 0) {
-          Image(entry.previewUrl)
+        if (this.previewSrc(entry).length > 0) {
+          Image(this.previewSrc(entry))
             .width(52)
             .height(52)
             .borderRadius(10)

@@ -2365,7 +2365,9 @@ oAnimInitNode 配套） */
    */
   @Builder
   SkinFrameLayer() {
-    if (this.skinFrame !== null && this.skinFrame.type === SkinAssetType.IMAGE) {
+    // SVG 与位图同路径渲染（2026-11-13：以前只判 IMAGE ⇒ 规范允许的 svg 装上也看不见）
+    if (this.skinFrame !== null && (this.skinFrame.type === SkinAssetType.IMAGE
+      || this.skinFrame.type === SkinAssetType.SVG)) {
       this.SkinImage(this.skinFrame,
         this.frameRectW(), this.frameRectH(), this.frameRectX(), this.frameRectY())
     }
@@ -2391,7 +2393,8 @@ oAnimInitNode 配套） */
   @Builder
   SkinInfoBgLayer() {
     if (this.infoWinPos === 0 && this.skinInfoBgTop !== null) {
-      if (this.skinInfoBgTop.type === SkinAssetType.IMAGE) {
+      if (this.skinInfoBgTop.type === SkinAssetType.IMAGE
+        || this.skinInfoBgTop.type === SkinAssetType.SVG) {
         this.SkinImage(this.skinInfoBgTop,
           this.infoRectW(SkinElementKey.INFOBAR_BG_TOP), this.infoRectH(SkinElementKey.INFOBAR_BG_TOP),
           this.infoRectX(SkinElementKey.INFOBAR_BG_TOP), this.infoRectYTop(SkinElementKey.INFOBAR_BG_TOP))
@@ -2408,7 +2411,8 @@ oAnimInitNode 配套） */
       }
     }
     if (this.infoWinPos === 1 && this.skinInfoBgBottom !== null) {
-      if (this.skinInfoBgBottom.type === SkinAssetType.IMAGE) {
+      if (this.skinInfoBgBottom.type === SkinAssetType.IMAGE
+        || this.skinInfoBgBottom.type === SkinAssetType.SVG) {
         this.SkinImage(this.skinInfoBgBottom,
           this.infoRectW(SkinElementKey.INFOBAR_BG_BOTTOM), this.infoRectH(SkinElementKey.INFOBAR_BG_BOTTOM),
           this.infoRectX(SkinElementKey.INFOBAR_BG_BOTTOM),
@@ -2521,7 +2525,7 @@ oAnimInitNode 配套） */
         .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
         .hitTestBehavior(HitTestMode.None)
     }
-    if (slot !== null && slot.type === SkinAssetType.IMAGE) {
+    if (slot !== null && (slot.type === SkinAssetType.IMAGE || slot.type === SkinAssetType.SVG)) {
       if (this.skinTileOn(slot)) {
         // 等比平铺：瓦片宽 = 带高 × 1200/360（素材原比例），横向排满由 Row 裁切。
         // 全部 HitTestMode.None（与 SkinImage 同口径，不挡翻页/点按）。

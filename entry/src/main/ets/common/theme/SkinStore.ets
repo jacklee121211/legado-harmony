@@ -280,11 +280,37 @@ export class SkinStore {
           console.info('[SkinStore] local pack skipped (id mismatch): ' + dir);
           continue;
         }
+        // `_installed.json`：安装器写的运行时信息（zip 的 sha256 / 体积 / 安装时间）。
+        // 接续传包时源端要带 `PackSha` ⇒ 必须从这里取，而不是从 manifest（manifest 里没有也不该有）。
+        const stampPath: string = root + '/' + dir + '/_installed.json';
+        if (fs.accessSync(stampPath)) {
+          try {
+            const st = JSON.parse(fs.readTextSync(stampPath)) as Record<string, Object>;
+            if (st !== null && st !== undefined) {
+              const sha: Object | undefined = st['sha256'];
+              if (typeof sha === 'string' && sha.length === 64) {
+                pack.sha256 = sha;
+              }
+            }
+          } catch (e2) {
+            console.info('[SkinStore] stamp unreadable: ' + dir);
+          }
+        }
         SkinStore.registerLocal(pack);
       } catch (e) {
         console.info('[SkinStore] local pack skipped: ' + dir + ' ' + String(e));
       }
     }
+  }
+
+  /** 下载包缩略图的本地缓存路径（'' = 没缓存；列表优先用它，断网也有图） */
+  static localPreviewPath(packId: string): string {
+    const ctx: common.UIAbilityContext | null = SkinStore.appContext;
+    if (ctx === null) {
+      return '';
+    }
+    const p: string = ctx.filesDir + '/skins_preview/' + packId + '.png';
+    return fs.accessSync(p) ? ('file://' + p) : '';
   }
 
   /**
