@@ -1,6 +1,6 @@
 {
   "modelVersion": "5.0.0",
-  "name": "legado",
+  "name": "com.jk.reader",
   "version": "1.0.0",
   "description": "喵阅 —— 专注本地阅读的 HarmonyOS 阅读器（GPL-3.0）",
   "main": "",
