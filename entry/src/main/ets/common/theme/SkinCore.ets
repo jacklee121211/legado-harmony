@@ -53,6 +53,15 @@ export class SkinElementKey {
    * 可同开可单开；渲染矩形与传统底板同基准（正文区宽 + 左右外扩）。
    */
   static readonly INFOBAR_BORDER: string = 'reader.infobar.border';
+  /**
+   * 正文·边框（2026-11-15 用户拍板）：与「信息窗·边框」**完全同款**的配置型线框，
+   * 框住**正文显示区**（渲染矩形与 `reader.text.frame` 素材框同基准：正文区宽 +
+   * insetExtra 16 外扩，两者可同开对齐）。线型/线粗/线色/圆角整份存
+   * `readerSkinElemBorder` 表（key 独立）；增宽/增高/竖向位置/图层复用三表。
+   * ⚠️ 配置型元素（无素材）——**主题包不可配置**（不在安装器 knownKeys，
+   * manifest 写此 key 走"未知元素"整包拒绝）；不受信息窗主开关门禁（属正文区域）。
+   */
+  static readonly TEXT_BORDER: string = 'reader.text.border';
   // ── 以下图标类 key：P3 启用（symbol-ttf / svg 通道） ──────────────────────
   /** 主页页签图标：shelf / theme / settings / mine */
   static readonly DOCK_ICON_SHELF: string = 'dock.icon.shelf';
@@ -328,15 +337,17 @@ export function skinElemShortName(key: string): string {
 }
 
 /**
- * 同层固定优先序（2026-11-08 用户拍板；2026-11-10 增边框）：数组序 = 顶层优先序（越靠前越在上层）。
+ * 同层固定优先序（2026-11-08 用户拍板；2026-11-10 增边框；2026-11-15 增正文·边框）：
+ * 数组序 = 顶层优先序（越靠前越在上层）。
  * 优先级规则：信息窗与绝对显示区域皮肤最高、上下留白第二 —— 图层号相同时按本序断 tie：
- * 跃显 > 信息窗·边框 > 信息窗·传统 > 阅读区框 > 顶部留白 > 底部留白。
- * 边框画在传统底板之上：两者同开时线框叠在包裹素材外缘，互相都不被盖住。
+ * 跃显 > 信息窗·边框 > 信息窗·传统 > 正文·边框 > 阅读区框 > 顶部留白 > 底部留白。
+ * 边框画在包裹/素材之上：两者同开时线框叠在素材外缘，互相都不被盖住。
  * 图层号（1~4，SkinStore.elemLayer）优先于本序；本序只决断同号并列（ReaderPage3 排序消费）。
  */
 export const SKIN_TIE_ORDER: string[] = [
   SkinElementKey.INFOBAR_LEAN, SkinElementKey.INFOBAR_BORDER, SkinElementKey.INFOBAR_BG_TOP,
-  SkinElementKey.TEXT_FRAME, SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM
+  SkinElementKey.TEXT_BORDER, SkinElementKey.TEXT_FRAME, SkinElementKey.BAND_TOP,
+  SkinElementKey.BAND_BOTTOM
 ];
 
 /**

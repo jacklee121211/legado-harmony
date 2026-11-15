@@ -1463,6 +1463,8 @@ oAnimInitNode 配套） */
    * on=false 不渲染；与传统底板/跃显相互独立可同开。进场读一次（不热切）。
    */
   private skinInfoBorder: SkinElemBorder | null = null
+  /** 正文·边框（2026-11-15，与信息窗·边框同款配置；属正文区域，不受 infoWinOn 门禁） */
+  private skinTextBorder: SkinElemBorder | null = null
   /** 元素横向位置表（2026-11-10 跃显方形改版配套，`readerSkinElemPosX`：key → 0~100%） */
   private skinPosXMap: Record<string, number> = {}
   /** 元素大小百分比表（2026-11-12 跃显内容归一配套，`readerSkinElemScale`：key → −100~100，0=标准） */
@@ -1541,6 +1543,49 @@ oAnimInitNode 配套） */
   private infoRectYBottom(key: string): number {
     return this.skinViewportHeightVp() - this.infoWinPadBottomVp() - this.infoWinHeightVp()
       - this.skinSizeOf(key).dh / 2 + this.skinOffY(key);
+  }
+
+  // ── 正文·边框渲染矩形（2026-11-15，与 reader.text.frame 素材框同基准可对齐叠开）──
+  // 外扩复用 skinFrameExtra()（frame 槽位的 insetExtraVp，缺省 16）⇒ 线框与素材框严丝合缝。
+  private textBorderRectW(): number {
+    return this.debugAreaWidthVp() + 2 * this.skinFrameExtra()
+      + this.skinSizeOf(SkinElementKey.TEXT_BORDER).dw;
+  }
+
+  private textBorderRectH(): number {
+    const base: number = this.skinFrameBottomY() - (scrollTopInsetVp() - this.skinFrameExtra());
+    return Math.max(2, base + this.skinSizeOf(SkinElementKey.TEXT_BORDER).dh);
+  }
+
+  private textBorderRectX(): number {
+    return this.debugAreaLeftVp() - this.skinFrameExtra()
+      - this.skinSizeOf(SkinElementKey.TEXT_BORDER).dw / 2;
+  }
+
+  private textBorderRectY(): number {
+    return scrollTopInsetVp() - this.skinFrameExtra()
+      - this.skinSizeOf(SkinElementKey.TEXT_BORDER).dh / 2
+      + this.skinOffY(SkinElementKey.TEXT_BORDER);
+  }
+
+  /** ③.5 正文·边框（2026-11-15，配置型线框，与信息窗·边框同款配方；线框画在素材框之上） */
+  @Builder
+  SkinTextBorderLayer() {
+    if (this.skinTextBorder !== null && this.skinTextBorder.on) {
+      Column()
+        .width(this.textBorderRectW())
+        .height(this.textBorderRectH())
+        .border({
+          width: this.skinTextBorder.widthVp,
+          color: this.skinTextBorder.color,
+          style: this.skinTextBorder.style === SKIN_BORDER_STYLE_DASHED
+            ? BorderStyle.Dashed : BorderStyle.Solid
+        })
+        .borderRadius(this.skinTextBorder.radiusVp)
+        .position({ x: this.textBorderRectX(), y: this.textBorderRectY() })
+        .scale({ x: READER_ZOOM, y: READER_ZOOM, centerX: '50%', centerY: 0 })
+        .hitTestBehavior(HitTestMode.None)
+    }
   }
   /** 信息窗与正文间距（vp，0–40，默认 15；顶部/底部共用） */
   @State infoWinGapVp: number = -4
@@ -1938,6 +1983,7 @@ oAnimInitNode 配套） */
     this.skinBandTop = null;
     this.skinBandBottom = null;
     this.skinFrame = null;
+    this.skinTextBorder = null;
     this.skinInfoBgTop = null;
     this.skinInfoBgBottom = null;
     this.skinInfoLean = null;
@@ -1951,6 +1997,8 @@ oAnimInitNode 配套） */
     const skinPreviewMode: boolean = AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) === true
       && this.bookData !== undefined && this.bookData !== null
       && this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME;
+    // 正文·边框（2026-11-15）：配置型，属正文区域 —— 只受总开关门禁，不受 infoWinOn。
+    this.skinTextBorder = SkinStore.elemBorder(SkinElementKey.TEXT_BORDER);
     this.skinBandTop = this.skinSlotOf(SkinElementKey.BAND_TOP, dark, skinPreviewMode);
     this.skinBandBottom = this.skinSlotOf(SkinElementKey.BAND_BOTTOM, dark, skinPreviewMode);
     this.skinFrame = this.skinSlotOf(SkinElementKey.TEXT_FRAME, dark, skinPreviewMode);
@@ -2251,7 +2299,8 @@ oAnimInitNode 配套） */
   private computeSkinZOrder(): string[] {
     const reps: string[] = [
       SkinElementKey.BAND_TOP, SkinElementKey.BAND_BOTTOM, SkinElementKey.TEXT_FRAME,
-      SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BORDER, SkinElementKey.INFOBAR_LEAN
+      SkinElementKey.TEXT_BORDER, SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BORDER,
+      SkinElementKey.INFOBAR_LEAN
     ];
     const out: string[] = reps.slice();
     out.sort((a: string, b: string): number => {
@@ -2350,6 +2399,8 @@ oAnimInitNode 配套） */
           this.SkinFrameLayer()
         } else if (k === SkinElementKey.INFOBAR_BORDER) {
           this.SkinInfoBorderLayer()
+        } else if (k === SkinElementKey.TEXT_BORDER) {
+          this.SkinTextBorderLayer()
         } else if (k === SkinElementKey.INFOBAR_LEAN) {
           this.SkinLeanLayer()
         } else {

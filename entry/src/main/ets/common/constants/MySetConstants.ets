@@ -107,6 +107,13 @@ export default class MySetConstants {
    * 主题面板「信息窗区域 → 跃显」行内切换。信息窗主开关关闭时跃显同样不渲染。
    */
   static readonly SET_READER_SKIN_LEAN_POS: string = 'setReaderSkinLeanPos';
+  /**
+   * 皮肤「实时位置预览」开关（2026-11-15 用户拍板，默认关 = 零变化；Preferences 落盘）。
+   * 开启后：主题面板里按住任意元素的「竖向位置 / 横向位置」滑条，
+   * 面板上浮现**全尺寸半透明模拟阅读层**，被拖动元素实时跟随滑条值移动 ——
+   * 只看落点，不落盘（拖动中不写表，抬手才写，与滑条落盘口径一致）。
+   */
+  static readonly SET_SKIN_LIVE_PREVIEW: string = 'setSkinLivePreview';
   /** 书架书名是否显示文件拓展名（2026-09-27，默认关=隐藏 .txt 等后缀；Preferences 落盘） */
   static readonly SET_EXT_NAME: string = 'setExtName';
 

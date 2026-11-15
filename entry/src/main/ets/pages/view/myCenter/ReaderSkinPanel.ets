@@ -38,6 +38,8 @@ import { SkinStoreDialog } from './SkinStoreDialog';
 import { ElementSkinDialog } from './ElementSkinDialog';
 import MarkToolButton from '../../../componets/common/MarkToolButton';
 import { openSkinPreviewBook } from '../../../common/theme/SkinPreviewBook';
+import { densityVp, scrollTopInsetVp, scrollBottomInsetVp } from '../../../common/reader/ReaderCalibMath';
+import { HL_DEF_WIDTH_RATIO } from '../../../common/reader/ReaderConst';
 
 /** 「阅读皮肤说明」弹窗（@CustomDialog；材质四件套由打开方 DialogHost 统一套） */
 @CustomDialog
@@ -757,26 +759,66 @@ export struct ReaderSkinPanel {
     }
   }
 
+  /** 状态栏高度（实时位置预览层画信息窗行带用；与主题页同键） */
+  @StorageLink('topRectHeight') topRectHeight: number = 0
   /** 手势条高度：滚动内容底部让位悬浮 dock（2026-11-06 用户反馈「底部留白卡到 dock 点不到」） */
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0
+
+  // ── 实时位置预览（2026-11-15 用户拍板）─────────────────────────────────────
+  // 开关持久化（默认关 = 零变化）；按住位置滑条时浮现全尺寸半透明模拟阅读层，
+  // 被拖动元素实时跟随滑条值 —— 拖动中**不落盘**（抬手才写表，与滑条落盘口径一致）。
+  @StorageProp('windowWidth') winPx: number = 0
+  @StorageProp('windowHeight') winHPx: number = 0
+  @State livePreviewOn: boolean = false
+  @State livePreviewVisible: boolean = false
+  @State livePreviewKey: string = ''
+  @State livePreviewX: number = 0
+  @State livePreviewY: number = 0
+  private livePreviewHideTimer: number = -1
 
   aboutToAppear(): void {
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
     // infoWinOn 不在这里读：它是 @StorageProp 订阅（总线范式，见字段注释）
     this.skinLeanPos = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number;
+    this.livePreviewOn = PreferencesUtil.getSync(MySetConstants.SET_SKIN_LIVE_PREVIEW, false) as boolean;
+  }
+
+  /**
+   * 实时位置预览的滑条钩子（竖向位置 / 跃显横向位置共用）：
+   * Begin/During ⇒ 显示层 + 更新实时值；End/Click ⇒ 保留 700ms 看落定效果再隐藏。
+   */
+  private livePreviewDrag(key: string, x: number, y: number, mode: SliderChangeMode): void {
+    if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+      if (this.livePreviewHideTimer >= 0) {
+        clearTimeout(this.livePreviewHideTimer);
+      }
+      this.livePreviewHideTimer = setTimeout((): void => {
+        this.livePreviewVisible = false;
+      }, 700);
+      return;
+    }
+    if (this.livePreviewHideTimer >= 0) {
+      clearTimeout(this.livePreviewHideTimer);
+      this.livePreviewHideTimer = -1;
+    }
+    this.livePreviewKey = key;
+    this.livePreviewX = x;
+    this.livePreviewY = y;
+    this.livePreviewVisible = true;
   }
 
   /** 元素组定义（信息窗拆「传统=包裹」「边框=线框」「跃显=趴伏」三行，2026-11-10；传统一组写 top+bottom 两键） */
-  private groups(): SkinGroupDef[] {
-    return [
-      { title: '正文区域', keys: [SkinElementKey.TEXT_FRAME] },
-      { title: '信息窗·传统（包裹）', keys: [SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM] },
-      { title: '信息窗·边框', keys: [SkinElementKey.INFOBAR_BORDER], kind: 'border' },
-      { title: '信息窗·跃显（趴伏）', keys: [SkinElementKey.INFOBAR_LEAN] },
-      { title: '顶部留白', keys: [SkinElementKey.BAND_TOP] },
-      { title: '底部留白', keys: [SkinElementKey.BAND_BOTTOM] }
-    ];
-  }
+      private groups(): SkinGroupDef[] {
+      return [
+        { title: '正文区域', keys: [SkinElementKey.TEXT_FRAME] },
+        { title: '正文·边框', keys: [SkinElementKey.TEXT_BORDER], kind: 'border' },
+        { title: '信息窗·传统（包裹）', keys: [SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM] },
+        { title: '信息窗·边框', keys: [SkinElementKey.INFOBAR_BORDER], kind: 'border' },
+        { title: '信息窗·跃显（趴伏）', keys: [SkinElementKey.INFOBAR_LEAN] },
+        { title: '顶部留白', keys: [SkinElementKey.BAND_TOP] },
+        { title: '底部留白', keys: [SkinElementKey.BAND_BOTTOM] }
+      ];
+    }
 
   /** 是否信息窗家族组（传统 + 边框 + 跃显；设置关信息窗时一并禁用） */
   private isInfoDef(def: SkinGroupDef): boolean {
@@ -792,7 +834,14 @@ export struct ReaderSkinPanel {
 
   /** 是否边框组（配置型：无素材 chips/素材库行，走 borderSection 专属渲染） */
   private isBorderDef(def: SkinGroupDef): boolean {
-    return def.keys[0] === SkinElementKey.INFOBAR_BORDER;
+    return def.kind === 'border';
+  }
+
+  /** 边框组的"可同开"附注文案（2026-11-15 正文·边框加入：两个配置型边框各自说明） */
+  private borderCoexistText(def: SkinGroupDef): string {
+    return def.keys[0] === SkinElementKey.TEXT_BORDER
+      ? '与阅读区框素材 / 信息窗方案可同开'
+      : '与传统底板 / 跃显可同开';
   }
 
   /** 元素规格（2026-11-08 用户拍板）：画布口径 + 生图提示词模板（只给方法，不给例子） */
@@ -1327,6 +1376,7 @@ export struct ReaderSkinPanel {
   /** 该组是否有「增宽/增高」行（2026-11-08 拍板；2026-11-10 扩围：+ 信息窗·边框 + 上下留白带） */
   private hasSizeRow(def: SkinGroupDef): boolean {
     return def.keys[0] === SkinElementKey.TEXT_FRAME
+      || def.keys[0] === SkinElementKey.TEXT_BORDER
       || def.keys[0] === SkinElementKey.INFOBAR_BG_TOP
       || def.keys[0] === SkinElementKey.INFOBAR_BORDER
       || def.keys[0] === SkinElementKey.BAND_TOP
@@ -1471,22 +1521,31 @@ export struct ReaderSkinPanel {
     .opacity(0.75)
   }
 
-  /** 上下微调行（组通用，2026-11-10 从 groupSection 抽出：边框组复用同一套） */
+  /** 竖向位置行（2026-11-15 改版：原「上下微调」步进器改滑条，样式对齐跃显滑条；组通用） */
   @Builder
   offsetRow(def: SkinGroupDef) {
     // 上下微调（2026-11-08）：以元素原位为 0，±50vp，正=下移；阅读页进场读一次（不热切）。
     Scroll() {
       Row({ space: 8 }) {
-        Text('上下微调')
+        Text('竖向位置')
           .fontSize(12)
           .fontColor(this.subTextColor())
-        OffsetStepper({
-          value: this.offsetOf(def.keys[0]),
-          onCommit: (v: number): void => {
-            SkinStore.setElemOffsetY(def.keys[0], v);
-          }
-        })
-        Text('0=原位 · 正=下移（vp）')
+        Slider({ value: this.offsetOf(def.keys[0]), min: -50, max: 50, step: 1,
+          style: SliderStyle.OutSet })
+          .selectedColor('rgba(0,0,0,0.55)')
+          .blockSize({ width: 20, height: 20 })
+          .width(150)
+          .onChange((value: number, mode: SliderChangeMode) => {
+            // 实时位置预览（2026-11-15）：开关开启时拖动实时更新悬浮层；落盘仍是抬手才写
+            if (this.livePreviewOn) {
+              this.livePreviewDrag(def.keys[0], 0, Math.round(value), mode);
+            }
+            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+              Haptics.tick();
+              SkinStore.setElemOffsetY(def.keys[0], Math.round(value));
+            }
+          })
+        Text('-50~50vp · 0=原位 · 正=下移，进阅读页生效')
           .fontSize(10)
           .fontColor(this.subTextColor())
       }
@@ -1602,7 +1661,7 @@ export struct ReaderSkinPanel {
         this.selChip('开', this.borderOf(def.keys[0]).on, (): void => {
           this.setBorderOn(def, true)
         })
-        Text('与传统底板 / 跃显可同开')
+        Text(this.borderCoexistText(def))
           .fontSize(10)
           .fontColor(this.subTextColor())
       }
@@ -1813,17 +1872,21 @@ export struct ReaderSkinPanel {
           Text('横向位置')
             .fontSize(12)
             .fontColor(this.subTextColor())
-          Slider({ value: this.posXOf(def.keys[0]), min: 0, max: 100, step: 1, style: SliderStyle.OutSet })
-            .selectedColor('rgba(0,0,0,0.55)')
-            .blockSize({ width: 20, height: 20 })
-            .width(150)
-            .onChange((value: number, mode: SliderChangeMode) => {
-              // 抬手/点按才落盘——拖动中写盘会触发卡片重建打断拖动（统一总线规范）
-              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                Haptics.tick();
-                SkinStore.setElemPosX(def.keys[0], Math.round(value));
-              }
-            })
+            Slider({ value: this.posXOf(def.keys[0]), min: 0, max: 100, step: 1, style: SliderStyle.OutSet })
+              .selectedColor('rgba(0,0,0,0.55)')
+              .blockSize({ width: 20, height: 20 })
+              .width(150)
+              .onChange((value: number, mode: SliderChangeMode) => {
+                // 实时位置预览（2026-11-15）：开关开启时拖动实时更新悬浮层（跃显横位）
+                if (this.livePreviewOn) {
+                  this.livePreviewDrag(def.keys[0], Math.round(value), 0, mode);
+                }
+                // 抬手/点按才落盘——拖动中写盘会触发卡片重建打断拖动（统一总线规范）
+                if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                  Haptics.tick();
+                  SkinStore.setElemPosX(def.keys[0], Math.round(value));
+                }
+              })
           Text('0=条左缘 · 100=条右缘（%），进阅读页生效')
             .fontSize(10)
             .fontColor(this.subTextColor())
@@ -1873,6 +1936,35 @@ export struct ReaderSkinPanel {
               PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_TILE, on);
               // 平铺开关走 Preferences，不走 SkinStore setter ⇒ 旗子在面板补写（两态模型）
               SkinStore.setCustomState(true);
+            })
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
+
+        // ── 实时位置预览开关（2026-11-15 用户拍板，单独开关 + 默认关）──────────────
+        Row() {
+          Column({ space: 3 }) {
+            Text('实时位置预览')
+              .fontSize(15)
+              .fontColor(this.textColor())
+            Text('开启后，按住「竖向位置 / 横向位置」滑条，会浮现全尺寸半透明模拟阅读层，元素随滑条实时移动到真实落点')
+              .fontSize(11)
+              .fontColor(this.subTextColor())
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.livePreviewOn })
+            .selectedColor('rgba(0,0,0,0.55)')
+            .onChange((on: boolean) => {
+              Haptics.tap();
+              this.livePreviewOn = on;
+              if (!on) {
+                this.livePreviewVisible = false;
+              }
+              PreferencesUtil.putSync(MySetConstants.SET_SKIN_LIVE_PREVIEW, on);
             })
         }
         .width('100%')
@@ -1993,14 +2085,197 @@ export struct ReaderSkinPanel {
     .height('100%')
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-    // ── 预览面包屑（2026-11-12 用户拍板）：右下角悬浮，点按直达示例书 ──────────────
-    // 仅本面板可见（面板只挂主题页「阅读器」页签 = 作用域天然限定）；点按走 openSkinPreview
-    // （复用 ReaderPage3 全量真实渲染）。底部让位悬浮 dock：与内容区 padding 同源
-    // （dockContentEndOffset）再抬 12vp；overlay 不随内容滚动，固定在面板右下角。
-    .overlay(this.previewFab(), {
-      align: Alignment.BottomEnd,
-      offset: { x: -16, y: -(ImmersiveMaterialUtil.dockContentEndOffset(this.bottomRectHeight) + 12) }
+    // ── 面板悬浮层（2026-11-15 扩容）：实时位置预览层（全尺寸半透明，按住位置滑条出现）
+    //    + 右下角预览面包屑（2026-11-12）。overlay 是单槽属性 ⇒ 两层合并在一个 Stack 里，
+    //    Stack 整体 hitTestBehavior.Transparent（不阻塞面板滚动；FAB 自身可点）。
+    .overlay(this.panelOverlay(), {
+      align: Alignment.Start
     })
+  }
+
+  /** 面板悬浮层：实时预览层 + 预览面包屑（overlay 单槽合并，见 build 尾注释） */
+  @Builder
+  panelOverlay() {
+    Stack() {
+      if (this.livePreviewVisible) {
+        this.livePreviewLayer()
+      }
+      this.previewFab()
+    }
+    .width('100%')
+    .height('100%')
+    .alignContent(Alignment.BottomEnd)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // 实时位置预览（2026-11-15 用户拍板）：全尺寸半透明模拟阅读层。
+  // 几何全部走**同一批真源**（ReaderCalibMath 导出函数 + HL_DEF_WIDTH_RATIO +
+  // AppStorage 窗口尺寸 + topRectHeight/bottomRectHeight）—— 与阅读页同源才能"真实落点"。
+  // 拖动中的元素用滑条实时值（不落盘），其余元素用落盘值作参照。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  private lpW(): number {
+    return this.winPx > 0 ? this.winPx / densityVp() : 0;
+  }
+
+  private lpH(): number {
+    return this.winHPx > 0 ? this.winHPx / densityVp() : 0;
+  }
+
+  private lpTextLeft(): number {
+    return this.lpW() * (1 - HL_DEF_WIDTH_RATIO) / 2;
+  }
+
+  private lpTextW(): number {
+    return this.lpW() * HL_DEF_WIDTH_RATIO;
+  }
+
+  /** 信息窗行带 y（vp；按面板当前趴伏位置设置 = 信息窗本体位置设置） */
+  private lpInfoBandY(): number {
+    return this.skinLeanPos === 0
+      ? this.topRectHeight + 12
+      : this.lpH() - this.bottomRectHeight - 8 - 18;
+  }
+
+  /** 元素的实时竖向位置：拖动中用它（滑条实时值），其余用落盘值 */
+  private lpY(key: string): number {
+    return (this.livePreviewVisible && this.livePreviewKey === key)
+      ? this.livePreviewY : this.offsetOf(key);
+  }
+
+  /** 跃显的实时横向位置百分比 */
+  private lpX(): number {
+    return (this.livePreviewVisible && this.livePreviewKey === SkinElementKey.INFOBAR_LEAN)
+      ? this.livePreviewX : this.posXOf(SkinElementKey.INFOBAR_LEAN);
+  }
+
+  /** 预览层的元素槽位（与渲染层同一条 selToSlot 通路） */
+  private lpSlot(key: string): SkinSlot | null {
+    return SkinStore.selToSlot(SkinStore.elemSel(key), NightMode.isDarkSurface());
+  }
+
+  /** 预览层素材源（file:// 直用；rawfile 相对路径包 $rawfile —— 与 ReaderPage3.skinSrc 同口径） */
+  private lpSrc(slot: SkinSlot): string | Resource {
+    const p: string = slot.resolvedPath ?? '';
+    return p.startsWith('file://') ? p : $rawfile(p);
+  }
+
+  /** 预览层纯读法：该元素是否画图片素材（@Builder 里不做局部语句，判定全在函数侧） */
+  private lpHasImg(key: string): boolean {
+    const slot: SkinSlot | null = this.lpSlot(key);
+    if (slot === null || slot.type === SkinAssetType.CODE) {
+      return false;
+    }
+    return (slot.resolvedPath ?? '').length > 0;
+  }
+
+  /** 预览层纯读法：code 通道底色（无槽位/图片素材 = 透明） */
+  private lpColor(key: string): string {
+    const slot: SkinSlot | null = this.lpSlot(key);
+    if (slot === null || slot.type !== SkinAssetType.CODE) {
+      return 'transparent';
+    }
+    return slot.color ?? 'transparent';
+  }
+
+  /** 预览层纯读法：图片源（lpHasImg 为 true 才调用） */
+  private lpImg(key: string): string | Resource {
+    const slot: SkinSlot | null = this.lpSlot(key);
+    return slot !== null ? this.lpSrc(slot) : '';
+  }
+
+  /** 预览层单元素矩形（key 分派；被拖动元素加高亮描边） */
+  @Builder
+  lpRect(key: string, x: number, y: number, w: number, h: number, isBorder: boolean) {
+    if (isBorder) {
+      Column()
+        .width(w).height(h)
+        .border({
+          width: 2,
+          color: this.livePreviewKey === key ? '#007DFF' : 'rgba(127,127,127,0.8)',
+          style: BorderStyle.Dashed
+        })
+        .borderRadius(6)
+        .opacity(0.8)
+    } else {
+      Column() {
+        if (this.lpHasImg(key)) {
+          Image(this.lpImg(key))
+            .width('100%').height('100%')
+            .objectFit(ImageFit.Contain)
+            .draggable(false)
+        }
+      }
+      .width(w).height(h)
+      .backgroundColor(this.lpColor(key))
+      .border({
+        width: this.livePreviewKey === key ? 2 : 1,
+        color: this.livePreviewKey === key ? '#007DFF' : 'rgba(127,127,127,0.5)',
+        style: this.livePreviewKey === key ? BorderStyle.Solid : BorderStyle.Dashed
+      })
+      .borderRadius(6)
+      .opacity(0.75)
+    }
+  }
+
+  /** 全尺寸半透明模拟阅读层：页背景 + 各元素真实落点（几何真源与阅读页同源） */
+  @Builder
+  livePreviewLayer() {
+    Stack() {
+      // 半透明遮罩（压暗面板内容，模拟层浮起）
+      Column()
+        .width('100%').height('100%')
+        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)')
+      // 模拟阅读页画布（全尺寸）
+      Stack() {
+        // 上下留白带（当前选择，落盘/实时竖向位置）
+        this.lpRect(SkinElementKey.BAND_TOP, 0, this.lpY(SkinElementKey.BAND_TOP),
+          this.lpW(), scrollTopInsetVp(), false)
+        this.lpRect(SkinElementKey.BAND_BOTTOM, 0,
+          this.lpH() - scrollBottomInsetVp() + this.lpY(SkinElementKey.BAND_BOTTOM),
+          this.lpW(), scrollBottomInsetVp(), false)
+        // 阅读区框素材 + 正文·边框（同基准矩形，线框/素材可对齐叠开）
+        this.lpRect(SkinElementKey.TEXT_FRAME,
+          this.lpTextLeft() - 16, scrollTopInsetVp() - 16 + this.lpY(SkinElementKey.TEXT_FRAME),
+          this.lpTextW() + 32,
+          Math.max(2, (this.lpH() - scrollBottomInsetVp()) - (scrollTopInsetVp() - 16))
+            + this.lpY(SkinElementKey.TEXT_FRAME), false)
+        this.lpRect(SkinElementKey.TEXT_BORDER,
+          this.lpTextLeft() - 16, scrollTopInsetVp() - 16 + this.lpY(SkinElementKey.TEXT_BORDER),
+          this.lpTextW() + 32,
+          Math.max(2, (this.lpH() - scrollBottomInsetVp()) - (scrollTopInsetVp() - 16))
+            + this.lpY(SkinElementKey.TEXT_BORDER), true)
+        // 信息窗传统底板（按当前信息窗位置上/下态）+ 边框
+        this.lpRect(SkinElementKey.INFOBAR_BG_TOP, this.lpTextLeft() - 16,
+          this.lpInfoBandY() + this.lpY(SkinElementKey.INFOBAR_BG_TOP),
+          this.lpTextW() + 32, 18, false)
+        this.lpRect(SkinElementKey.INFOBAR_BORDER, this.lpTextLeft() - 16,
+          this.lpInfoBandY() + this.lpY(SkinElementKey.INFOBAR_BORDER),
+          this.lpTextW() + 32, 18, true)
+        // 跃显（方形 48vp；横位实时；趴伏位置按面板设置）
+        this.lpRect(SkinElementKey.INFOBAR_LEAN,
+          this.lpTextLeft() - 16 + (this.lpTextW() + 32 - 48) * this.lpX() / 100,
+          this.skinLeanPos === 0
+            ? this.lpInfoBandY() - 48
+            : this.lpInfoBandY() + 18,
+          48, 48, false)
+      }
+      .width('100%').height('100%')
+      // 提示条
+      Column() {
+        Text('松手后消失 · 元素位置以进阅读页为准')
+          .fontSize(11)
+          .fontColor('rgba(255,255,255,0.85)')
+      }
+      .width('100%')
+      .padding({ bottom: 24 })
+      .alignItems(HorizontalAlign.Center)
+      .justifyContent(FlexAlign.End)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
   }
 
   /**
@@ -2026,6 +2301,11 @@ export struct ReaderSkinPanel {
     .alignItems(VerticalAlign.Center)
     .width(72)
     .height(34)
+    // 底部让位悬浮 dock + 抬 12vp（原 overlay offset 语义，2026-11-15 随面板悬浮层合并进 Stack）
+    .margin({
+      right: 16,
+      bottom: ImmersiveMaterialUtil.dockContentEndOffset(this.bottomRectHeight) + 12
+    })
     .borderRadius(17)
     .backgroundColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.92)' : 'rgba(0,0,0,0.8)')
     .shadow({ radius: 10, color: 'rgba(0,0,0,0.25)', offsetY: 3 })

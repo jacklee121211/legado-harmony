@@ -163,6 +163,8 @@ export interface SkinPortable {
   leanS: number;
   /** 信息窗·边框整套（2026-11-10 v2 新增；v1 快照无此字段 ⇒ 对端对齐为「关」） */
   bd: SkinPortableBorder | null;
+  /** 正文·边框整套（2026-11-15 v3 新增；v1/v2 快照无此字段 ⇒ 对端对齐为「关」） */
+  fb: SkinPortableBorder | null;
   /**
    * ⚠️ 2026-11-13：**信息窗整套（9 项设置）已迁出本文件** —— 它属于「设置包」
    * （`common/settings/SettingsContinuity.ets`），皮肤包从此只管"皮肤像素"。
@@ -196,9 +198,10 @@ export class SkinContinuity {
    * 当前皮肤格式版本（与 `SkinCore.SKIN_FORMAT_VERSION` 解耦：这是"便携快照"的版本）。
    * v2（2026-11-10）：增 `leanX`（跃显横向位置）与 `bd`（信息窗·边框整套）；
    * 2026-11-12 在 v2 内扩展 `leanS`（跃显大小）——v2 从未发版，无兼容包袱。
-   * 旧端（v1）解析忽略新字段（parse 宽松），新端收 v1 快照按"无边框/居中/标准大小"对齐。
+   * v3（2026-11-15）：增 `fb`（正文·边框整套，与 bd 同构）。旧快照 parse 宽松忽略新字段，
+   * 新端收旧快照按"正文边框关/居中/标准大小"对齐。
    */
-  static readonly PORTABLE_VERSION: number = 2;
+  static readonly PORTABLE_VERSION: number = 3;
 
   // ══════════════════════════════════════════════════════════════════════════
   // 采集 / 归一化 / 签名
@@ -217,7 +220,8 @@ export class SkinContinuity {
       lean: PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number,
       leanX: SkinStore.elemPosX(SkinElementKey.INFOBAR_LEAN),
       leanS: SkinStore.elemScale(SkinElementKey.INFOBAR_LEAN),
-      bd: SkinContinuity.readBorder(),
+      bd: SkinContinuity.readBorder(SkinElementKey.INFOBAR_BORDER),
+      fb: SkinContinuity.readBorder(SkinElementKey.TEXT_BORDER),
       // ── 2026-11-13 补齐的状态旗与自定义素材（都不进签名，见文件头 §四）────────
       st: SkinStore.isCustomState() ? 1 : 0,
       cust: SkinContinuity.collectCust(),
@@ -336,12 +340,12 @@ export class SkinContinuity {
     return n;
   }
 
-  /** 采集信息窗·边框（2026-11-10 v2）：配置 + 图层/微调/尺寸一并带走（颜色统一转小写进签名） */
-  private static readBorder(): SkinPortableBorder {
-    const cfg: SkinElemBorder = SkinStore.elemBorder(SkinElementKey.INFOBAR_BORDER);
-    const layer: number = SkinStore.elemLayer(SkinElementKey.INFOBAR_BORDER);
-    const offY: number = SkinStore.elemOffsetY(SkinElementKey.INFOBAR_BORDER);
-    const size: SkinElemSize = SkinStore.elemSize(SkinElementKey.INFOBAR_BORDER);
+  /** 采集一个边框配置（2026-11-10 v2 信息窗·边框；2026-11-15 v3 参数化，正文·边框同款） */
+  private static readBorder(key: string): SkinPortableBorder {
+    const cfg: SkinElemBorder = SkinStore.elemBorder(key);
+    const layer: number = SkinStore.elemLayer(key);
+    const offY: number = SkinStore.elemOffsetY(key);
+    const size: SkinElemSize = SkinStore.elemSize(key);
     const out: SkinPortableBorder = {
       on: cfg.on,
       st: cfg.style === SKIN_BORDER_STYLE_DASHED ? 1 : 0,
@@ -420,6 +424,10 @@ export class SkinContinuity {
     parts.push('bd' + (p.bd === undefined || p.bd === null || !p.bd.on ? '-'
       : '1,' + p.bd.st + ',' + p.bd.w + ',' + p.bd.c + ',' + p.bd.r
         + ',' + p.bd.l + ',' + p.bd.y + ',' + p.bd.dw + ',' + p.bd.dh));
+    // 正文·边框（2026-11-15 v3）：与 bd 同款折叠口径（关态 = '-'，开态才比完整配置）
+    parts.push('fb' + (p.fb === undefined || p.fb === null || !p.fb.on ? '-'
+      : '1,' + p.fb.st + ',' + p.fb.w + ',' + p.fb.c + ',' + p.fb.r
+        + ',' + p.fb.l + ',' + p.fb.y + ',' + p.fb.dw + ',' + p.fb.dh));
     return parts.join('|');
   }
 
@@ -520,24 +528,9 @@ export class SkinContinuity {
     const leanS: number = raw.leanS === undefined || raw.leanS === null
       ? 0
       : Math.max(-100, Math.min(100, SkinContinuity.num(raw.leanS)));
-    let bd: SkinPortableBorder | null = null;
-    if (raw.bd !== undefined && raw.bd !== null) {
-      const b: SkinPortableBorder = raw.bd as SkinPortableBorder;
-      if (b !== undefined && b !== null) {
-        bd = {
-          on: b.on === true,
-          st: SkinContinuity.num(b.st) === 1 ? 1 : 0,
-          w: Math.max(1, Math.min(10, SkinContinuity.num(b.w))),
-          c: typeof b.c === 'string' && b.c.length > 0
-            ? b.c.toLowerCase() : SKIN_BORDER_DEFAULT.color.toLowerCase(),
-          r: Math.max(0, Math.min(50, SkinContinuity.num(b.r))),
-          l: Math.max(1, Math.min(4, SkinContinuity.num(b.l))),
-          y: SkinContinuity.num(b.y),
-          dw: SkinContinuity.num(b.dw),
-          dh: SkinContinuity.num(b.dh)
-        };
-      }
-    }
+    let bd: SkinPortableBorder | null = SkinContinuity.parseBorder(raw.bd);
+    // 正文·边框（v3）：v1/v2 快照无 fb 字段 ⇒ null ⇒ apply 对齐为「关」（与 bd 的 v1 口径一致）
+    const fb: SkinPortableBorder | null = SkinContinuity.parseBorder(raw.fb);
     // ── 2026-11-13 状态旗/自定义素材：缺省 = 未携带/空表 ⇒ 与旧版载荷逐字节兼容 ──────
     const stRaw: number = raw.st === undefined || raw.st === null ? -1 : SkinContinuity.num(raw.st);
     const st: number = stRaw < 0 ? -1 : (stRaw >= 1 ? 1 : 0);
@@ -565,9 +558,30 @@ export class SkinContinuity {
       leanX: leanX,
       leanS: leanS,
       bd: bd,
+      fb: fb,
       st: st,
       cust: cust,
       elems: SkinContinuity.sortByKeys(elems)
+    };
+    return out;
+  }
+
+  /** 边框字段严格解析（bd/fb 共用）；非法/缺省 = null（apply 对齐为「关」） */
+  private static parseBorder(b: SkinPortableBorder | undefined | null): SkinPortableBorder | null {
+    if (b === undefined || b === null) {
+      return null;
+    }
+    const out: SkinPortableBorder = {
+      on: b.on === true,
+      st: SkinContinuity.num(b.st) === 1 ? 1 : 0,
+      w: Math.max(1, Math.min(10, SkinContinuity.num(b.w))),
+      c: typeof b.c === 'string' && b.c.length > 0
+        ? b.c.toLowerCase() : SKIN_BORDER_DEFAULT.color.toLowerCase(),
+      r: Math.max(0, Math.min(50, SkinContinuity.num(b.r))),
+      l: Math.max(1, Math.min(4, SkinContinuity.num(b.l))),
+      y: SkinContinuity.num(b.y),
+      dw: SkinContinuity.num(b.dw),
+      dh: SkinContinuity.num(b.dh)
     };
     return out;
   }
@@ -705,25 +719,11 @@ export class SkinContinuity {
       SkinStore.setElemOffsetY(e.k, e.y);
       SkinStore.setElemSize(e.k, e.dw, e.dh);
     }
-    // ⑤ 信息窗·边框（v2 字段；配置型元素，不走 elems）：
-    //    源端关/无（bd = null 或 on=false）⇒ 对端也对齐为「关」+ 参数归默认，保证观感一致；
-    //    源端开 ⇒ 整套配置 + 图层/微调/尺寸照搬。
-    const d: SkinElemBorder = SKIN_BORDER_DEFAULT;
-    if (p.bd !== undefined && p.bd !== null) {
-      SkinStore.setElemBorder(SkinElementKey.INFOBAR_BORDER, {
-        on: p.bd.on, style: p.bd.st, widthVp: p.bd.w, color: p.bd.c, radiusVp: p.bd.r
-      });
-      SkinStore.setElemLayer(SkinElementKey.INFOBAR_BORDER, p.bd.l);
-      SkinStore.setElemOffsetY(SkinElementKey.INFOBAR_BORDER, p.bd.y);
-      SkinStore.setElemSize(SkinElementKey.INFOBAR_BORDER, p.bd.dw, p.bd.dh);
-    } else {
-      SkinStore.setElemBorder(SkinElementKey.INFOBAR_BORDER, {
-        on: false, style: d.style, widthVp: d.widthVp, color: d.color, radiusVp: d.radiusVp
-      });
-      SkinStore.setElemLayer(SkinElementKey.INFOBAR_BORDER, 1);
-      SkinStore.setElemOffsetY(SkinElementKey.INFOBAR_BORDER, 0);
-      SkinStore.setElemSize(SkinElementKey.INFOBAR_BORDER, 0, 0);
-    }
+    // ⑤ 边框（v2 信息窗·边框 `bd`；2026-11-15 v3 正文·边框 `fb`）：
+    //    配置型元素，不走 elems。源端关/无（null 或 on=false）⇒ 对端对齐为「关」+ 参数归默认；
+    //    源端开 ⇒ 整套配置 + 图层/竖向位置/尺寸照搬。
+    SkinContinuity.applyBorder(SkinElementKey.INFOBAR_BORDER, p.bd);
+    SkinContinuity.applyBorder(SkinElementKey.TEXT_BORDER, p.fb);
     // ⑥ 信息窗整套（2026-11-13 迁出）：**不在皮肤包里了** —— 属于「设置包」
     //    （`common/settings/SettingsContinuity.ets`，由 `Index.continueOpenReader` 在皮肤对齐前
     //    先应用）。这里保留注释只为说明边界：皮肤包只管"皮肤像素"，设置包管"开关/档位"。
@@ -733,6 +733,26 @@ export class SkinContinuity {
       SkinStore.setCustomState(p.st === 1);
     }
     return degraded;
+  }
+
+  /** 一个边框配置的对齐写回（bd/fb 共用；源端关/无 = 对端归「关」+ 参数归默认） */
+  private static applyBorder(key: string, b: SkinPortableBorder | undefined | null): void {
+    const d: SkinElemBorder = SKIN_BORDER_DEFAULT;
+    if (b !== undefined && b !== null) {
+      SkinStore.setElemBorder(key, {
+        on: b.on, style: b.st, widthVp: b.w, color: b.c, radiusVp: b.r
+      });
+      SkinStore.setElemLayer(key, b.l);
+      SkinStore.setElemOffsetY(key, b.y);
+      SkinStore.setElemSize(key, b.dw, b.dh);
+    } else {
+      SkinStore.setElemBorder(key, {
+        on: false, style: d.style, widthVp: d.widthVp, color: d.color, radiusVp: d.radiusVp
+      });
+      SkinStore.setElemLayer(key, 1);
+      SkinStore.setElemOffsetY(key, 0);
+      SkinStore.setElemSize(key, 0, 0);
+    }
   }
 
   // ══════════════════════════════════════════════════════════════════════════
