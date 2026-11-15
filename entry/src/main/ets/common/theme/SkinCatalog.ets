@@ -56,6 +56,11 @@ export interface CatalogSkin {
   changelog: string;
   /** 包文件名（`<id>_v<ver>.zip`） */
   file: string;
+  /**
+   * 包内元素 key 数组（index.json 的 `elems` 字段，2026-11-15 新增；打包工具自动生成）。
+   * 空 = 旧条目没带（只出现在「主题包」页签，不参与子分类检索）。
+   */
+  elems: string[];
 }
 
 /** 目录 API 单项（只取用到的字段） */
@@ -86,6 +91,8 @@ interface IndexPack {
   file?: string;
   preview?: string;
   previewColor?: string;
+  /** 包内元素 key 数组（2026-11-15 新增，可选；旧条目没有 ⇒ 子分类不收录） */
+  elems?: string[];
   tags?: string;
   changelog?: string;
 }
@@ -221,7 +228,7 @@ export class SkinCatalog {
     try {
       listText = await SkinCatalog.getText(SkinCatalog.contentsUrl());
     } catch (e) {
-      SkinCatalog.lastFailedReason = SkinCatalog.reasonOf(e);
+      SkinCatalog.lastFailedReason = SkinCatalog.reasonOf(e, '主题库目录');
       hilog.warn(DOMAIN, TAG, 'contents api failed: %{public}s', SkinCatalog.lastFailedReason);
       return SkinCatalog.load();
     }
@@ -256,7 +263,8 @@ export class SkinCatalog {
     try {
       indexText = await SkinCatalog.getText(indexUrl);
     } catch (e) {
-      SkinCatalog.lastFailedReason = '读取主题库清单失败';
+      SkinCatalog.lastFailedReason = SkinCatalog.reasonOf(e, '主题库清单');
+      hilog.warn(DOMAIN, TAG, 'index fetch failed: %{public}s', SkinCatalog.lastFailedReason);
       return SkinCatalog.load();
     }
     let idx: IndexFile | null = null;
@@ -313,6 +321,15 @@ export class SkinCatalog {
       const previewName: string = (p.preview !== undefined && p.preview !== '')
         ? skinSafeFileName(p.preview) : '';
       const colorRaw: string = typeof p.previewColor === 'string' ? p.previewColor : '';
+      // 元素 key 数组（2026-11-15 子分类检索用）：宽松收集 string，非法条目丢弃
+      const elems: string[] = [];
+      if (p.elems !== undefined && p.elems !== null && Array.isArray(p.elems)) {
+        for (let j = 0; j < p.elems.length; j++) {
+          if (typeof p.elems[j] === 'string' && p.elems[j].length > 0) {
+            elems.push(p.elems[j]);
+          }
+        }
+      }
       const entry: CatalogSkin = {
         id: id,
         name: typeof p.name === 'string' ? p.name : id,
@@ -327,7 +344,8 @@ export class SkinCatalog {
         previewColor: /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(colorRaw) ? colorRaw : '#F2F2F2',
         tags: typeof p.tags === 'string' ? p.tags : '',
         changelog: typeof p.changelog === 'string' ? p.changelog : '',
-        file: file
+        file: file,
+        elems: elems
       };
       // 同一 id 重复出现 ⇒ 只保留版本最高的那条（避免列表里出现两个同名卡片）
       let replaced: boolean = false;
@@ -401,7 +419,7 @@ export class SkinCatalog {
       hilog.info(DOMAIN, TAG, 'downloaded: %{public}d bytes -> %{public}s', data.byteLength, dest);
       return true;
     } catch (e) {
-      SkinCatalog.lastFailedReason = SkinCatalog.reasonOf(e);
+      SkinCatalog.lastFailedReason = SkinCatalog.reasonOf(e, '主题包');
       hilog.error(DOMAIN, TAG, 'download failed: %{public}s', SkinCatalog.lastFailedReason);
       return false;
     } finally {
@@ -412,6 +430,7 @@ export class SkinCatalog {
   }
 
   // ── 内部：HTTP 取文本 ─────────────────────────────────────────────────────
+  /** GET 文本（目录 API / index.json 共用）；失败抛 `HTTP <code>`，文案由 reasonOf 细化 */
   private static async getText(url: string): Promise<string> {
     let req: http.HttpRequest | null = null;
     try {
@@ -434,21 +453,36 @@ export class SkinCatalog {
     }
   }
 
-  /** 把异常翻译成用户能看懂的原因（字库踩过"全塌缩成网络问题"的坑） */
-  private static reasonOf(e: Object | BusinessError): string {
+  /**
+   * 把异常翻译成用户能看懂的原因（字库踩过"全塌缩成网络问题"的坑）。
+   * 2026-11-15：加 `step` 前缀 + HTTP 状态码特判 —— 之前用户看到"网络异常：HTTP 404"
+   * 分不清是目录、清单还是包体哪一步挂了。
+   */
+  private static reasonOf(e: Object | BusinessError, step: string): string {
     const err: BusinessError = e as BusinessError;
     const msg: string = err?.message ?? String(e);
     const low: string = msg.toLowerCase();
+    if (low.indexOf('http') >= 0) {
+      const m: RegExpMatchArray | null = msg.match(/HTTP\s*(\d+)/i);
+      const code: string = m !== null && m !== undefined ? m[1] : '';
+      if (code === '404') {
+        return step + '不可用（404）：仓库可能已改名/下架，或当前网络受限，请稍后刷新重试';
+      }
+      if (code === '403') {
+        return step + '被拒绝（403）：请求过于频繁或被限流，请稍后刷新重试';
+      }
+      return step + '请求失败（' + (code.length > 0 ? 'HTTP ' + code : msg) + '）';
+    }
     if (low.indexOf('timeout') >= 0 || low.indexOf('timed out') >= 0) {
-      return '网络超时，请稍后重试';
+      return step + '网络超时，请稍后重试';
     }
     if (low.indexOf('resolve') >= 0 || low.indexOf('dns') >= 0) {
-      return '域名解析失败，请检查网络';
+      return step + '域名解析失败，请检查网络';
     }
     if (low.indexOf('connect') >= 0) {
-      return '连接服务器失败，请检查网络';
+      return step + '连接服务器失败，请检查网络';
     }
-    return msg.length > 0 ? ('网络异常：' + msg) : '网络异常';
+    return step + (msg.length > 0 ? ('网络异常：' + msg) : '网络异常');
   }
 
   /** 本机 App versionCode（读不到 = 0，此时不做 minAppVersion 过滤） */

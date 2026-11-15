@@ -243,6 +243,69 @@ export const SKIN_BORDER_RADIUS_MIN_VP: number = 0;
 export const SKIN_BORDER_RADIUS_MAX_VP: number = 50;
 
 /**
+ * 在线主题库 · 子分类页签表（2026-11-15 改版，与面板元素组一一对应）：
+ * · 总弹窗「主题包」页签 = 整套视角（全部包；应用走 `SkinStore.applyPresetPack` 部分包语义）；
+ * · 其余页签 = **元素维度**：目录条目 `elems` 含组内任一 key 即成卡，
+ *   点击 = 下载整包 + **只应用该组**（`SkinStore.applyPackGroup`，不碰组外元素）；
+ * · 信息窗 = 传统包裹两 key 一组一卡（同面板「信息窗·传统」组语义）；
+ * · 留白 = 顶/底**分卡独立应用**（素材有方向性：top 重心偏下缘、bottom 偏上缘，且包允许只配其一
+ *   —— 用户 2026-11-15 拍板）。
+ * 消费方：SkinStoreDialog（总弹窗页签）、ElementSkinDialog（元素皮肤弹窗的数据源同构）。
+ */
+export interface SkinCatalogGroup {
+  /** 组名（页签内分组副标题；多数页签只有一组） */
+  title: string;
+  /** 组内元素 key（应用时逐 key 写入包内有槽位的，没槽位的跳过） */
+  keys: string[];
+}
+
+export interface SkinCatalogTab {
+  /** 页签名（不含「主题包」页签 —— 那是固定首签） */
+  title: string;
+  /** 页签内的组（每组独立成卡） */
+  groups: SkinCatalogGroup[];
+}
+
+export const SKIN_CATALOG_TABS: SkinCatalogTab[] = [
+  { title: '正文区域', groups: [{ title: '正文区域', keys: [SkinElementKey.TEXT_FRAME] }] },
+  { title: '信息窗',
+    groups: [{ title: '信息窗·包裹',
+      keys: [SkinElementKey.INFOBAR_BG_TOP, SkinElementKey.INFOBAR_BG_BOTTOM] }] },
+  { title: '跃显', groups: [{ title: '跃显', keys: [SkinElementKey.INFOBAR_LEAN] }] },
+  { title: '留白', groups: [
+    { title: '顶部留白', keys: [SkinElementKey.BAND_TOP] },
+    { title: '底部留白', keys: [SkinElementKey.BAND_BOTTOM] }
+  ] }
+];
+
+/** 判断目录条目的 elems（元素 key 数组）是否覆盖一个组（含组内任一 key 即算） */
+export function catalogElemsCover(elems: string[], keys: string[]): boolean {
+  for (let i = 0; i < keys.length; i++) {
+    for (let j = 0; j < elems.length; j++) {
+      if (elems[j] === keys[i]) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 元素 key 的展示短名（组名，如「顶部留白」；查不到 = 原文）——卡片「包含元素」chips 用 */
+export function skinElemShortName(key: string): string {
+  for (let t = 0; t < SKIN_CATALOG_TABS.length; t++) {
+    const groups: SkinCatalogGroup[] = SKIN_CATALOG_TABS[t].groups;
+    for (let g = 0; g < groups.length; g++) {
+      for (let k = 0; k < groups[g].keys.length; k++) {
+        if (groups[g].keys[k] === key) {
+          return groups[g].title;
+        }
+      }
+    }
+  }
+  return key;
+}
+
+/**
  * 同层固定优先序（2026-11-08 用户拍板；2026-11-10 增边框）：数组序 = 顶层优先序（越靠前越在上层）。
  * 优先级规则：信息窗与绝对显示区域皮肤最高、上下留白第二 —— 图层号相同时按本序断 tie：
  * 跃显 > 信息窗·边框 > 信息窗·传统 > 阅读区框 > 顶部留白 > 底部留白。

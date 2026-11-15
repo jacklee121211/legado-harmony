@@ -512,12 +512,11 @@ export class SkinStore {
   }
 
   /**
-   * 一键整套方案：把某个包的 五组元素 写进选择表（信息窗传统一个选择写 top+bottom 两个键，
-   * 跃显单键；2026-11-07）。
-   * packId = '' ⇒ 按键清空全部组（默认外观），不动其它键。
-   * ⚠️ 2026-11-12 用户拍板：**预设方案卡片行已下线**（将来按规范后的预设包重加），
-   * 本接口保留待用——届时需定义"填充是否带参数重置"契约；'' 分支当前由
-   * 面板「默认外观 = 全部重置」（applyDefaultLook）继续使用。
+   * 一键整套方案：把某个包的全部可渲染元素写进选择表。
+   * packId = '' ⇒ 清空全部组（默认外观），不动其它键。
+   * ⚠️ **2026-11-15 部分包口径（用户拍板）**：包里**没配**的元素不再清成"无"，
+   * 而是**保留用户现状** —— 在线主题库接受不完整包（只有个别元素），应用时只动包内有的。
+   * "全部回默认"的入口是面板「默认外观 = 全部重置」（applyPresetPack('') 分支）。
    */
   static applyPresetPack(packId: string): void {
     const keys: string[] = SkinStore.RENDER_KEYS;
@@ -534,16 +533,40 @@ export class SkinStore {
     for (let i = 0; i < keys.length; i++) {
       const slot: SkinSlot | null = findSlot(pack, keys[i]);
       if (slot === null) {
-        SkinStore.setElemSel(keys[i], null); // 包里没配这个元素 = 无（透出真实背景）
+        continue; // 部分包：没配的元素保留用户现状（旧实现写 null = 静默清掉其它皮肤）
+      }
+      SkinStore.setElemSel(keys[i], SkinStore.selFromSlot(keys[i], slot, pack.id));
+    }
+  }
+
+  /**
+   * 只应用一个包的**一个元素组**（2026-11-15，总弹窗子分类卡与元素皮肤弹窗的入口）：
+   * 组内 key 包里有槽位就写入、没槽位就跳过（不动用户现状）——"精准换装"。
+   * 与 `applyPresetPack` 的区别：不碰组外任何元素。
+   * 调用后通常要跟 `SkinStore.ensureOn()`（总开关门禁）。
+   */
+  static applyPackGroup(packId: string, keys: string[]): void {
+    const pack: SkinPack | null = SkinStore.activePackById(packId);
+    if (pack === null) {
+      return;
+    }
+    for (let i = 0; i < keys.length; i++) {
+      const slot: SkinSlot | null = findSlot(pack, keys[i]);
+      if (slot === null) {
         continue;
       }
-      const sel: SkinElemSel = {
-        key: keys[i], type: slot.type,
-        asset: slot.asset, sourcePack: pack.id,
-        color: slot.color, colorEnd: slot.colorEnd, slice: slot.slice
-      };
-      SkinStore.setElemSel(keys[i], sel);
+      SkinStore.setElemSel(keys[i], SkinStore.selFromSlot(keys[i], slot, pack.id));
     }
+  }
+
+  /** 包槽位 → 元素选择（applyPresetPack / applyPackGroup 共用一条构造通路） */
+  private static selFromSlot(key: string, slot: SkinSlot, packId: string): SkinElemSel {
+    const sel: SkinElemSel = {
+      key: key, type: slot.type,
+      asset: slot.asset, sourcePack: packId,
+      color: slot.color, colorEnd: slot.colorEnd, slice: slot.slice
+    };
+    return sel;
   }
 
   // ══════════════════════════════════════════════════════════════════════════
