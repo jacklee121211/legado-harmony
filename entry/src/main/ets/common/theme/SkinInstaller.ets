@@ -653,8 +653,10 @@ export class SkinInstaller {
   }
 
   /**
-   * 素材相对路径安全校验：禁止绝对路径 / 反斜杠 / `..` / 控制字符；
-   * 只允许 `[A-Za-z0-9._-]` 与 `/`（结构 = 目录/文件名，可多级）。
+   * 素材相对路径安全校验（2026-11-15 放宽为**黑名单制**，支持中文素材名）：
+   * 禁止绝对路径（`/` 开头）/ 反斜杠 / `..` / 控制字符 / DEL；
+   * 其余可见字符（含中文等 Unicode）与 `/` 目录分隔均允许。
+   * zip 文件名与预览图名仍走 `skinSafeFileName`（ASCII）——它们由 App 端拼接，不经此处。
    */
   private static safeAsset(asset: string): boolean {
     if (asset.length === 0 || asset.length > 200) {
@@ -663,7 +665,13 @@ export class SkinInstaller {
     if (asset.startsWith('/') || asset.indexOf('\\') >= 0 || asset.indexOf('..') >= 0) {
       return false;
     }
-    return new RegExp('^[A-Za-z0-9._/-]+$').test(asset);
+    for (let i = 0; i < asset.length; i++) {
+      const c: number = asset.charCodeAt(i);
+      if (c < 0x20 || c === 0x7F) {
+        return false; // 控制字符 / DEL
+      }
+    }
+    return true;
   }
 
   /** 颜色形态：#RRGGBB 或 #AARRGGBB（渲染层直接吃这两个形态，别的会被当透明） */
