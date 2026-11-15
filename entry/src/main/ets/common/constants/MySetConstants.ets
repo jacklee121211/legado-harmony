@@ -51,6 +51,13 @@ export default class MySetConstants {
    * （ListenUnlock.isUnlocked()）；切换真正落盘到 TtsPrefs.ttsEngine。
    */
   static readonly SET_EDGE_TTS: string = 'setEdgeTts';
+  /**
+   * 后门「VIP 开关（调试）」（2026-11-16 用户要求）：紧挨着「使用 Edge TTS 引擎」下面，
+   * 已开通 VIP 的账号也能一键切成非 VIP，方便验锁定态 UI。
+   * 真身是 `VipManager` 的独立压制位（键 `VipDebugForceOff`）：不写购买缓存位，
+   * 所以 IAP「只升不降」刷新与测试账号登录都冲不掉它；本常量只做**行标识**，不落盘。
+   */
+  static readonly SET_VIP_DEBUG: string = 'setVipDebug';
   /** 标定模式（开发者）开关（2026-09-26）：解锁后在我的-设置出现，读写 TtsHlCalibV3 的 dev 字段 */
   static readonly SET_CALIB_DEV: string = 'setCalibDev';
   /**
@@ -107,13 +114,8 @@ export default class MySetConstants {
    * 主题面板「信息窗区域 → 跃显」行内切换。信息窗主开关关闭时跃显同样不渲染。
    */
   static readonly SET_READER_SKIN_LEAN_POS: string = 'setReaderSkinLeanPos';
-  /**
-   * 皮肤「实时位置预览」开关（2026-11-15 用户拍板，默认关 = 零变化；Preferences 落盘）。
-   * 开启后：主题面板里按住任意元素的「竖向位置 / 横向位置」滑条，
-   * 面板上浮现**全尺寸半透明模拟阅读层**，被拖动元素实时跟随滑条值移动 ——
-   * 只看落点，不落盘（拖动中不写表，抬手才写，与滑条落盘口径一致）。
-   */
-  static readonly SET_SKIN_LIVE_PREVIEW: string = 'setSkinLivePreview';
+  // 2026-11-16 用户拍板取消「实时位置预览」⇒ 键 `SET_SKIN_LIVE_PREVIEW`（'setSkinLivePreview'）
+  // 连同整条功能一起删除：开关是它唯一入口，留着键只会变成无人消费的死配置。
   /** 书架书名是否显示文件拓展名（2026-09-27，默认关=隐藏 .txt 等后缀；Preferences 落盘） */
   static readonly SET_EXT_NAME: string = 'setExtName';
 

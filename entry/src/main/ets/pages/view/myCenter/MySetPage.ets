@@ -359,6 +359,14 @@ export default struct MySetPage{
         new SetList(false, '使用 Edge TTS 引擎', this.edgeTtsOn, '',
           '联网云端合成，音色更丰富、句级进度更准；关闭=系统本地引擎（离线可用）。仅供学习测试，禁止商用',
           MySetConstants.SET_EDGE_TTS),
+        // ── 后门 VIP 开关（2026-11-16 用户要求：紧跟「使用 Edge TTS」下面）──────────────
+        // 已开通 VIP 的账号也能一键切成非 VIP（验锁定态 UI 用）。
+        // 落点不是购买缓存位，而是 VipManager 的**独立压制位**（`VipDebugForceOff`）⇒
+        // IAP「只升不降」刷新 / 测试账号登录都冲不掉；重新打开 = 恢复账号真实权益。
+        // `rightText` 常驻显示账号真实状态，免得"关了 VIP 不知道是账号本来没开通"。
+        new SetList(false, 'VIP 开关（调试）', this.vipOn, this.vipOn ? '账号：VIP' : '账号：非 VIP',
+          '关 = 本机立即按非 VIP 处理（主题/防窥/导入等全部重新锁定），重启与购买记录刷新都不会冲掉；开 = 恢复按账号实际权益',
+          MySetConstants.SET_VIP_DEBUG),
         // ── 正文显示区调试浮层（2026-11-05 新增，用户要求：与 Edge TTS 放同一组）──────────
         // 打开后在阅读页覆盖一层 80% 透明的红色矩形，标出正文的**绝对显示区域**：
         //   上 = 首行上限、下 = 尾行下限、左右 = 文本宽。
@@ -836,7 +844,24 @@ export default struct MySetPage{
    * **立刻**重绘：买完关窗那一刻按钮就变实心皇冠 + 「VIP」，不需要退出再进设置页。
    * 同类先例：本文件 `:186` 的 `@StorageLink(VipManager.LOGIN_STORAGE_KEY) loginType`。
    */
-  @StorageLink(VipManager.STORAGE_KEY) vipOn: boolean = false
+  @StorageLink(VipManager.STORAGE_KEY) @Watch('syncVipDebugRow') vipOn: boolean = false
+
+  /**
+   * 后门「VIP 开关（调试）」行状态跟随有效值（2026-11-16）。
+   *
+   * 为什么必须挂 @Watch：VIP 会被**别处**改 —— 我的页退出测试账号登录（`VipManager.logout()`
+   * 会收回赠送的 VIP）、IAP 购买成功、以及本行自己。行对象是 `engineSetList` 里的引用，
+   * 不重新查表回填的话开关会停在旧状态（与防窥两行 `syncAntiPeepRows` 同一套写法）。
+   */
+  private syncVipDebugRow(): void {
+    for (let i = 0; i < this.engineSetList.length; i++) {
+      const row: SetList = this.engineSetList[i]
+      if (row.storageName === MySetConstants.SET_VIP_DEBUG) {
+        row.toggleStatus = this.vipOn
+        row.rightText = this.vipOn ? '账号：VIP' : '账号：非 VIP'
+      }
+    }
+  }
 
   /**
    * 加入喵阅官方 QQ 群（2026-10-21 新增；2026-10-24 改走 `forward/url`；2026-11-05 抽成公共件）。
@@ -1720,15 +1745,33 @@ export default struct MySetPage{
       case MySetConstants.SET_READER_TEXT_AREA_DEBUG:
         // 正文显示区调试浮层（2026-11-05 新增）：立即落盘；阅读页进场读同一个键。
         // ⚠️ `findSetRow()` 只查 other/info/about 三张表，**不含** `engineSetList`
-        //    （所以上面 Edge TTS 那行用的是 `engineSetList[0]`）。
-        //    本组顺序固定为 [0]=Edge TTS、[1]=正文绝对显示区、[2]=主题皮肤层、
-        //    [3]=留白带等比平铺，改顺序时这里要同步。
+        //    （所以 Edge TTS / VIP 开关 / 本行都用下标）。
+        //    本组顺序固定为 [0]=Edge TTS、[1]=VIP 开关（调试）、[2]=正文绝对显示区，
+        //    2026-11-16 插入 VIP 行后下标整体后移一位，改顺序时这里要同步。
         this.textAreaDebugOn = !this.textAreaDebugOn
-        if (this.engineSetList.length > 1) {
-          this.engineSetList[1].toggleStatus = this.textAreaDebugOn
+        if (this.engineSetList.length > 2) {
+          this.engineSetList[2].toggleStatus = this.textAreaDebugOn
         }
         PreferencesUtil.putSync(MySetConstants.SET_READER_TEXT_AREA_DEBUG, this.textAreaDebugOn)
         break;
+      // ── 后门 VIP 开关（2026-11-16 用户要求）────────────────────────────────────
+      // 语义：**开关 = 账号当前是否按 VIP 生效**。
+      //   · 现在有效 ⇒ 点它 = 强制非 VIP（写压制位，`VipManager.isVip()` 立刻 false）
+      //   · 现在无效 ⇒ 点它 = 清压制位，回到账号真实权益（本机账号是 VIP 才有得恢复）
+      // 每一步都 toast 说明落到了哪一态，避免"关了自己不知道账号本来就没开通"。
+      case MySetConstants.SET_VIP_DEBUG: {
+        if (VipManager.isVip()) {
+          VipManager.setDebugForceOff(true)
+          this.toast('已切换到「非 VIP」（调试压制），重启与购买记录刷新都不会冲掉')
+        } else {
+          VipManager.setDebugForceOff(false)
+          this.toast(VipManager.isVip()
+            ? '已恢复 VIP（按账号实际权益）'
+            : '该账号本身未开通 VIP，本开关不能凭空开通')
+        }
+        this.syncVipDebugRow()
+        break;
+      }
       case MySetConstants.SET_KEY_VOL:
         // 音量键翻页（2026-10-07）：落盘 + 立即对账订阅（阅读页不在时 refresh 只记账不订阅）
         // ⚠️ 2026-10-19：本行已并入「功能」组 ⇒ 行状态改用 findSetRow（不再用 keyTurnSetList[0]）。

@@ -81,15 +81,45 @@ export class VipManager {
     return pass === VipManager.EGG_PASS && VipManager.EGG_USER_ALIASES.indexOf(user) >= 0;
   }
 
-  /** VIP 是否已解锁（读缓存位；阶段2 后由 refreshFromIap 刷新） */
+  /**
+   * 调试压制位（2026-11-16 用户要求「后门里加一个开关，已 VIP 的账号也能关成非 VIP」）。
+   *
+   * 为什么是**独立压制位**、而不是直接把 `VipUnlocked` 缓存位写 false：
+   *   · `IapManager.refreshVip()` 是「只升不降」（查到已购就 `setVip(true)`，见 IapManager.ets:91-110），
+   *     冷启动/回前台都会跑一次 ⇒ 直接改缓存位会被它**静默冲回去**，开关等于没用；
+   *   · 测试账号登录也会 `setVip(true)`（`TEST_ACCOUNT_VIP_GRANT`）。
+   * ⇒ 缓存位仍是"账号真实权益"的事实源，本开关只压在它上面：`isVip() = 缓存位 && !压制位`。
+   *   重新打开开关 = 清压制位，立刻回到账号真实权益，不需要重登/重装。
+   * 键独立（`VipDebugForceOff`），不污染购买链路；关闭后重启依然生效（Preferences 落盘）。
+   */
+  private static readonly KEY_VIP_DEBUG_OFF: string = 'VipDebugForceOff';
+
+  /** VIP 是否已解锁（**有效值** = 缓存位 且 未被调试压制位按住） */
   static isVip(): boolean {
+    if (VipManager.debugForceOff()) {
+      return false;
+    }
     return PreferencesUtil.getSync(VipManager.KEY_VIP, false) as boolean;
   }
 
-  /** 写 VIP 缓存位并广播 */
+  /** 调试压制位是否生效（后门开关的真身；true = 强制按非 VIP 处理） */
+  static debugForceOff(): boolean {
+    return PreferencesUtil.getSync(VipManager.KEY_VIP_DEBUG_OFF, false) as boolean;
+  }
+
+  /**
+   * 后门写压制位（唯一写入口）：写盘 + **按有效值**广播，让所有 `@StorageLink('vipUnlocked')`
+   * 的界面（我的页皇冠 / 主题页 VIP 门禁 / 设置页防窥行 / 阅读页防窥升级钩子）同时翻面。
+   */
+  static setDebugForceOff(off: boolean): void {
+    PreferencesUtil.putSync(VipManager.KEY_VIP_DEBUG_OFF, off);
+    AppStorage.setOrCreate(VipManager.STORAGE_KEY, VipManager.isVip());
+  }
+
+  /** 写 VIP 缓存位并广播（广播的是**有效值** —— 压制位开着时不能把 UI 冲成"已开通"） */
   static setVip(v: boolean): void {
     PreferencesUtil.putSync(VipManager.KEY_VIP, v);
-    AppStorage.setOrCreate(VipManager.STORAGE_KEY, v);
+    AppStorage.setOrCreate(VipManager.STORAGE_KEY, VipManager.isVip());
   }
 
   static loginType(): string {

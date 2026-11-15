@@ -376,7 +376,7 @@ export class SkinStore {
   // Slider text + 面板文本），不是拍脑袋的默认值：
   //   正文·边框   实线 / 线粗 2 / 圆角 10 / 线色 #80B0AFA8 / 竖向 0 / 增宽增高 0 / 图层 1
   //   信息窗·边框 同上（两份配置型元素共用一套读数）
-  //   信息窗·跃显 横向位置 85% / 大小 0（标准）/ 竖向 +16vp / 趴在上方 / 图层 1
+  //   信息窗·跃显 横向位置 85% / 大小 0（标准）/ 竖向 +17vp / 趴在上方 / 图层 1
   // ⚠️ 配置型边框**不在皮肤包里**（主题包写这两个 key 会被安装器整包拒），所以预览的边框
   //    必须由本方法单独给；渲染层在预览模式下用它替换 `elemBorder()` 的用户表。
   // ══════════════════════════════════════════════════════════════════════════
@@ -385,8 +385,8 @@ export class SkinStore {
   static readonly PREVIEW_LEAN_POS_X: number = 85;
   /** 预览跃显大小滑条值（−100~100，0=标准） */
   static readonly PREVIEW_LEAN_SCALE: number = 0;
-  /** 预览跃显竖向微调（vp，正=下移） */
-  static readonly PREVIEW_LEAN_OFF_Y: number = 16;
+  /** 预览跃显竖向微调（vp，正=下移；2026-11-16 用户按真机观感改成 17） */
+  static readonly PREVIEW_LEAN_OFF_Y: number = 17;
   /** 预览跃显趴伏位置（0=趴在上方 / 1=趴在下方） */
   static readonly PREVIEW_LEAN_POS: number = 0;
 

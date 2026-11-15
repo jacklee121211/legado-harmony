@@ -15,8 +15,6 @@ import { VipDialog } from '../../../componets/myCenter/VipDialog'
 import { DialogHost } from '../../../common/dialog/DialogHost'
 import UiMotion from '../../../common/utils/UiMotion'
 import { openSkinPreviewBook } from '../../../common/theme/SkinPreviewBook'
-// 实时位置预览层（2026-11-15）：挂主题页根 ⇒ 全屏覆盖（含页签头部），与真实阅读器视野一致
-import { SkinLivePreviewLayer } from './SkinLivePreviewLayer'
 
 // 迁 Navigation 第 4 期：去掉 `@Entry` + 补 `export default`（被 Index.ets import 当组件用）。
 @Component
@@ -62,7 +60,7 @@ export default struct MyThemeConfig {
     AppStorage.setOrCreate(VipManager.STORAGE_KEY, VipManager.isVip())
   }
 
-  /** VIP 状态的真读（@StorageLink 是订阅副本，判定门禁用它） */
+  /** VIP 状态的真读（`@StorageLink` 是订阅副本；**只给"打开弹窗/回调"这类一次性动作用**） */
   private isVip(): boolean {
     return VipManager.isVip()
   }
@@ -226,7 +224,11 @@ export default struct MyThemeConfig {
           Haptics.tap();
           this.sectionSel = index
           // VIP 门禁（2026-11-15）：切到「阅读器」页签且非 VIP ⇒ 自动弹 VIP 弹窗（带预览）
-          if (index === 1 && !this.isVip()) {
+          // ⚠️ 2026-11-16：判定必须读 **`this.vipOn`（@StorageLink 订阅副本）**，不能读
+          //    `isVip()` 方法 —— 方法间接读 Preferences，框架追踪不到；后门「VIP 开关（调试）」
+          //    把 VIP 关掉/恢复后，本页不重建 ⇒ 面板与锁定卡停在旧态（真机实测：恢复 VIP 后
+          //    仍显示"阅读器主题是 VIP 专属功能"，要手动切一次页签才翻面）。
+          if (index === 1 && !this.vipOn) {
             this.openVipGate()
           }
         }
@@ -253,9 +255,10 @@ export default struct MyThemeConfig {
         // 2026-09-25 用户反馈：主题格子下面还有个白色蒙版 ⇒ 去掉卡片底色，背景一色
         .width('100%')
         .layoutWeight(1)
-      } else if (!this.isVip()) {
+      } else if (!this.vipOn) {
         // 「阅读器」页签 · 非 VIP：锁定引导卡（2026-11-15 用户拍板「整个阅读器主题功能
         // 全变成 vip 功能」）——面板完全不可碰；开通后 @StorageLink 翻面自动进入面板
+        // （2026-11-16 注：条件读 `this.vipOn` 而不是 `isVip()`，理由见上方页签 onChange）
         Column({ space: 14 }) {
           SymbolGlyph($r('sys.symbol.lock'))
             .fontSize(40)
@@ -320,19 +323,7 @@ export default struct MyThemeConfig {
       colors: [[ShelfColors.gradientStart(this.theme.mainColor), 0],
         [ShelfColors.gradientEnd(this.theme.secondColor), 0.2]]
     })
-    // 实时位置预览层（2026-11-15）：挂主题页根 ⇒ 全屏覆盖（含页签头部），
-    // 与真实阅读器视野一致；visible=false 时不渲染任何内容（组件内 if 守卫）
-    .overlay(this.skinLivePreview(), { align: Alignment.Start })
-  }
-
-  /** 实时位置预览层（面板拖位置滑条时经 AppStorage 总线点亮；状态在 SkinLivePreviewLayer） */
-  @Builder
-  skinLivePreview() {
-    Stack() {
-      SkinLivePreviewLayer()
-    }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
+    // 2026-11-16 用户拍板取消「实时位置预览」⇒ 主题页根不再挂 SkinLivePreviewLayer
+    // （组件文件已删；面板侧开关/状态/总线键一并移除）
   }
 }

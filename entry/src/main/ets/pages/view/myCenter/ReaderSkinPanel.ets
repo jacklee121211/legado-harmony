@@ -38,7 +38,6 @@ import { SkinStoreDialog } from './SkinStoreDialog';
 import { ElementSkinDialog } from './ElementSkinDialog';
 import MarkToolButton from '../../../componets/common/MarkToolButton';
 import { openSkinPreviewBook } from '../../../common/theme/SkinPreviewBook';
-import { SKIN_LP_VISIBLE, SKIN_LP_KEY, SKIN_LP_X, SKIN_LP_Y } from './SkinLivePreviewLayer';
 
 /** 「阅读皮肤说明」弹窗（@CustomDialog；材质四件套由打开方 DialogHost 统一套） */
 @CustomDialog
@@ -338,8 +337,8 @@ const SKIN_TIP_BAND_H: number = 24
  * （tipX 定位算法 + Stack 叠 Text + hitTestBehavior(None)），依据官方 FAQ `faqs-arkui-1198`。
  *
  * 为什么抽成**子组件**而不是带参 @Builder：带参 @Builder 的参数按值快照，拖动中不刷新
- * （2026-11-15 本工程真机实证，commit 45a5ad5；同款教训见 `SkinLivePreviewLayer.ets:72-73`
- * "方法间接读状态框架追踪不到"）。子组件自带 @State，拖动中只重刷自己这一块 ——
+ * （2026-11-15 本工程真机实证，commit 45a5ad5；同款教训＝已删除的实时位置预览层，
+ * 那时"方法间接读状态框架追踪不到"害得矩形不跟手）。子组件自带 @State，拖动中只重刷自己这一块 ——
  * 不依赖父级 build 重跑，也不会把整张元素卡拖成重建。
  *
  * 为什么气泡不会被裁：气泡画在滑条上方**一条常驻 24vp 预留带**里（定高 Stack + Text 只在
@@ -407,8 +406,7 @@ struct SkinSlider {
       Stack() {
         if (this.dragging) {
           // ⚠️ 文案与 x 必须**内联读** this.shown / this.trackW（不要包进方法）：
-          // 方法间接读状态框架追踪不到，拖动中气泡会不跟手（2026-11-16 真机实证，
-          // 同 `SkinLivePreviewLayer.ets:72-73` 教训）
+          // 方法间接读状态框架追踪不到，拖动中气泡会不跟手（同上"带参/间接读"教训）
           Text((this.tipPlusSign && this.shown > 0 ? '+' : '') + String(this.shown) + this.tipSuffix)
             .fontSize(12)
             .fontColor('#FFFFFF')
@@ -985,39 +983,20 @@ export struct ReaderSkinPanel {
     }
   }
 
-  /** 状态栏高度（实时位置预览层画信息窗行带用；与主题页同键） */
+  /** 状态栏高度（停靠让位等处沿用；与主题页同键） */
   @StorageLink('topRectHeight') topRectHeight: number = 0
   /** 手势条高度：滚动内容底部让位悬浮 dock（2026-11-06 用户反馈「底部留白卡到 dock 点不到」） */
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0
 
-  // ── 实时位置预览（2026-11-15 用户拍板；同日重构为 AppStorage 总线）──────────
-  // 开关持久化（默认关 = 零变化）。拖动状态经**总线键**写给 SkinLivePreviewLayer
-  // （挂主题页根 = 全屏覆盖）：Begin/During 写 key/x/y + visible；End 后 700ms 关。
-  // 拖动中**不落盘**（抬手才写表，与滑条落盘口径一致）。
-  @State livePreviewOn: boolean = false
+  // 2026-11-16 用户拍板**取消「实时位置预览」开关**（连功能一起删：开关是它唯一入口）。
+  // 一并移除：`livePreviewOn` 状态 / `SET_SKIN_LIVE_PREVIEW` 键 / `livePreviewDrag()` 两个调用点 /
+  // 主题页根挂载的 `SkinLivePreviewLayer`（整文件删除）。滑条本身的行为不变 ——
+  // 拖动中只出数值气泡，落盘仍只在 End/Click。
 
   aboutToAppear(): void {
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
     // infoWinOn 不在这里读：它是 @StorageProp 订阅（总线范式，见字段注释）
     this.skinLeanPos = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_LEAN_POS, 0) as number;
-    this.livePreviewOn = PreferencesUtil.getSync(MySetConstants.SET_SKIN_LIVE_PREVIEW, false) as boolean;
-  }
-
-  /**
-   * 实时位置预览的滑条钩子（竖向位置 / 跃显横向位置共用）：
-   * Begin/During ⇒ 点亮总线（面板只写，绘制在主题页根的 SkinLivePreviewLayer）；
-   * End/Click ⇒ 保留 700ms 看落定效果再隐藏。
-   */
-  private livePreviewDrag(key: string, x: number, y: number, mode: SliderChangeMode): void {
-    if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-      // 松手**立即返回**（2026-11-16 用户反馈"退出很慢"：原 700ms 定时器删除）
-      AppStorage.setOrCreate(SKIN_LP_VISIBLE, false);
-      return;
-    }
-    AppStorage.setOrCreate(SKIN_LP_KEY, key);
-    AppStorage.setOrCreate(SKIN_LP_X, x);
-    AppStorage.setOrCreate(SKIN_LP_Y, y);
-    AppStorage.setOrCreate(SKIN_LP_VISIBLE, true);
   }
 
   /**
@@ -1798,10 +1777,7 @@ export struct ReaderSkinPanel {
           tipSuffix: 'vp',
           locked: !(this.unlockedKeys.indexOf(def.keys[0]) >= 0),
           onSliderChange: (value: number, mode: SliderChangeMode): void => {
-            // 实时位置预览（2026-11-15）：开关开启时拖动实时更新悬浮层；落盘仍是抬手才写
-            if (this.livePreviewOn) {
-              this.livePreviewDrag(def.keys[0], 0, Math.round(value), mode);
-            }
+            // 2026-11-16：实时位置预览已取消 ⇒ 拖动中只出气泡，落盘仍是抬手/点按才写
             if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
               Haptics.tick();
               SkinStore.setElemOffsetY(def.keys[0], Math.round(value));
@@ -2155,10 +2131,7 @@ export struct ReaderSkinPanel {
               tipSuffix: '%',
               locked: !(this.unlockedKeys.indexOf(def.keys[0]) >= 0),
               onSliderChange: (value: number, mode: SliderChangeMode): void => {
-                // 实时位置预览（2026-11-15）：开关开启时拖动实时更新悬浮层（跃显横位）
-                if (this.livePreviewOn) {
-                  this.livePreviewDrag(def.keys[0], Math.round(value), 0, mode);
-                }
+                // 2026-11-16：实时位置预览已取消 ⇒ 拖动中只出气泡
                 // 抬手/点按才落盘——拖动中写盘会触发卡片重建打断拖动（统一总线规范）
                 if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
                   Haptics.tick();
@@ -2215,35 +2188,6 @@ export struct ReaderSkinPanel {
               PreferencesUtil.putSync(MySetConstants.SET_READER_SKIN_TILE, on);
               // 平铺开关走 Preferences，不走 SkinStore setter ⇒ 旗子在面板补写（两态模型）
               SkinStore.setCustomState(true);
-            })
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(12)
-        .backgroundColor(NightMode.isDarkSurface() ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.55)')
-
-        // ── 实时位置预览开关（2026-11-15 用户拍板，单独开关 + 默认关）──────────────
-        Row() {
-          Column({ space: 3 }) {
-            Text('实时位置预览')
-              .fontSize(15)
-              .fontColor(this.textColor())
-            Text('开启后，按住「竖向位置 / 横向位置」滑条，会浮现全尺寸半透明模拟阅读层，元素随滑条实时移动到真实落点')
-              .fontSize(11)
-              .fontColor(this.subTextColor())
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-
-          Toggle({ type: ToggleType.Switch, isOn: this.livePreviewOn })
-            .selectedColor('rgba(0,0,0,0.55)')
-            .onChange((on: boolean) => {
-              Haptics.tap();
-              this.livePreviewOn = on;
-              if (!on) {
-                AppStorage.setOrCreate(SKIN_LP_VISIBLE, false);
-              }
-              PreferencesUtil.putSync(MySetConstants.SET_SKIN_LIVE_PREVIEW, on);
             })
         }
         .width('100%')
@@ -2374,8 +2318,7 @@ export struct ReaderSkinPanel {
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     // ── 预览面包屑（2026-11-12 用户拍板）：右下角悬浮，点按直达示例书 ──────────────
-    // 实时位置预览层（2026-11-15）**已提升到主题页根**（全屏覆盖，SkinLivePreviewLayer），
-    // 面板自身不再画它 —— FAB overlay 恢复最初写法。
+    // （2026-11-16：实时位置预览已随开关一起删除，面板 overlay 只留这颗 FAB）
     .overlay(this.previewFab(), {
       align: Alignment.BottomEnd,
       offset: { x: -16, y: -(ImmersiveMaterialUtil.dockContentEndOffset(this.bottomRectHeight) + 12) }
