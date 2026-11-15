@@ -15,6 +15,8 @@ import { VipDialog } from '../../../componets/myCenter/VipDialog'
 import { DialogHost } from '../../../common/dialog/DialogHost'
 import UiMotion from '../../../common/utils/UiMotion'
 import { openSkinPreviewBook } from '../../../common/theme/SkinPreviewBook'
+// 实时位置预览层（2026-11-15）：挂主题页根 ⇒ 全屏覆盖（含页签头部），与真实阅读器视野一致
+import { SkinLivePreviewLayer } from './SkinLivePreviewLayer'
 
 // 迁 Navigation 第 4 期：去掉 `@Entry` + 补 `export default`（被 Index.ets import 当组件用）。
 @Component
@@ -318,6 +320,19 @@ export default struct MyThemeConfig {
       colors: [[ShelfColors.gradientStart(this.theme.mainColor), 0],
         [ShelfColors.gradientEnd(this.theme.secondColor), 0.2]]
     })
+    // 实时位置预览层（2026-11-15）：挂主题页根 ⇒ 全屏覆盖（含页签头部），
+    // 与真实阅读器视野一致；visible=false 时不渲染任何内容（组件内 if 守卫）
+    .overlay(this.skinLivePreview(), { align: Alignment.Start })
+  }
 
+  /** 实时位置预览层（面板拖位置滑条时经 AppStorage 总线点亮；状态在 SkinLivePreviewLayer） */
+  @Builder
+  skinLivePreview() {
+    Stack() {
+      SkinLivePreviewLayer()
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 }
