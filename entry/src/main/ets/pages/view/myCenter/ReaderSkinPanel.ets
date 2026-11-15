@@ -20,7 +20,7 @@ import { image } from '@kit.ImageKit';
 import { Haptics } from '../../../common/utils/Haptics';
 import MySetConstants from '../../../common/constants/MySetConstants';
 import { SkinAssetType, SkinElementKey, SkinPack, SkinSlot, skinElemCropRatio,
-  SKIN_BORDER_STYLE_SOLID, SKIN_BORDER_STYLE_DASHED,
+  SKIN_BORDER_STYLE_SOLID, SKIN_BORDER_STYLE_DASHED, SKIN_SOURCE_LOCAL,
   SKIN_BORDER_WIDTH_MIN_VP, SKIN_BORDER_WIDTH_MAX_VP,
   SKIN_BORDER_RADIUS_MIN_VP, SKIN_BORDER_RADIUS_MAX_VP } from '../../../common/theme/SkinCore';
 import { SkinElemBorder, SkinElemSel, SkinElemSize, SkinStore, SKIN_BORDER_DEFAULT } from '../../../common/theme/SkinStore';
@@ -35,6 +35,7 @@ import { NightMode } from '../../../common/utils/NightMode';
 import { CropEditorDialog } from './CropEditorDialog';
 // 在线主题库弹窗（2026-11-13）：目录/下载/更新/删除/应用 + 从文件导入
 import { SkinStoreDialog } from './SkinStoreDialog';
+import { ElementSkinDialog } from './ElementSkinDialog';
 import MarkToolButton from '../../../componets/common/MarkToolButton';
 import { Books } from '../../../database/entities/Books';
 import { ReaderEntry } from '../../../common/reader/ReaderEntry';
@@ -995,10 +996,14 @@ export struct ReaderSkinPanel {
     return SkinStore.elemSel(keys[0]);
   }
 
-  /** 预制元素 chip 的选中判定：来源包一致即选中 */
-  private chipSelected(keys: string[], packId: string): boolean {
+  /** 预制元素 chip 的选中判定：来源包一致即选中（2026-11-15 起仅「在线主题库」chip 使用，改为下载包判定） */
+  private groupOnlineSelected(keys: string[]): boolean {
     const sel: SkinElemSel | null = this.groupSel(keys);
-    return sel !== null && sel.sourcePack === packId;
+    if (sel === null || sel.sourcePack === undefined || sel.sourcePack === '') {
+      return false;
+    }
+    const pack: SkinPack | null = SkinStore.activePackById(sel.sourcePack);
+    return pack !== null && pack.source === SKIN_SOURCE_LOCAL;
   }
 
   /** 自定义导入 chip 的选中判定 */
@@ -1035,24 +1040,34 @@ export struct ReaderSkinPanel {
     SkinStore.ensureOn();
   }
 
-  /** 对一组键写同一个选择（预制） */
-  private applyPresetToGroup(def: SkinGroupDef, pack: SkinPack): void {
-    this.ensureOn();
-    const slot: SkinSlot | null = SkinStore.resolve(pack, def.keys[0], NightMode.isDarkSurface());
-    for (let i = 0; i < def.keys.length; i++) {
-      if (slot === null) {
-        SkinStore.setElemSel(def.keys[i], null);
-        continue;
+  /**
+   * 打开元素皮肤在线弹窗（2026-11-15 改版）：每个元素组的「在线主题库」chip 入口。
+   * 弹窗内下载/应用走 SkinStore.applyPackGroup 单组通路；关闭后 packsVer++ 顶掉 chips key。
+   */
+  private openElementSkinDialog(def: SkinGroupDef): void {
+    Haptics.tap();
+    DialogHost.open(new CustomDialogController({
+      builder: ElementSkinDialog({
+        groupTitle: def.title,
+        groupKeys: def.keys,
+        onClose: (): void => {
+          DialogHost.closeCurrent()
+          // 弹窗内下载/删除会改注册表 ⇒ 顶掉 chips 行 key 强制重建（注册表不是可观察状态）
+          this.packsVer++
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '92%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        DialogHost.closeCurrent()
       }
-      const sel: SkinElemSel = {
-        key: def.keys[i], type: slot.type,
-        asset: slot.asset, sourcePack: pack.id,
-        color: slot.color, colorEnd: slot.colorEnd, slice: slot.slice
-      };
-      SkinStore.setElemSel(def.keys[i], sel);
-    }
-    this.getUIContext().getPromptAction().showToast(
-      { message: '「' + pack.name + '」已应用到' + def.title + '，进阅读页生效' });
+    }))
   }
 
   /** 对一组键写「无」（只清本组键，不殃及其它元素） */
@@ -1786,13 +1801,12 @@ export struct ReaderSkinPanel {
           this.selChip('无', this.groupSel(def.keys) === null, (): void => {
             this.clearGroup(def)
           })
-          ForEach(SkinStore.visiblePacks(), (pack: SkinPack) => {
-            if (SkinStore.resolve(pack, def.keys[0], NightMode.isDarkSurface()) !== null) {
-              this.selChip(pack.name, this.chipSelected(def.keys, pack.id), (): void => {
-                this.applyPresetToGroup(def, pack)
-              })
-            }
-          }, (pack: SkinPack) => pack.id + '_' + this.selsRaw + '_' + String(this.packsVer))
+          // 在线主题库入口（2026-11-15 改版）：取代旧"回纹/祥云/波光/菱花"预制包 chips——
+          // 内置包已退役（转在线库上架），预制皮肤一律走在线下载；选中态 = 本组正在使用
+          // 某个**下载包**的素材（用户口径：应用后此 chip 被框选）
+          this.selChip('在线主题库', this.groupOnlineSelected(def.keys), (): void => {
+            this.openElementSkinDialog(def)
+          })
           this.selChip('自定义导入…', this.isCustomSel(def.keys), (): void => {
             this.importCustom(def)
           })
