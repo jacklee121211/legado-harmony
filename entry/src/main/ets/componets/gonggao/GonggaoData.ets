@@ -113,16 +113,16 @@ export const GONGGAO_OK_TEXT: string = '我知道了';
 
 // ==GENERATED-BEGIN== 本段由 tools/version-manager 生成，勿手改（改公告请用 http://127.0.0.1:8791）
 /** 本版公告绑定的版本号：必须与 `AppScope/app.json5` 的 versionName 逐字相同，否则本版不弹 */
-export const GONGGAO_SET_VERSION: string = '3.2.1';
+export const GONGGAO_SET_VERSION: string = '3.2.2';
 
 /** 本版公告开关：false = 内容保留但本版不弹（下个版本可原样复用） */
 export const GONGGAO_SET_ENABLED: boolean = true;
 
 export const GONGGAO_ITEMS: GonggaoItem[] = [
   {
-    title: 'V3.2.1版本',
+    title: 'V3.2.2版本',
     date: '',
-    body: '感谢您选择喵阅。\n\n1.新增无动画模式，设置内动画切换按钮从点击变成一字排布，更方便使用\n2.震动反馈、阅读器设置页滑块新增防误触锁定；亮度随系统/屏幕常亮增加确认\n3.修复横滑、仿真模式下点击书签可能不能瞬时到达问题\n4.完整的分组系统期待您的体验，优美的四宫格预览，最多十级子目录，新的批量管理系统，更多功能请自行探索\n5.全架构链路的重构，性能体验的提升\n6.永久会员价格已恢复为19.9元，此前以优惠价开通的用户权益不受影响\n',
+    body: '感谢您选择喵阅。\n\n1.永久会员价格已恢复为19.9元，此前以优惠价开通的用户权益不受影响\n2.新增主题-阅读器主题功能，超多参数调节，您可以定义自己喜欢的主题，我也会定期更新主题包。\n3.新增左右点按手势互换功能，对于部分使用习惯特别的用户更为友好~\n4.新增隐私模式下，更方便，更实用，入口见下图\n[img:gonggao/background.png]\n5.如有任何问题请加群与我们联系~',
     images: [],
     actionText: '点击加群',
     action: GONGGAO_ACTION_JOIN_GROUP
