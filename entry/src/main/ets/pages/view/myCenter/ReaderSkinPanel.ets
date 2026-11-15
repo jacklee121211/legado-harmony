@@ -784,6 +784,10 @@ export struct ReaderSkinPanel {
    */
   private livePreviewDrag(key: string, x: number, y: number, mode: SliderChangeMode): void {
     if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+      // 松手：最终值落总线（700ms 隐藏期内显示落定位置）
+      AppStorage.setOrCreate(SKIN_LP_KEY, key);
+      AppStorage.setOrCreate(SKIN_LP_X, x);
+      AppStorage.setOrCreate(SKIN_LP_Y, y);
       if (this.livePreviewHideTimer >= 0) {
         clearTimeout(this.livePreviewHideTimer);
       }

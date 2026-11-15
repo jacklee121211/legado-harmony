@@ -80,69 +80,13 @@ export struct SkinLivePreviewLayer {
       ? this.lpX : SkinStore.elemPosX(SkinElementKey.INFOBAR_LEAN);
   }
 
-  private lpSlot(key: string): SkinSlot | null {
-    return SkinStore.selToSlot(SkinStore.elemSel(key), NightMode.isDarkSurface());
-  }
-
-  private lpHasImg(key: string): boolean {
-    const slot: SkinSlot | null = this.lpSlot(key);
-    if (slot === null || slot.type === SkinAssetType.CODE) {
-      return false;
-    }
-    return (slot.resolvedPath ?? '').length > 0;
-  }
-
-  private lpColor(key: string): string {
-    const slot: SkinSlot | null = this.lpSlot(key);
-    if (slot === null || slot.type !== SkinAssetType.CODE) {
-      return 'transparent';
-    }
-    return slot.color ?? 'transparent';
-  }
-
-  private lpImg(key: string): string | Resource {
-    const slot: SkinSlot | null = this.lpSlot(key);
-    if (slot === null) {
-      return '';
-    }
-    const p: string = slot.resolvedPath ?? '';
-    return p.startsWith('file://') ? p : $rawfile(p);
-  }
-
-  /** 单元素矩形（**绝对定位**到模拟页坐标；被拖动元素加高亮描边） */
+  /** 单元素矩形（**子组件**实现——带参 @Builder 是按值快照，拖动中不刷新，用户真机实测） */
   @Builder
   lpRect(key: string, x: number, y: number, w: number, h: number, isBorder: boolean) {
-    if (isBorder) {
-      Column()
-        .width(w).height(h)
-        .border({
-          width: 2,
-          color: this.lpKey === key ? '#007DFF' : 'rgba(127,127,127,0.8)',
-          style: BorderStyle.Dashed
-        })
-        .borderRadius(6)
-        .position({ x: x, y: y })
-        .opacity(0.8)
-    } else {
-      Column() {
-        if (this.lpHasImg(key)) {
-          Image(this.lpImg(key))
-            .width('100%').height('100%')
-            .objectFit(ImageFit.Contain)
-            .draggable(false)
-        }
-      }
-      .width(w).height(h)
-      .backgroundColor(this.lpColor(key))
-      .border({
-        width: this.lpKey === key ? 2 : 1,
-        color: this.lpKey === key ? '#007DFF' : 'rgba(127,127,127,0.5)',
-        style: this.lpKey === key ? BorderStyle.Solid : BorderStyle.Dashed
-      })
-      .borderRadius(6)
-      .position({ x: x, y: y })
-      .opacity(0.75)
-    }
+    LiveRect({
+      k: key, x: x, y: y, w: w, h: h, isBorder: isBorder,
+      dragKey: this.lpKey
+    })
   }
 
   build() {
@@ -200,6 +144,87 @@ export struct SkinLivePreviewLayer {
       .width('100%')
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
+    }
+  }
+}
+
+/**
+ * 预览层单元素矩形（**独立子组件**，2026-11-15 真机反馈"按住滑动位置是死的"后重构）：
+ * 带参 @Builder 是**按值快照**（参数只在分支重建时求值 ⇒ 拖动中坐标死住）；
+ * 子组件的 @Prop 每次父 build 重跑都会重新取值 ⇒ 拖动中逐帧刷新。
+ * 皮肤槽位（颜色/图片）拖动期间不变，父组件每帧重传、子组件照常渲染。
+ */
+@Component
+struct LiveRect {
+  @Prop k: string = ''
+  @Prop x: number = 0
+  @Prop y: number = 0
+  @Prop w: number = 0
+  @Prop h: number = 0
+  @Prop isBorder: boolean = false
+  /** 当前被拖动的元素 key（父组件每次重传 ⇒ 高亮描边实时切换） */
+  @Prop dragKey: string = ''
+
+  private slot(): SkinSlot | null {
+    return SkinStore.selToSlot(SkinStore.elemSel(this.k), NightMode.isDarkSurface());
+  }
+
+  private hasImg(): boolean {
+    const slot: SkinSlot | null = this.slot();
+    if (slot === null || slot.type === SkinAssetType.CODE) {
+      return false;
+    }
+    return (slot.resolvedPath ?? '').length > 0;
+  }
+
+  private fillColor(): string {
+    const slot: SkinSlot | null = this.slot();
+    if (slot === null || slot.type !== SkinAssetType.CODE) {
+      return 'transparent';
+    }
+    return slot.color ?? 'transparent';
+  }
+
+  private img(): string | Resource {
+    const slot: SkinSlot | null = this.slot();
+    if (slot === null) {
+      return '';
+    }
+    const p: string = slot.resolvedPath ?? '';
+    return p.startsWith('file://') ? p : $rawfile(p);
+  }
+
+  build() {
+    if (this.isBorder) {
+      Column()
+        .width(this.w).height(this.h)
+        .border({
+          width: 2,
+          color: this.dragKey === this.k ? '#007DFF' : 'rgba(127,127,127,0.8)',
+          style: BorderStyle.Dashed
+        })
+        .borderRadius(6)
+        .position({ x: this.x, y: this.y })
+        .opacity(0.8)
+    } else {
+      Column() {
+        if (this.hasImg()) {
+          Image(this.img())
+            .width('100%').height('100%')
+            .objectFit(ImageFit.Contain)
+            .draggable(false)
+        }
+      }
+      .width(this.w).height(this.h)
+      .backgroundColor(this.fillColor())
+      .border({
+        width: this.dragKey === this.k ? 2 : 1,
+        color: this.dragKey === this.k ? '#007DFF' : 'rgba(127,127,127,0.5)',
+        style: this.dragKey === this.k ? BorderStyle.Solid : BorderStyle.Dashed
+      })
+      .borderRadius(6)
+      .position({ x: this.x, y: this.y })
+      .opacity(0.75)
     }
   }
 }
