@@ -92,6 +92,7 @@ import { SkinAssetType, SkinElementKey, SkinSlot, SkinPack, SKIN_FRAME_INSET_EXT
   SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT, SKIN_LEAN_ICON_SIDE_VP, SKIN_TIE_ORDER,
   SKIN_BORDER_STYLE_DASHED } from '../../../common/theme/SkinCore';
 import { skinContentPixelMap } from '../../../common/theme/SkinMedia';
+import { SKIN_PREVIEW_BOOK_NAME, SKIN_PREVIEW_MODE_KEY } from '../../../common/theme/SkinPreviewBook';
 import { image } from '@kit.ImageKit';
 import { TtsControlPanel } from '../../../components/tts/TtsControlPanel';
 // ── 自定义背景色（2026-09-25 新增）─────────────────────────────────────────────
@@ -1945,9 +1946,14 @@ oAnimInitNode 配套） */
       return;
     }
     const dark: boolean = NightMode.isDarkSurface();
-    this.skinBandTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.BAND_TOP), dark);
-    this.skinBandBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.BAND_BOTTOM), dark);
-    this.skinFrame = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.TEXT_FRAME), dark);
+    // VIP 预览模式判定（2026-11-15）：标志 + **书名匹配** 双重判定 —— 标志残留（预览中
+    // 崩溃）不会污染任何真实书籍；面板预览（fixedLayout=false）会主动清标志。
+    const skinPreviewMode: boolean = AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) === true
+      && this.bookData !== undefined && this.bookData !== null
+      && this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME;
+    this.skinBandTop = this.skinSlotOf(SkinElementKey.BAND_TOP, dark, skinPreviewMode);
+    this.skinBandBottom = this.skinSlotOf(SkinElementKey.BAND_BOTTOM, dark, skinPreviewMode);
+    this.skinFrame = this.skinSlotOf(SkinElementKey.TEXT_FRAME, dark, skinPreviewMode);
     // 信息窗一个选择写 top+bottom 两个键（面板侧镜像），跃显单键，这里分别读。
     // ⚠️ 2026-11-07 门禁（单一通路， SkinLayers 不再重复判）：设置里关闭了「阅读器信息窗」
     //    （SET_INFO_WIN，本文件 aboutToAppear 读进 infoWinOn）⇒ 传统底板与跃显**一律不渲染**。
@@ -1956,9 +1962,9 @@ oAnimInitNode 配套） */
     //    关态修复后语义：设置关 = 信息窗整体不存在（底板+跃显+内容都不画），主题面板侧
     //    同步禁用信息窗组（ReaderSkinPanel，@StorageProp 订阅总线），这里是渲染层的硬保证。
     if (this.infoWinOn) {
-      this.skinInfoBgTop = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_TOP), dark);
-      this.skinInfoBgBottom = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_BG_BOTTOM), dark);
-      this.skinInfoLean = SkinStore.selToSlot(SkinStore.elemSel(SkinElementKey.INFOBAR_LEAN), dark);
+      this.skinInfoBgTop = this.skinSlotOf(SkinElementKey.INFOBAR_BG_TOP, dark, skinPreviewMode);
+      this.skinInfoBgBottom = this.skinSlotOf(SkinElementKey.INFOBAR_BG_BOTTOM, dark, skinPreviewMode);
+      this.skinInfoLean = this.skinSlotOf(SkinElementKey.INFOBAR_LEAN, dark, skinPreviewMode);
       // 信息窗·边框（2026-11-10）：配置型元素，读整份配置（on=false ⇒ 渲染层跳过）；
       // 与传统/跃显同受 infoWinOn 门禁（设置关 = 信息窗整体不存在）。
       this.skinInfoBorder = SkinStore.elemBorder(SkinElementKey.INFOBAR_BORDER);
@@ -1976,6 +1982,20 @@ oAnimInitNode 配套） */
     this.skinScaleMap = SkinStore.elemScaleMap();
     // 跃显内容 PixelMap 异步装载（透明边裁掉 → 内容最长边归一，见 skinLeanRenderW/H）
     this.loadLeanContent();
+  }
+
+  /**
+   * 皮肤槽位数据源（2026-11-15 VIP 预览）：预览模式 ⇒ 用内置预览包（SkinStore.PREVIEW_PACK_ID，
+   * **不写用户选择表**，退出零恢复、崩溃零残留）；预览包没有的 key（如跃显）回落用户选择表。
+   */
+  private skinSlotOf(key: string, dark: boolean, previewMode: boolean): SkinSlot | null {
+    if (previewMode) {
+      const s: SkinSlot | null = SkinStore.previewSlotFor(key, dark);
+      if (s !== null) {
+        return s;
+      }
+    }
+    return SkinStore.selToSlot(SkinStore.elemSel(key), dark);
   }
 
   /** 装载跃显内容 PixelMap（file:// 自定义素材；预制包 rawfile 走方形 Cover 回落，留 null） */
@@ -5302,7 +5322,16 @@ oAnimInitNode 配套） */
     this.infoWinTimerShow = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_TIMER, true) as boolean;
     this.infoWinPageNoShow = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_PAGENO, true) as boolean;
     // 信息窗位置/间距（2026-10-31 用户拍板）：设置页改，阅读页进场读一次
-    this.infoWinPos = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_POS, 0) as number;
+    // 信息窗位置（0=顶部 / 1=底部；2026-11-15 VIP 预览一次性覆盖）：预览标志 + 预览书名
+    // 双重判定 ⇒ 只影响「VIP 弹窗 → 预览效果」的固定排布（信息窗强制顶部），全程不碰
+    // 用户真实设置（全局键不被写）；面板预览与真实书籍走原值。
+    if (AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) === true
+      && this.bookData !== undefined && this.bookData !== null
+      && this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME) {
+      this.infoWinPos = 0;
+    } else {
+      this.infoWinPos = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_POS, 0) as number;
+    }
     this.infoWinGapVp = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_GAP, -4) as number;
     // 正文绝对显示区调试浮层（2026-11-05 新增）：与信息窗同款口径，进场读一次
     this.debugTextAreaOn =

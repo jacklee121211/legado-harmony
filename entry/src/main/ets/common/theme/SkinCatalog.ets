@@ -176,6 +176,15 @@ export class SkinCatalog {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'load cache failed: %{public}s', String(e));
     }
+    // 2026-11-15：旧缓存条目没有 elems 字段 ⇒ 兜底空数组（子分类按"不覆盖"处理，
+    // 且防住消费侧 undefined.indexOf 的崩溃隐患）
+    for (let i = 0; i < items.length; i++) {
+      const it: CatalogSkin = items[i];
+      if (it !== null && it !== undefined && (it.elems === undefined || it.elems === null
+        || !Array.isArray(it.elems))) {
+        it.elems = [];
+      }
+    }
     SkinCatalog.memo = items;
     return items;
   }

@@ -9,6 +9,12 @@ import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil'
 import { TabHeader } from '../../../componets/common/TabHeader'
 // 2026-10-20：亮暗色三档换成官方 SegmentButton（与书架顶栏同一组件、同一沉浸光感材质）
 import { GlassSegment } from '../../../componets/common/GlassSegment'
+// 2026-11-15：「阅读器」页签整体升级为 VIP 专属（门禁 + 锁定卡 + 带预览按钮的 VIP 弹窗）
+import { VipManager } from '../../../common/utils/VipManager'
+import { VipDialog } from '../../../componets/myCenter/VipDialog'
+import { DialogHost } from '../../../common/dialog/DialogHost'
+import UiMotion from '../../../common/utils/UiMotion'
+import { openSkinPreviewBook } from '../../../common/theme/SkinPreviewBook'
 
 // 迁 Navigation 第 4 期：去掉 `@Entry` + 补 `export default`（被 Index.ets import 当组件用）。
 @Component
@@ -37,10 +43,70 @@ export default struct MyThemeConfig {
    */
   @State sectionSel: number = 0
 
+  /**
+   * VIP 门禁（2026-11-15 用户拍板：「整个阅读器主题功能全变成 VIP 功能」）：
+   * 订阅 VipManager 广播键（IAP 成功后 setVip 会写它 ⇒ 开通后本页自动解锁，
+   * 无需退出重进）。门禁范围 = **只锁「阅读器」页签**（设置主题页签的书架取色
+   * 维持其自有瓦片门控不变）；非 VIP 切到阅读器页签 = 自动弹 VIP 弹窗（带
+   * 「预览效果」按钮）+ 内容区换锁定引导卡。
+   */
+  @StorageLink(VipManager.STORAGE_KEY) vipOn: boolean = false
+
   aboutToAppear(): void {
     this.themeMode = NightMode.getMode()
     // 初始化分段按钮下标（与 themeMode 同步，见 modeSel 的注释）
     this.modeSel = this.modeIndex()
+    // VIP 真值灌入（AppStorage 键可能尚未被其它页初始化；@StorageLink 初始值只在无键时生效）
+    AppStorage.setOrCreate(VipManager.STORAGE_KEY, VipManager.isVip())
+  }
+
+  /** VIP 状态的真读（@StorageLink 是订阅副本，判定门禁用它） */
+  private isVip(): boolean {
+    return VipManager.isVip()
+  }
+
+  /**
+   * 门禁 VIP 弹窗（2026-11-15）：与 MyThemeConfigComp.openVip 同配方，仅多两项——
+   * `showPreview: true`（VipDialog 的可选副按钮，其它 6 个调用点不受影响）+
+   * `onPreview`：关弹窗 → 打开**固定排布**的 VIP 预览（上下动画 + 信息窗顶部 +
+   * 内置预览包渲染，见 SkinPreviewBook / SkinStore.PREVIEW_PACK_ID）。
+   */
+  private openVipGate(): void {
+    DialogHost.open(new CustomDialogController({
+      builder: VipDialog({
+        dark: NightMode.isDarkSurface(),
+        vipOwned: VipManager.isVip(),
+        showPreview: true,
+        onPreview: (): void => {
+          DialogHost.closeCurrent()
+          this.openVipPreview()
+        },
+        onClose: (): void => {
+          DialogHost.closeCurrent()
+        }
+      }),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      width: '88%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        DialogHost.closeCurrent()
+      }
+    }))
+  }
+
+  /** VIP 预览（固定排布：上下动画 + 信息窗顶部 + 内置预览包；示例书机制与面板预览同一份） */
+  private openVipPreview(): void {
+    Haptics.tap();
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    const ok: boolean = openSkinPreviewBook(ctx, this.getUIContext(), true)
+    if (!ok) {
+      this.getUIContext().getPromptAction().showToast({ message: '预览准备失败，请重试' })
+    }
   }
 
   /**
@@ -157,6 +223,10 @@ export default struct MyThemeConfig {
         onChange: (index: number): void => {
           Haptics.tap();
           this.sectionSel = index
+          // VIP 门禁（2026-11-15）：切到「阅读器」页签且非 VIP ⇒ 自动弹 VIP 弹窗（带预览）
+          if (index === 1 && !this.isVip()) {
+            this.openVipGate()
+          }
         }
       })
       .width('90%')
@@ -181,6 +251,56 @@ export default struct MyThemeConfig {
         // 2026-09-25 用户反馈：主题格子下面还有个白色蒙版 ⇒ 去掉卡片底色，背景一色
         .width('100%')
         .layoutWeight(1)
+      } else if (!this.isVip()) {
+        // 「阅读器」页签 · 非 VIP：锁定引导卡（2026-11-15 用户拍板「整个阅读器主题功能
+        // 全变成 vip 功能」）——面板完全不可碰；开通后 @StorageLink 翻面自动进入面板
+        Column({ space: 14 }) {
+          SymbolGlyph($r('sys.symbol.lock'))
+            .fontSize(40)
+            .fontColor([this.theme.mainColor])
+          Text('阅读器主题是 VIP 专属功能')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.9)' : 'rgba(0,0,0,0.85)')
+          Text('上下留白带、阅读区框、信息窗皮肤与在线主题库\n开通后即刻解锁全部能力')
+            .fontSize(12)
+            .fontColor(NightMode.isDarkSurface() ? 'rgba(248,249,250,0.55)' : 'rgba(0,0,0,0.5)')
+            .textAlign(TextAlign.Center)
+          Button('预览效果')
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(this.theme.mainColor)
+            .backgroundColor(Color.Transparent)
+            .border({ width: 1.5, color: this.theme.mainColor, radius: 22 })
+            .borderRadius(22)
+            .height(42)
+            .width('70%')
+            .clickEffect(UiMotion.CLICK)
+            .onClick((): void => {
+              this.openVipPreview()
+            })
+          Button('立即开通 VIP')
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(Color.White)
+            .backgroundColor('#ff6600')
+            .borderRadius(22)
+            .height(42)
+            .width('70%')
+            .clickEffect(UiMotion.CLICK)
+            .onClick((): void => {
+              Haptics.tap();
+              this.openVipGate()
+            })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .padding({
+          left: 20,
+          right: 20,
+          bottom: ImmersiveMaterialUtil.dockContentEndOffset(this.bottomRectHeight)
+        })
       } else {
         // 「阅读器」页签：阅读皮肤按元素面板（自带滚动容器与内边距）
         Column() {

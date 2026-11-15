@@ -147,6 +147,10 @@ export class SkinStore {
     PersistentStorage.persistProp<string>(SKIN_BORDER_KEY, '{}');
     PersistentStorage.persistProp<string>(SKIN_CUSTOM_FLAG_KEY, '0');
     SkinStore.registerBuiltin(SkinStore.builtinCodePack());
+    // VIP 预览专用内置包（2026-11-15）：code 通道零素材，visible=false 不进任何选择 UI；
+    // 只在「VIP 弹窗 → 预览效果」的固定排布预览里由 previewSlotFor() 消费。
+    // 口子：将来把预览做成在线主题包时，只改 PREVIEW_PACK_ID 指向那个包 id（或换 rawfile/素材包）。
+    SkinStore.registerBuiltin(SkinStore.vipPreviewPack());
     if (context !== undefined && context !== null) {
       SkinStore.appContext = context;
       SkinStore.loadRawfilePacks();
@@ -354,6 +358,78 @@ export class SkinStore {
       }
     }
     return -1;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // VIP 预览（2026-11-15）：固定排布（上下动画 + 信息窗顶部）+ 固定预览包。
+  // 渲染层在预览模式下用 previewSlotFor() 换数据源，**不写用户选择表** ——
+  // 退出预览零恢复、崩溃零残留（标志丢了自然回落用户皮肤）。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 预览专用内置包 id（口子：回头做成在线/素材主题包时只改这一行 + vipPreviewPack 实现） */
+  static readonly PREVIEW_PACK_ID: string = 'vip-preview';
+
+  /** VIP 预览模式：直接从内置预览包 resolve 槽位（**不走用户选择表**）；包/槽位缺 = null（渲染回落） */
+  static previewSlotFor(key: string, dark: boolean): SkinSlot | null {
+    const pack: SkinPack | null = SkinStore.activePackById(SkinStore.PREVIEW_PACK_ID);
+    if (pack === null) {
+      return null;
+    }
+    const slot: SkinSlot | null = SkinStore.resolve(pack, key, dark);
+    if (slot === null) {
+      return null;
+    }
+    const out: SkinSlot = {
+      key: slot.key, type: slot.type,
+      color: slot.color, colorEnd: slot.colorEnd,
+      slice: slot.slice, insetExtraVp: slot.insetExtraVp
+    };
+    if (slot.asset !== undefined && slot.asset !== '') {
+      out.asset = slot.asset;
+      out.resolvedPath = SkinStore.rawfilePath(SkinStore.PREVIEW_PACK_ID, slot);
+    }
+    return out;
+  }
+
+  /**
+   * 预览专用内置包（code 通道，零素材；视觉与 warm-paper-lite 同族但更"成品感"）。
+   * ⚠️ 跃显不放槽位（跃显只收位图，code 不可用）——预览时跃显回落用户选择（多为"无"）。
+   */
+  private static vipPreviewPack(): SkinPack {
+    const light: SkinSlot[] = [
+      { key: SkinElementKey.BAND_TOP, type: SkinAssetType.CODE,
+        color: '#FFE3CF', colorEnd: '#FFFAF1' },
+      { key: SkinElementKey.BAND_BOTTOM, type: SkinAssetType.CODE,
+        color: '#FFFAF1', colorEnd: '#FFE3CF' },
+      { key: SkinElementKey.TEXT_FRAME, type: SkinAssetType.CODE,
+        color: '#B8865B' },
+      { key: SkinElementKey.INFOBAR_BG_TOP, type: SkinAssetType.CODE,
+        color: '#8CFFEBD6' },
+      { key: SkinElementKey.INFOBAR_BG_BOTTOM, type: SkinAssetType.CODE,
+        color: '#8CFFEBD6' }
+    ];
+    const dark: SkinSlot[] = [
+      { key: SkinElementKey.BAND_TOP, type: SkinAssetType.CODE,
+        color: '#2A2018', colorEnd: '#1D1710' },
+      { key: SkinElementKey.BAND_BOTTOM, type: SkinAssetType.CODE,
+        color: '#1D1710', colorEnd: '#2A2018' },
+      { key: SkinElementKey.TEXT_FRAME, type: SkinAssetType.CODE,
+        color: '#8A6A48' },
+      { key: SkinElementKey.INFOBAR_BG_TOP, type: SkinAssetType.CODE,
+        color: '#8C3A2E22' },
+      { key: SkinElementKey.INFOBAR_BG_BOTTOM, type: SkinAssetType.CODE,
+        color: '#8C3A2E22' }
+    ];
+    const pack: SkinPack = {
+      formatVersion: SKIN_FORMAT_VERSION,
+      id: 'vip-preview',
+      name: '喵阅预览·暖金',
+      previewColor: '#FFE3CF',
+      visible: false,
+      elements: light,
+      dark: dark
+    };
+    return pack;
   }
 
   /**

@@ -79,6 +79,14 @@ export struct VipDialog {
   onClose: () => void = (): void => {}
 
   /**
+   * 「预览效果」副按钮（2026-11-15 新增）：**只读开关 + 回调**，默认关/空实现 ⇒
+   * 全部 6 个存量调用点零改动、不显示按钮（复用方按需显式开启，当前唯一使用方 =
+   * 主题页「阅读器」页签的 VIP 门禁弹窗——拉新钩子：先看固定排布的预览效果再决定开通）。
+   */
+  @Prop showPreview: boolean = false
+  onPreview: () => void = (): void => {}
+
+  /**
    * 阅读器宿主（2026-11-02 新增）：**true 时由本组件自己画"顶栏同款"显式底色**。
    * 默认 `false` ⇒ 保持书架 / 我的 / 字体管理那些宿主的老行为（底色仍由弹窗层的
    * `systemMaterial` 提供，一行都不变）。见 `VipPanelBg` 的注释。
@@ -130,6 +138,7 @@ export struct VipDialog {
     '更多方案 —— 解锁完整背景方案库',
     '自定义颜色 —— 阅读字色/背景随心配',
     '自定义主题 —— 书架主题取色器+RGB 自由配',
+    '阅读器主题 —— 上下留白带/阅读区框/信息窗皮肤 + 在线主题库',
     '防窥保护 —— 防截屏录屏 + 后台模糊 + 非机主注视遮屏（两层独立开关）',
   ]
 
@@ -219,6 +228,24 @@ export struct VipDialog {
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)
+
+      // 预览按钮（2026-11-15：仅 showPreview=true 的宿主显示——当前唯一使用方 = 主题页门禁弹窗）
+      if (this.showPreview && !this.vipOwned) {
+        Button('预览效果')
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor('#ff6600')
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1.5, color: '#ff6600', radius: 22 })
+          .borderRadius(22)
+          .height(42)
+          .width('100%')
+          .clickEffect(UiMotion.CLICK)
+          .onClick(() => {
+            Haptics.tap()
+            this.onPreview()
+          })
+      }
 
       // 开通按钮
       Button(this.vipOwned ? '已开通' : (this.buying ? '正在拉起收银台…' : '立即开通'))
