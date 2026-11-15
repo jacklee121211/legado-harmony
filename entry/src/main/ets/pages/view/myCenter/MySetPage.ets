@@ -364,8 +364,11 @@ export default struct MySetPage{
         // 落点不是购买缓存位，而是 VipManager 的**独立压制位**（`VipDebugForceOff`）⇒
         // IAP「只升不降」刷新 / 测试账号登录都冲不掉；重新打开 = 恢复账号真实权益。
         // `rightText` 常驻显示账号真实状态，免得"关了 VIP 不知道是账号本来没开通"。
-        new SetList(false, 'VIP 开关（调试）', this.vipOn, this.vipOn ? '账号：VIP' : '账号：非 VIP',
-          '关 = 本机立即按非 VIP 处理（主题/防窥/导入等全部重新锁定），重启与购买记录刷新都不会冲掉；开 = 恢复按账号实际权益',
+        // 初始值必须**真读** `VipManager.isVip()`：`this.vipOn` 是 @StorageLink 订阅副本，
+        // aboutToAppear 里刚 `setOrCreate` 灌进去那一刻还不一定同步到变量上
+        // （2026-11-16 真机：冷启动首进设置页，开关显示"非VIP"而账号其实是 VIP）。
+        new SetList(false, 'VIP 开关（调试）', VipManager.isVip(), '',
+          '关 = 立即按非 VIP 处理（重启、购买记录刷新都不会冲掉）；开 = 恢复账号实际权益',
           MySetConstants.SET_VIP_DEBUG),
         // ── 正文显示区调试浮层（2026-11-05 新增，用户要求：与 Edge TTS 放同一组）──────────
         // 打开后在阅读页覆盖一层 80% 透明的红色矩形，标出正文的**绝对显示区域**：
@@ -383,6 +386,8 @@ export default struct MySetPage{
       ]
       this.setGroupList = this.setGroupList.concat(
         [new SetGroupList('听书引擎（进阶）', this.engineSetList)])
+      // 建完行立刻按当前有效值回填一次（@StorageLink 的副本可能晚一拍；见行构造处的注释）
+      this.syncVipDebugRow()
     }
   }
 
@@ -854,11 +859,18 @@ export default struct MySetPage{
    * 不重新查表回填的话开关会停在旧状态（与防窥两行 `syncAntiPeepRows` 同一套写法）。
    */
   private syncVipDebugRow(): void {
+    // ⚠️ 状态取**真值** `VipManager.isVip()`，不取 `this.vipOn`：后者是 @StorageLink 副本，
+    //    aboutToAppear 里刚灌进去时可能还差一拍（2026-11-16 真机：开关与门禁状态对不上）。
+    //    `@Watch` 只是"有人改了 VIP"的触发器，值一律重新真读。
+    const on: boolean = VipManager.isVip()
     for (let i = 0; i < this.engineSetList.length; i++) {
       const row: SetList = this.engineSetList[i]
       if (row.storageName === MySetConstants.SET_VIP_DEBUG) {
-        row.toggleStatus = this.vipOn
-        row.rightText = this.vipOn ? '账号：VIP' : '账号：非 VIP'
+        row.toggleStatus = on
+        // 右侧**不挂文字**（2026-11-16 二次修）：`SetListView` 左列固定占 75%，右侧还有
+        // Toggle，任何文字都会跟副说明的最后几个字贴在一起（用户实测"溢出了"）。
+        // 状态由开关本身表达 + toast 说明，这里保持空串。
+        row.rightText = ''
       }
     }
   }

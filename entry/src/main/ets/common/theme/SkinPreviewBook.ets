@@ -20,6 +20,8 @@ import { ReaderEntry } from '../reader/ReaderEntry';
 import { PreferencesUtil } from '@pura/harmony-utils';
 import { SkinStore } from './SkinStore';
 import { SKIN_PREVIEW_DIR, SKIN_PREVIEW_LEAN_FILE } from './SkinCore';
+import { EpubBuilder, EpubChapter, EpubMeta } from '../format/EpubBuilder';
+import { ZipWriter } from '../format/ZipWriter';
 
 /** 预览专用书名（位置记忆 Preferences 键后缀；书不入书架，不常态化）——ReaderPage3 消费同常量 */
 export const SKIN_PREVIEW_BOOK_NAME: string = '皮肤预览·示例书';
@@ -54,15 +56,33 @@ export function openSkinPreviewBook(ctx: common.UIAbilityContext, uiCtx: UIConte
     if (fixedLayout) {
       copyPreviewLean(ctx, dir);
     }
-    const txtPath: string = dir + '/sample.txt';
-    const content: string = buildSampleBookText();
-    const fd: number = fs.openSync(txtPath,
-      fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC).fd;
-    try {
-      fs.writeSync(fd, content);
-    } finally {
-      fs.closeSync(fd);
+    // ── 示例书载体：EPUB（2026-11-16 换轨，治"预览页文字有问号"）────────────────
+    // 真机取证链：
+    //   ① 写盘回读 `same=true`（contentLen=1561 / size=4625 / backLen=1561 逐字符相等）
+    //      ⇒ 文件本身没问题；
+    //   ② 但解析后的段落里出现 **U+FFFD**（探针原文：`para=1 len=2 codes=fffd,fffd`、
+    //      `para=2 len=7 codes=6728,5c4b,7684,7a97,5b50,91cc,fffd`），且**两种翻页档都一样**
+    //      （仿真档同样是"第一章 山谷的清"被截断 + ◆）⇒ 坏在 ReaderKit 原生 txt 解析器，
+    //      不在渲染层；
+    //   ③ 同一台机上真实 EPUB 书籍的段落是干净的。
+    // ⇒ 示例书改成**运行时生成 EPUB**（工程自带 `EpubBuilder`，docx/wps 导入就是这条路），
+    //   绕开那条 txt 解析路径；正文进 `<p>`、章名进 `<h1>`，`ChapterNodes.splitHtmlNodes`
+    //   与 `EngineLines` 的标题识别都按 HTML 语义走（不再靠猜"首行像不像章名"）。
+    const epubPath: string = dir + '/sample.epub';
+    const chapters: EpubChapter[] = [];
+    const sample: SampleChapter[] = buildSampleChapters();
+    for (let i = 0; i < sample.length; i++) {
+      let body: string = '<h1>' + EpubBuilder.esc(sample[i].title) + '</h1>';
+      for (let p = 0; p < sample[i].paras.length; p++) {
+        body += '<p>' + EpubBuilder.esc(sample[i].paras[p]) + '</p>';
+      }
+      chapters.push({ title: sample[i].title, bodyHtml: body });
     }
+    const zw: ZipWriter = EpubBuilder.open(epubPath);
+    const meta: EpubMeta = {
+      title: SKIN_PREVIEW_BOOK_NAME, author: '示例文本', language: 'zh'
+    };
+    EpubBuilder.finish(zw, meta, chapters, [], '');
     // 清位置记忆（ReaderPage3 进场按 `BookCurrentData_<书名>` 恢复进度）⇒ 每次从第一页开始
     PreferencesUtil.deleteSync('BookCurrentData_' + SKIN_PREVIEW_BOOK_NAME);
     if (fixedLayout) {
@@ -76,7 +96,7 @@ export function openSkinPreviewBook(ctx: common.UIAbilityContext, uiCtx: UIConte
       AppStorage.setOrCreate(SKIN_PREVIEW_MODE_KEY, false);
     }
     const book = new Books();
-    book.bookUrl = txtPath;
+    book.bookUrl = epubPath;
     book.bookName = SKIN_PREVIEW_BOOK_NAME;
     book.author = '示例文本';
     book.bookGroup = 3;
@@ -119,11 +139,18 @@ function copyPreviewLean(ctx: common.UIAbilityContext, dir: string): void {
   }
 }
 
+/** 示例书的内部形态：章名 + 段数组（EPUB 生成与文本生成共用同一份原文） */
+interface SampleChapter {
+  title: string;
+  paras: string[];
+}
+
 /**
- * 示例书文本（原创中性散文，无任何版权角色/文本）：三章 × 八段，约三千字 ⇒ 数页可翻。
- * 每次进入按时间轮转段落顺序 ⇒ 内容随进入刷新。（2026-11-08 版原文，未改动）
+ * 示例书原文（原创中性散文，无任何版权角色/文本）：三章 × 八段，约三千字 ⇒ 数页可翻。
+ * 每次进入按时间轮转章序 ⇒ 内容随进入刷新。（2026-11-08 版原文，未改动；
+ * 2026-11-16 只改了**载体**——从 txt 换成运行时生成的 EPUB，见 `openSkinPreviewBook` 注释）
  */
-function buildSampleBookText(): string {
+function buildSampleChapters(): SampleChapter[] {
   const ch1: string[] = [
     '清晨的光沿着山谷的脊线一点一点往下漫，先是照亮了最高处的那棵松，然后是半坡的灌木，最后才落到溪水边那片被夜露打湿的草地上。',
     '溪水不急，绕过几块圆润的青石，在低洼处积成一汪浅潭。潭底的沙被水流梳理出一道道细密的纹路，阳光穿过水面投下来，像另一层会晃动的网。',
@@ -157,18 +184,13 @@ function buildSampleBookText(): string {
   // 按进入时刻轮转章序（0/1/2）⇒ 内容随进入刷新
   const rot: number = Math.floor(Date.now() / 60000) % 3;
   const blocks: string[][] = [ch1, ch2, ch3];
-  const out: string[] = [];
+  const out: SampleChapter[] = [];
   for (let i = 0; i < 3; i++) {
-    const b: string[] = blocks[(rot + i) % 3];
-    out.push('第' + ['一', '二', '三'][i] + '章 ' + ['山谷的清晨', '长夜与灯', '纸上的山河'][(rot + i) % 3]);
-    for (let p = 0; p < b.length; p++) {
-      // ⚠️ 2026-11-16 去掉段首的全角空格（原来是 `'　　' + b[p]`，U+3000 ×2）：
-      //   VIP 预览固定排布强制「上下滚动」档=**自绘渲染器**，它把 U+3000 画成 "◆" 方块
-      //   （真机 2026-11-16 截图：段首出现 ◆◆，整页像乱码）；而 ReaderKit 档本来就会
-      //   **裁掉段首空白**（面板预览截图无影响）⇒ 去掉后两档观感一致，且缩进由阅读器
-      //   自己的段落设置负责（单一来源）。
-      out.push(b[p]);
-    }
+    out.push({
+      title: '第' + ['一', '二', '三'][i] + '章 '
+        + ['山谷的清晨', '长夜与灯', '纸上的山河'][(rot + i) % 3],
+      paras: blocks[(rot + i) % 3]
+    });
   }
-  return out.join('\n');
+  return out;
 }

@@ -90,7 +90,7 @@ import { NightMode } from '../../../common/utils/NightMode';
 import { SkinElemBorder, SkinElemSize, SkinStore } from '../../../common/theme/SkinStore';
 import { SkinAssetType, SkinElementKey, SkinSlot, SkinPack, SKIN_FRAME_INSET_EXTRA_VP_DEFAULT,
   SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT, SKIN_LEAN_ICON_SIDE_VP, SKIN_TIE_ORDER,
-  SKIN_BORDER_STYLE_DASHED } from '../../../common/theme/SkinCore';
+  SKIN_BORDER_STYLE_DASHED, SKIN_PREVIEW_DIR } from '../../../common/theme/SkinCore';
 import { skinContentPixelMap } from '../../../common/theme/SkinMedia';
 import { SKIN_PREVIEW_BOOK_NAME, SKIN_PREVIEW_MODE_KEY } from '../../../common/theme/SkinPreviewBook';
 import { image } from '@kit.ImageKit';
@@ -1987,9 +1987,23 @@ oAnimInitNode 配套） */
    *    别再各写一份内联判定（上一版就是内联两份，改预览口径得改两处，容易漏）。
    */
   private isSkinPreviewMode(): boolean {
-    return AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) === true
-      && this.bookData !== undefined && this.bookData !== null
-      && this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME;
+    if (AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) !== true) {
+      return false;
+    }
+    if (this.bookData === undefined || this.bookData === null) {
+      return false;
+    }
+    // 判据一：书名（2026-11-15 起的老口径）
+    if (this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME) {
+      return true;
+    }
+    // 判据二（2026-11-16 加）：**书路径落在预览沙箱目录**。
+    // 为什么加：示例书 2026-11-16 从 txt 换成运行时生成的 EPUB 后，ReaderKit 会给书本
+    // 重算一个显示名（书名不再是写死的 `皮肤预览·示例书`）⇒ 只按书名判会**判不中**
+    // ⇒ 预览被当成普通书：皮肤整层不渲染、强制排布也失效（真机实测：预览页只剩纯文字）。
+    // 路径判据不受书名改写影响，且目录名专属预览（`filesDir/skin_preview/`）。
+    const url: string = this.bookData.bookUrl ?? '';
+    return url.indexOf('/' + SKIN_PREVIEW_DIR + '/') >= 0;
   }
 
   /** 皮肤槽位解析（进场一次；v2 按元素模型：每元素独立选择，深浅档按 NightMode 取变体） */
@@ -6373,7 +6387,6 @@ oAnimInitNode 配套） */
       this.settingState.fontPath, (): void => {
         this.fontSerial++
       });
-
     // ③ 有改动才回写（pageShow 也会写，这里保证"打开即纠正"能落地）
     if (changed) {
       PreferencesUtil.putSync(`ReaderSetting_${this.bookData.bookName}`, this.settingForBoundary());
