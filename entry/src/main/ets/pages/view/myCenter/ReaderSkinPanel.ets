@@ -768,7 +768,6 @@ export struct ReaderSkinPanel {
   // （挂主题页根 = 全屏覆盖）：Begin/During 写 key/x/y + visible；End 后 700ms 关。
   // 拖动中**不落盘**（抬手才写表，与滑条落盘口径一致）。
   @State livePreviewOn: boolean = false
-  private livePreviewHideTimer: number = -1
 
   aboutToAppear(): void {
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
@@ -784,21 +783,9 @@ export struct ReaderSkinPanel {
    */
   private livePreviewDrag(key: string, x: number, y: number, mode: SliderChangeMode): void {
     if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-      // 松手：最终值落总线（700ms 隐藏期内显示落定位置）
-      AppStorage.setOrCreate(SKIN_LP_KEY, key);
-      AppStorage.setOrCreate(SKIN_LP_X, x);
-      AppStorage.setOrCreate(SKIN_LP_Y, y);
-      if (this.livePreviewHideTimer >= 0) {
-        clearTimeout(this.livePreviewHideTimer);
-      }
-      this.livePreviewHideTimer = setTimeout((): void => {
-        AppStorage.setOrCreate(SKIN_LP_VISIBLE, false);
-      }, 700);
+      // 松手**立即返回**（2026-11-16 用户反馈"退出很慢"：原 700ms 定时器删除）
+      AppStorage.setOrCreate(SKIN_LP_VISIBLE, false);
       return;
-    }
-    if (this.livePreviewHideTimer >= 0) {
-      clearTimeout(this.livePreviewHideTimer);
-      this.livePreviewHideTimer = -1;
     }
     AppStorage.setOrCreate(SKIN_LP_KEY, key);
     AppStorage.setOrCreate(SKIN_LP_X, x);
@@ -1991,14 +1978,19 @@ export struct ReaderSkinPanel {
         .width('100%')
 
         Column({ space: 6 }) {
-          Row({ space: 8 }) {
-            this.selChip('默认外观', this.customRaw !== '1', (): void => {
-              this.applyDefaultLook()
-            })
-            this.selChip('自定义外观', this.customRaw === '1', (): void => {
-              SkinStore.setCustomState(true);
-            })
-          }
+          // ⚠️ selChip 是带参 @Builder（按值快照）—— 必须 ForEach 包一层、key 拼 customRaw
+          // 强制重建，选中态才会随旗子翻面（2026-11-16 用户实测"焦点没有切回默认外观"根因；
+          // 与上方 chips 行的 selsRaw 重建机制同款）
+          ForEach([0], (_i: number) => {
+            Row({ space: 8 }) {
+              this.selChip('默认外观', this.customRaw !== '1', (): void => {
+                this.applyDefaultLook()
+              })
+              this.selChip('自定义外观', this.customRaw === '1', (): void => {
+                SkinStore.setCustomState(true);
+              })
+            }
+          }, (_i: number) => 'st_' + this.customRaw)
           // 2026-11-15：说明小字放下一行（同 Row 会把 chips 挤溢出，用户实测反馈）
           Text('任何修改都会切到自定义外观；点「默认外观」= 全部重置')
             .fontSize(10)
