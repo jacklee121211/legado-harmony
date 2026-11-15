@@ -31,7 +31,7 @@ import { SkinStore } from '../../../common/theme/SkinStore';
 import { SkinCatalog, CatalogSkin } from '../../../common/theme/SkinCatalog';
 import { SkinInstaller, SkinInstallResult } from '../../../common/theme/SkinInstaller';
 import { SkinPack, SKIN_SOURCE_LOCAL, SkinCatalogTab, SkinCatalogGroup, SKIN_CATALOG_TABS,
-  catalogElemsCover, skinElemShortName } from '../../../common/theme/SkinCore';
+  catalogElemsCover, skinElemShortName, skinPreviewBandVp } from '../../../common/theme/SkinCore';
 
 const TAG: string = 'SkinStoreUI';
 const DOMAIN: number = 0x0000;
@@ -318,6 +318,25 @@ export struct SkinStoreDialog {
     return entry.previewUrl;
   }
 
+  /**
+   * 预览带（2026-11-15 用户要求"分栏里显示预览效果、比例不同要合理、不要溢出"）：
+   * **Contain 完整显示**（不裁切不变形），框高按元素真实形状收口（skinPreviewBandVp），
+   * 底色 previewColor 让透明纹样可见 —— 信息窗呈细横带、留白宽带、正文区域竖框居中、
+   * 跃显方块。无预览图不渲染（回落头行图标）。
+   */
+  @Builder
+  private previewBand(entry: CatalogSkin, bandVp: number) {
+    if (this.previewSrc(entry).length > 0) {
+      Image(this.previewSrc(entry))
+        .width('100%')
+        .height(bandVp)
+        .objectFit(ImageFit.Contain)
+        .backgroundColor(entry.previewColor.length > 0 ? entry.previewColor : this.softBg())
+        .borderRadius(8)
+        .draggable(false)
+    }
+  }
+
   /** 一个目录条目的按钮区（整套页签 / 子分类卡共用）：下载中 | 下载 | 更新 | 应用 */
   @Builder
   private entryButtons(entry: CatalogSkin, groupKeys: string[] | null, groupTitle: string) {
@@ -425,6 +444,9 @@ export struct SkinStoreDialog {
       }
       .width('100%')
 
+      // 整包预览带（2026-11-15）：中性高度 Contain 完整显示，不裁切不溢出
+      this.previewBand(entry, skinPreviewBandVp(''))
+
       // 包含元素 chips（2026-11-15 精准告知：这个包配了哪几块；旧条目无 elems 不显示）
       if (entry.elems.length > 0) {
         Flex({ wrap: FlexWrap.Wrap }) {
@@ -471,6 +493,8 @@ export struct SkinStoreDialog {
         this.entryButtons(entry, groupKeys, groupTitle)
       }
       .width('100%')
+      // 元素形状预览带（2026-11-15）：按该分栏元素的真实比例收口，Contain 完整显示
+      this.previewBand(entry, skinPreviewBandVp(groupTitle))
       if (entry.changelog.length > 0) {
         Text(entry.changelog)
           .fontSize(11)

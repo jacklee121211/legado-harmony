@@ -23,7 +23,7 @@ import { NightMode } from '../../../common/utils/NightMode';
 import { SkinStore, SkinElemSel } from '../../../common/theme/SkinStore';
 import { SkinCatalog, CatalogSkin } from '../../../common/theme/SkinCatalog';
 import { SkinInstaller, SkinInstallResult } from '../../../common/theme/SkinInstaller';
-import { SkinPack, SKIN_SOURCE_LOCAL } from '../../../common/theme/SkinCore';
+import { SkinPack, SKIN_SOURCE_LOCAL, skinPreviewBandVp } from '../../../common/theme/SkinCore';
 
 const TAG: string = 'ElemSkinUI';
 const DOMAIN: number = 0x0000;
@@ -273,76 +273,90 @@ export struct ElementSkinDialog {
 
   @Builder
   private onlineCard(entry: CatalogSkin) {
-    Row({ space: 10 }) {
-      if (SkinStore.localPreviewPath(entry.id).length > 0) {
-        Image(SkinStore.localPreviewPath(entry.id))
-          .width(44)
-          .height(44)
-          .borderRadius(10)
-          .objectFit(ImageFit.Cover)
-          .draggable(false)
-      } else {
-        Text(entry.name.length > 0 ? entry.name.substring(0, 1) : '主')
-          .width(44)
-          .height(44)
-          .borderRadius(10)
-          .textAlign(TextAlign.Center)
-          .fontSize(16)
-          .backgroundColor(entry.previewColor.length > 0 ? entry.previewColor : this.softBg())
-      }
-      Column({ space: 3 }) {
-        Row({ space: 6 }) {
-          Text(entry.name)
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.txtMain())
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.installedVersion(entry.id) >= 0) {
-            // 排重角标（按 id 判定）：同一包不再重复下载
-            Text('已下载')
-              .fontSize(9)
-              .fontColor('#007DFF')
-              .border({ width: 1, color: '#007DFF', radius: 8 })
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          }
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        if (SkinStore.localPreviewPath(entry.id).length > 0) {
+          Image(SkinStore.localPreviewPath(entry.id))
+            .width(44)
+            .height(44)
+            .borderRadius(10)
+            .objectFit(ImageFit.Cover)
+            .draggable(false)
+        } else {
+          Text(entry.name.length > 0 ? entry.name.substring(0, 1) : '主')
+            .width(44)
+            .height(44)
+            .borderRadius(10)
+            .textAlign(TextAlign.Center)
+            .fontSize(16)
+            .backgroundColor(entry.previewColor.length > 0 ? entry.previewColor : this.softBg())
         }
-        Text((entry.author.length > 0 ? entry.author : '官方') + ' · v' + String(entry.version)
-          + (this.fmtSize(entry.size).length > 0 ? (' · ' + this.fmtSize(entry.size)) : ''))
-          .fontSize(11)
-          .fontColor(this.txtSub())
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-      if (this.busyId === entry.id) {
-        Text('下载中…')
-          .fontSize(12)
-          .fontColor(this.txtSub())
-      } else if (this.installedVersion(entry.id) >= 0
-        && this.installedVersion(entry.id) >= entry.version) {
-        Text('已下载')
-          .fontSize(12)
-          .fontColor(this.txtFaint())
-          .onClick((): void => {
-            // 已存在：提示（点击获取位对已下载条目的兜底入口）
-            Haptics.tap();
-            const p: SkinPack | null = SkinStore.activePackById(entry.id);
-            if (p !== null && this.packCoversGroup(p)) {
-              this.toast('「' + entry.name + '」已下载');
-              this.applyCached(p);
-            } else {
-              this.toast('「' + entry.name + '」已下载（不含本元素皮肤）');
+        Column({ space: 3 }) {
+          Row({ space: 6 }) {
+            Text(entry.name)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.txtMain())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.installedVersion(entry.id) >= 0) {
+              // 排重角标（按 id 判定）：同一包不再重复下载
+              Text('已下载')
+                .fontSize(9)
+                .fontColor('#007DFF')
+                .border({ width: 1, color: '#007DFF', radius: 8 })
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             }
-          })
-      } else {
-        Button(this.installedVersion(entry.id) >= 0 ? '更新' : '获取')
-          .fontSize(12)
-          .height(30)
-          .padding({ left: 12, right: 12 })
-          .onClick((): void => {
-            Haptics.tap();
-            this.fetchOnline(entry);
-          })
+          }
+          Text((entry.author.length > 0 ? entry.author : '官方') + ' · v' + String(entry.version)
+            + (this.fmtSize(entry.size).length > 0 ? (' · ' + this.fmtSize(entry.size)) : ''))
+            .fontSize(11)
+            .fontColor(this.txtSub())
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        if (this.busyId === entry.id) {
+          Text('下载中…')
+            .fontSize(12)
+            .fontColor(this.txtSub())
+        } else if (this.installedVersion(entry.id) >= 0
+          && this.installedVersion(entry.id) >= entry.version) {
+          Text('已下载')
+            .fontSize(12)
+            .fontColor(this.txtFaint())
+            .onClick((): void => {
+              // 已存在：提示（点击获取位对已下载条目的兜底入口）
+              Haptics.tap();
+              const p: SkinPack | null = SkinStore.activePackById(entry.id);
+              if (p !== null && this.packCoversGroup(p)) {
+                this.toast('「' + entry.name + '」已下载');
+                this.applyCached(p);
+              } else {
+                this.toast('「' + entry.name + '」已下载（不含本元素皮肤）');
+              }
+            })
+        } else {
+          Button(this.installedVersion(entry.id) >= 0 ? '更新' : '获取')
+            .fontSize(12)
+            .height(30)
+            .padding({ left: 12, right: 12 })
+            .onClick((): void => {
+              Haptics.tap();
+              this.fetchOnline(entry);
+            })
+        }
+      }
+      .width('100%')
+      // 元素形状预览带（2026-11-15）：按本弹窗元素的真实比例收口，Contain 完整显示
+      if (entry.previewUrl.length > 0 || SkinStore.localPreviewPath(entry.id).length > 0) {
+        Image(SkinStore.localPreviewPath(entry.id).length > 0
+          ? SkinStore.localPreviewPath(entry.id) : entry.previewUrl)
+          .width('100%')
+          .height(skinPreviewBandVp(this.groupTitle))
+          .objectFit(ImageFit.Contain)
+          .backgroundColor(entry.previewColor.length > 0 ? entry.previewColor : this.softBg())
+          .borderRadius(8)
+          .draggable(false)
       }
     }
     .width('100%')

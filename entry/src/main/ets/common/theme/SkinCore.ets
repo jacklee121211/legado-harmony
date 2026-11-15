@@ -290,6 +290,28 @@ export function catalogElemsCover(elems: string[], keys: string[]): boolean {
   return false;
 }
 
+/**
+ * 子分类预览带的显示高度（vp，2026-11-15 用户要求"结合实际情况优化、比例不同、不要溢出"）：
+ * 预览图按 **Contain 完整显示**（不裁切不变形），框高按元素真实形状收口 ——
+ * 信息窗是 21.4:1 细长条（14vp）、留白 3.33:1（22vp）、正文区域 0.75 竖框（56vp 居中）、
+ * 跃显 1:1 方形（64vp）。整包预览（主题包页签）无单一形状 ⇒ 中性 64vp。
+ */
+export function skinPreviewBandVp(groupTitle: string): number {
+  switch (groupTitle) {
+    case '信息窗·包裹':
+      return 14;
+    case '顶部留白':
+    case '底部留白':
+      return 22;
+    case '正文区域':
+      return 56;
+    case '跃显':
+      return 64;
+    default:
+      return 64;
+  }
+}
+
 /** 元素 key 的展示短名（组名，如「顶部留白」；查不到 = 原文）——卡片「包含元素」chips 用 */
 export function skinElemShortName(key: string): string {
   for (let t = 0; t < SKIN_CATALOG_TABS.length; t++) {
