@@ -14,13 +14,13 @@ export interface VersionEntry {
 }
 
 /** 读不到 bundle 信息时的兜底版本号（与 app.json5 同源） */
-export const APP_VERSION_FALLBACK: string = 'V3.2.1'
+export const APP_VERSION_FALLBACK: string = 'V3.2.2'
 
 /** 更新日志（默认只含**当前版本**一条；-MaxVersions 调大才有多条历史） */
 export const VERSION_LOGS: VersionEntry[] = [
   {
-    version: 'V3.2.1',
-    date: '2026-11-11',
+    version: 'V3.2.2',
+    date: '2026-11-15',
     items: [
       'UI全面优化，引入鸿蒙7.0沉浸光感材质及特效，全新的动画机制',
       '完全精简的极致体验',
@@ -95,6 +95,7 @@ export const VERSION_LOGS: VersionEntry[] = [
       '永久会员价格恢复为19.9元，已开通用户的权益不受影响',
       '新增隐私模式，支持手势/PIN双类型验证，隐私更便捷好用',
       '新增全量阅读器主题自定义，参数全面，功能强大',
+      '适配第一批次阅读器主题自定义跃显元素',
     ]
   },
 ]
