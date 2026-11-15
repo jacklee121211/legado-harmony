@@ -18,6 +18,8 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { Books } from '../../database/entities/Books';
 import { ReaderEntry } from '../reader/ReaderEntry';
 import { PreferencesUtil } from '@pura/harmony-utils';
+import { SkinStore } from './SkinStore';
+import { SKIN_PREVIEW_DIR, SKIN_PREVIEW_LEAN_FILE } from './SkinCore';
 
 /** 预览专用书名（位置记忆 Preferences 键后缀；书不入书架，不常态化）——ReaderPage3 消费同常量 */
 export const SKIN_PREVIEW_BOOK_NAME: string = '皮肤预览·示例书';
@@ -37,7 +39,7 @@ export function openSkinPreviewBook(ctx: common.UIAbilityContext, uiCtx: UIConte
   fixedLayout: boolean): boolean {
   try {
     // ⚠️ 整段包 try/catch（2026-11-08 崩溃修复）：任何 fs 异常逃出回调 = JS_ERROR 杀进程
-    const dir: string = ctx.filesDir + '/skin_preview';
+    const dir: string = ctx.filesDir + '/' + SKIN_PREVIEW_DIR;
     try {
       // 为什么不用 accessSync 判存在：SDK `@ohos.file.fs.d.ts:131` accessSync 不抛异常、
       // 返回 boolean ⇒ 「try accessSync + catch mkdir」守卫永远不进 catch（2026-11-08 踩过）。
@@ -45,6 +47,12 @@ export function openSkinPreviewBook(ctx: common.UIAbilityContext, uiCtx: UIConte
       fs.mkdirSync(dir, true);
     } catch (e) {
       // 已存在（EEXIST）视为成功
+    }
+    // 固定排布④（2026-11-16）：预览跃显素材出包到沙箱 —— 让预览走与用户自定义导入
+    // 完全同一条「内容归一」渲染通路（SkinMedia.skinContentPixelMap 只吃 file://）。
+    // 面板预览（fixedLayout=false）不需要：它用用户自己的素材。
+    if (fixedLayout) {
+      copyPreviewLean(ctx, dir);
     }
     const txtPath: string = dir + '/sample.txt';
     const content: string = buildSampleBookText();
@@ -76,6 +84,38 @@ export function openSkinPreviewBook(ctx: common.UIAbilityContext, uiCtx: UIConte
   } catch (e) {
     console.error('SkinPreviewBook: open failed: ' + String(e));
     return false;
+  }
+}
+
+/**
+ * 预览跃显素材出包（2026-11-16）：rawfile 的 `skins/<预览包id>/lean.png` 同步复制到沙箱。
+ *
+ * 为什么必须复制：跃显唯一的正确渲染口径是「裁透明边 + 内容最长边归一 48vp」
+ * （`SkinMedia.skinContentPixelMap`，只接受 file:// 路径）；rawfile 相对路径会落到
+ * `ReaderPage3.skinImgFit` 的方形 Cover 旧口径 ⇒ 横向的趴伏贴纸被裁成方块。
+ *
+ * 失败静默（不阻断预览）：副本缺失时 `SkinStore.previewSlotFor` 回落 rawfile 路径，
+ * 预览仍出图，只是退回旧口径 —— 宁可降级也不能因为一张贴纸让预览打不开。
+ * 每次进入都覆盖写 ⇒ 素材换版后自动跟上，不会吃到旧副本。
+ */
+function copyPreviewLean(ctx: common.UIAbilityContext, dir: string): void {
+  const dst: string = dir + '/' + SKIN_PREVIEW_LEAN_FILE;
+  try {
+    // 同步读 rawfile：`getRawFileContentSync(path): Uint8Array`（SDK
+    // `@ohos.resourceManager.d.ts`，@since 10，syscap Global.ResourceManager）
+    const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(
+      'skins/' + SkinStore.PREVIEW_PACK_ID + '/' + SKIN_PREVIEW_LEAN_FILE);
+    const buf: ArrayBuffer = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(buf).set(bytes);
+    const fd: number = fs.openSync(dst,
+      fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC).fd;
+    try {
+      fs.writeSync(fd, buf);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (e) {
+    console.warn('SkinPreviewBook: lean copy skipped: ' + String(e));
   }
 }
 
@@ -122,7 +162,12 @@ function buildSampleBookText(): string {
     const b: string[] = blocks[(rot + i) % 3];
     out.push('第' + ['一', '二', '三'][i] + '章 ' + ['山谷的清晨', '长夜与灯', '纸上的山河'][(rot + i) % 3]);
     for (let p = 0; p < b.length; p++) {
-      out.push('　　' + b[p]);
+      // ⚠️ 2026-11-16 去掉段首的全角空格（原来是 `'　　' + b[p]`，U+3000 ×2）：
+      //   VIP 预览固定排布强制「上下滚动」档=**自绘渲染器**，它把 U+3000 画成 "◆" 方块
+      //   （真机 2026-11-16 截图：段首出现 ◆◆，整页像乱码）；而 ReaderKit 档本来就会
+      //   **裁掉段首空白**（面板预览截图无影响）⇒ 去掉后两档观感一致，且缩进由阅读器
+      //   自己的段落设置负责（单一来源）。
+      out.push(b[p]);
     }
   }
   return out.join('\n');

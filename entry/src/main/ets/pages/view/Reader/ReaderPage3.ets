@@ -1978,6 +1978,20 @@ oAnimInitNode 配套） */
   // 回退：`SET_READER_SKIN_ON` 关（默认）⇒ skinOn=false ⇒ 零渲染。
   // ⚠️ reader.text.fill 本期不渲染：它必须垫在正文之下（规范 §5.2 方案 A），RK 档由 themeColor 承担。
 
+  /**
+   * 是否「VIP 弹窗 → 预览效果」的固定排布预览（2026-11-15 引入，2026-11-16 提成单一通路）。
+   *
+   * 双重判定（缺一不可）：AppStorage 标志 **+ 书名匹配** —— 标志残留（预览中崩溃/杀进程）
+   * 不会污染任何真实书籍；面板预览（`openSkinPreviewBook(fixedLayout=false)`）会主动清标志。
+   * ⚠️ 消费点共 3 处：进场 `skinOn` 强制开、`infoWinPos` 强制顶部、`resolveSkinSlots` 换数据源。
+   *    别再各写一份内联判定（上一版就是内联两份，改预览口径得改两处，容易漏）。
+   */
+  private isSkinPreviewMode(): boolean {
+    return AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) === true
+      && this.bookData !== undefined && this.bookData !== null
+      && this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME;
+  }
+
   /** 皮肤槽位解析（进场一次；v2 按元素模型：每元素独立选择，深浅档按 NightMode 取变体） */
   private resolveSkinSlots(): void {
     this.skinBandTop = null;
@@ -1988,17 +2002,22 @@ oAnimInitNode 配套） */
     this.skinInfoBgBottom = null;
     this.skinInfoLean = null;
     this.skinInfoBorder = null;
-    if (!this.skinOn) {
+    // VIP 预览模式判定（2026-11-15）：标志 + **书名匹配** 双重判定 —— 标志残留（预览中
+    // 崩溃）不会污染任何真实书籍；面板预览（fixedLayout=false）会主动清标志。
+    // ⚠️ 2026-11-16：判定**提前到总开关门禁之前**。原来先 `if (!this.skinOn) return;`，
+    //    而「阅读皮肤」总开关默认关、非 VIP 用户又进不了面板去打开它 ⇒ 拉新预览对真正的
+    //    目标用户（非 VIP）渲染出来是**全空白**（预览包一个槽位都没解析）。预览是自带的
+    //    演示，必须无视用户自己的开关状态。
+    const skinPreviewMode: boolean = this.isSkinPreviewMode();
+    if (!this.skinOn && !skinPreviewMode) {
       return;
     }
     const dark: boolean = NightMode.isDarkSurface();
-    // VIP 预览模式判定（2026-11-15）：标志 + **书名匹配** 双重判定 —— 标志残留（预览中
-    // 崩溃）不会污染任何真实书籍；面板预览（fixedLayout=false）会主动清标志。
-    const skinPreviewMode: boolean = AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) === true
-      && this.bookData !== undefined && this.bookData !== null
-      && this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME;
     // 正文·边框（2026-11-15）：配置型，属正文区域 —— 只受总开关门禁，不受 infoWinOn。
-    this.skinTextBorder = SkinStore.elemBorder(SkinElementKey.TEXT_BORDER);
+    // 2026-11-16：预览模式读预览固定读数（配置型元素不在皮肤包里，只能单独给）。
+    this.skinTextBorder = skinPreviewMode
+      ? SkinStore.previewBorderFor(SkinElementKey.TEXT_BORDER)
+      : SkinStore.elemBorder(SkinElementKey.TEXT_BORDER);
     this.skinBandTop = this.skinSlotOf(SkinElementKey.BAND_TOP, dark, skinPreviewMode);
     this.skinBandBottom = this.skinSlotOf(SkinElementKey.BAND_BOTTOM, dark, skinPreviewMode);
     this.skinFrame = this.skinSlotOf(SkinElementKey.TEXT_FRAME, dark, skinPreviewMode);
@@ -2009,13 +2028,17 @@ oAnimInitNode 配套） */
     //    而留白带避让只认 infoWinOn ⇒ 两者交叠（用户实测反馈）。
     //    关态修复后语义：设置关 = 信息窗整体不存在（底板+跃显+内容都不画），主题面板侧
     //    同步禁用信息窗组（ReaderSkinPanel，@StorageProp 订阅总线），这里是渲染层的硬保证。
-    if (this.infoWinOn) {
+    //    2026-11-16：预览模式无视该开关（同总开关的道理，预览要自带完整效果）。
+    if (this.infoWinOn || skinPreviewMode) {
       this.skinInfoBgTop = this.skinSlotOf(SkinElementKey.INFOBAR_BG_TOP, dark, skinPreviewMode);
       this.skinInfoBgBottom = this.skinSlotOf(SkinElementKey.INFOBAR_BG_BOTTOM, dark, skinPreviewMode);
       this.skinInfoLean = this.skinSlotOf(SkinElementKey.INFOBAR_LEAN, dark, skinPreviewMode);
       // 信息窗·边框（2026-11-10）：配置型元素，读整份配置（on=false ⇒ 渲染层跳过）；
       // 与传统/跃显同受 infoWinOn 门禁（设置关 = 信息窗整体不存在）。
-      this.skinInfoBorder = SkinStore.elemBorder(SkinElementKey.INFOBAR_BORDER);
+      // 2026-11-16：预览模式读预览固定读数。
+      this.skinInfoBorder = skinPreviewMode
+        ? SkinStore.previewBorderFor(SkinElementKey.INFOBAR_BORDER)
+        : SkinStore.elemBorder(SkinElementKey.INFOBAR_BORDER);
     }
     // 图层排布（2026-11-08 拍板；2026-11-10 增边框共六元素）：进场按图层号+同层优先序
     // 排好渲染序（SkinLayers 消费）
@@ -2028,6 +2051,14 @@ oAnimInitNode 配套） */
     this.skinPosXMap = SkinStore.elemPosXMap();
     // 大小百分比（2026-11-12 跃显内容归一）：进场读一次表（skinLeanScalePct 消费，−100~100）
     this.skinScaleMap = SkinStore.elemScaleMap();
+    // 预览固定参数覆盖（2026-11-16）：把开发机的读数盖到用户三表之上（只改本次进场的
+    // 内存副本，**不写回** Preferences）—— 横向 85% / 大小标准 / 竖向 +16vp / 趴在上方。
+    if (skinPreviewMode) {
+      this.skinLeanPos = SkinStore.PREVIEW_LEAN_POS;
+      this.skinPosXMap[SkinElementKey.INFOBAR_LEAN] = SkinStore.PREVIEW_LEAN_POS_X;
+      this.skinScaleMap[SkinElementKey.INFOBAR_LEAN] = SkinStore.PREVIEW_LEAN_SCALE;
+      this.skinOffsetMap[SkinElementKey.INFOBAR_LEAN] = SkinStore.PREVIEW_LEAN_OFF_Y;
+    }
     // 跃显内容 PixelMap 异步装载（透明边裁掉 → 内容最长边归一，见 skinLeanRenderW/H）
     this.loadLeanContent();
   }
@@ -5376,9 +5407,7 @@ oAnimInitNode 配套） */
     // 信息窗位置（0=顶部 / 1=底部；2026-11-15 VIP 预览一次性覆盖）：预览标志 + 预览书名
     // 双重判定 ⇒ 只影响「VIP 弹窗 → 预览效果」的固定排布（信息窗强制顶部），全程不碰
     // 用户真实设置（全局键不被写）；面板预览与真实书籍走原值。
-    if (AppStorage.get<boolean>(SKIN_PREVIEW_MODE_KEY) === true
-      && this.bookData !== undefined && this.bookData !== null
-      && this.bookData.bookName === SKIN_PREVIEW_BOOK_NAME) {
+    if (this.isSkinPreviewMode()) {
       this.infoWinPos = 0;
     } else {
       this.infoWinPos = PreferencesUtil.getSync(MySetConstants.SET_INFO_WIN_POS, 0) as number;
@@ -5396,6 +5425,12 @@ oAnimInitNode 配套） */
     }
     // 主题皮肤层（2026-11-06 P1.4）：进场读一次 + 槽位解析（默认关 ⇒ 默认外观零变化）
     this.skinOn = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_ON, false) as boolean;
+    // VIP 预览（2026-11-16）：**无视总开关**强制开 —— 非 VIP 用户根本进不了主题面板，
+    // 「阅读皮肤」总开关对他们恒为默认关（false），而 build 树里 `if (this.skinOn)` 会整层
+    // 不建 ⇒ 拉新预览是空白。预览是自带演示，开关状态不该管到它（退出即随书销毁，不落盘）。
+    if (this.isSkinPreviewMode()) {
+      this.skinOn = true;
+    }
     // 留白带等比平铺（2026-11-06 A/B，默认关 = 与改动前一致）
     this.skinTile = PreferencesUtil.getSync(MySetConstants.SET_READER_SKIN_TILE, false) as boolean;
     // 信息条跃显趴伏位置（2026-11-07，0=信息窗上方 / 1=下方；规范 §2.3 锚点公式）

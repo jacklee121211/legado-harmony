@@ -318,6 +318,168 @@ struct SkinLibThumb {
   }
 }
 
+// ── 滑条数值气泡的几何常量（2026-11-16）──────────────────────────────────────
+/** 气泡宽/高（vp）：容得下 "-50vp" 这类最长文案 */
+const SKIN_TIP_W: number = 52
+const SKIN_TIP_H: number = 20
+/** 滑块直径（vp）：气泡定位要扣掉它才是"滑块中心" */
+const SKIN_TIP_BLOCK_W: number = 20
+/** 气泡预留带高（vp）：常驻，气泡只在这条带内画 ⇒ 四边都不越界，父级裁不到 */
+const SKIN_TIP_BAND_H: number = 24
+
+/**
+ * 滑条 + 数值气泡（2026-11-16 用户诉求：「滑动所有拖条需要有数值气泡，否则很难精准调节」）。
+ *
+ * 为什么不用系统 `Slider.showTips(true)`：SDK 原文（MCP hover 取到，`showTips` 上的
+ * `@param content`）—— "By default, the tooltip shows the current percentage value."，
+ * 且 content 是**静态 ResourceStr**、拖动中不会刷新数字 ⇒ 精准调节要的"当前值"根本达不到；
+ * 同一条 SDK 注释还写明 "If the margins are not set or are set to small values, the tooltip
+ * may be clipped."。工程同款自绘范式见 `Reader/ReaderCustomColorBlock.ets:112-197`
+ * （tipX 定位算法 + Stack 叠 Text + hitTestBehavior(None)），依据官方 FAQ `faqs-arkui-1198`。
+ *
+ * 为什么抽成**子组件**而不是带参 @Builder：带参 @Builder 的参数按值快照，拖动中不刷新
+ * （2026-11-15 本工程真机实证，commit 45a5ad5；同款教训见 `SkinLivePreviewLayer.ets:72-73`
+ * "方法间接读状态框架追踪不到"）。子组件自带 @State，拖动中只重刷自己这一块 ——
+ * 不依赖父级 build 重跑，也不会把整张元素卡拖成重建。
+ *
+ * 为什么气泡不会被裁：气泡画在滑条上方**一条常驻 24vp 预留带**里（定高 Stack + Text 只在
+ * 带内 .position），**不用负 y 溢出** —— 竖向位置那行在横向 Scroll 内（`offsetRow`），负 y
+ * 会被 Scroll 视口/后续兄弟节点吃掉。预留带常驻而不"拖动才出现"：否则拖动开始时行高突变，
+ * 滑条会从手指下顶开。
+ */
+@Component
+struct SkinSlider {
+  /** 外部值（落盘值；拖动中父级不写表 ⇒ 本值不动，滑块位置由内部 shown 跟手） */
+  @Prop value: number = 0
+  /** 锁定（2026-11-16 防误触）：该元素未解锁 ⇒ 滑条不可拖 + 变淡 */
+  @Prop locked: boolean = false
+  /** 轨道宽度（vp）；<= 0 = 撑满父宽 */
+  trackWidth: number = 150
+  /** 值域/步长（本组内不变，普通成员即可，父级重建卡片时才重新赋值） */
+  min: number = 0
+  max: number = 100
+  step: number = 1
+  /** 气泡后缀单位：'vp' / '%' / ''（用户要带单位才好精准调） */
+  tipSuffix: string = ''
+  /** 气泡正数带 '+'（大小口径：+15 / 0，用户明确"不要写 %"） */
+  tipPlusSign: boolean = false
+  /** 用 InSet 轨道（取色弹窗不透明度那条；其余三处是 OutSet） */
+  insetTrack: boolean = false
+  selectedColor: string = 'rgba(0,0,0,0.55)'
+  /** 值变化回调（显示/落盘时机一律由父级决定；必填形参 + 默认空实现，规避 ArkTS 可选函数形参坑） */
+  onSliderChange: (v: number, mode: SliderChangeMode) => void =
+    (_v: number, _m: SliderChangeMode): void => {}
+
+  /** 滑块当前值：拖动中跟手（父级拖动中不写表，回读 prop 会把滑块拽回旧值） */
+  @State private shown: number = 0
+  /** 气泡是否显示（Begin/Moving/Click 显示、End 隐藏，与现网滑条口径一致） */
+  @State private dragging: boolean = false
+  /** 轨道实测宽（vp，onAreaChange 取；气泡跟随滑块用） */
+  @State private trackW: number = 0
+  /** 「点按轨道」的短提示定时器（-1 = 无）；点按没有 End 事件，必须自己收气泡 */
+  private tipTimer: number = -1
+
+  aboutToAppear(): void {
+    this.shown = this.value
+  }
+
+  aboutToDisappear(): void {
+    if (this.tipTimer >= 0) {
+      clearTimeout(this.tipTimer)
+      this.tipTimer = -1
+    }
+  }
+
+  /** 点按轨道后 800ms 自动收起气泡（否则气泡会一直挂着，遮挡下一条滑条） */
+  private armClickHide(): void {
+    if (this.tipTimer >= 0) {
+      clearTimeout(this.tipTimer)
+    }
+    this.tipTimer = setTimeout((): void => {
+      this.dragging = false
+      this.tipTimer = -1
+    }, 800)
+  }
+
+  build() {
+    Column() {
+      // 气泡预留带（常驻 24vp）：气泡只在这条带里 .position —— 四边都在布局内，任何父容器裁不到
+      Stack() {
+        if (this.dragging) {
+          // ⚠️ 文案与 x 必须**内联读** this.shown / this.trackW（不要包进方法）：
+          // 方法间接读状态框架追踪不到，拖动中气泡会不跟手（2026-11-16 真机实证，
+          // 同 `SkinLivePreviewLayer.ets:72-73` 教训）
+          Text((this.tipPlusSign && this.shown > 0 ? '+' : '') + String(this.shown) + this.tipSuffix)
+            .fontSize(12)
+            .fontColor('#FFFFFF')
+            .backgroundColor('#007DFF')
+            .borderRadius(6)
+            .width(SKIN_TIP_W)
+            .height(SKIN_TIP_H)
+            .textAlign(TextAlign.Center)
+            // 阴影让气泡压在轨道上也看得清（不等同溢出：仍在预留带内）
+            .shadow({ radius: 4, color: 'rgba(0,0,0,0.20)', offsetY: 1 })
+            // 滑块中心 = 百分比 × (轨道宽 − 滑块宽) + 滑块宽 / 2；再 clamp 回带内
+            .position({
+              x: Math.max(0, Math.min(
+                ((this.shown - this.min) / (this.max - this.min)) * (this.trackW - SKIN_TIP_BLOCK_W)
+                  + SKIN_TIP_BLOCK_W / 2 - SKIN_TIP_W / 2,
+                this.trackW - SKIN_TIP_W)),
+              y: 2
+            })
+            // 气泡只负责显示，绝不能吃掉手指（否则滑条拖不动）
+            .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .width('100%')
+      .height(SKIN_TIP_BAND_H)
+      .alignContent(Alignment.TopStart)
+
+      Slider({
+        // 未拖动时读 @Prop（外部改值/重置默认外观要能反映到滑块位置），拖动中读内部 shown（跟手）
+        value: this.dragging ? this.shown : this.value,
+        min: this.min,
+        max: this.max,
+        step: this.step,
+        style: this.insetTrack ? SliderStyle.InSet : SliderStyle.OutSet
+      })
+        .selectedColor(this.selectedColor)
+        .blockSize({ width: SKIN_TIP_BLOCK_W, height: SKIN_TIP_BLOCK_W })
+        .width('100%')
+        // 系统气泡只有百分比且 content 静态（见本组件头注释）⇒ 关掉，用上面的自绘气泡
+        .showTips(false)
+        // 左右拖动锁：锁住 = 不可拖 + 变淡（用户只要求防误触滑条，其它控件不受影响）
+        .enabled(!this.locked)
+        .opacity(this.locked ? 0.4 : 1)
+        // 取轨道实测宽（vp）给气泡定位用；`Area.width` 见 `…\ets\component\common.d.ts`
+        // 的 `onAreaChange`（与 ReaderCustomColorBlock.ets:153 同款读法）
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          this.trackW = Number(newArea.width)
+        })
+        .onChange((v: number, mode: SliderChangeMode) => {
+          // 拖动中只更新本组件的滑块位置与气泡；落盘时机一律由父级在 End/Click 决定
+          this.shown = Math.round(v)
+          if (mode === SliderChangeMode.Click) {
+            // 点按轨道：给一次短提示再自动收起（点按不会再有 End）
+            this.dragging = true
+            this.armClickHide()
+          } else if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+            if (this.tipTimer >= 0) {
+              clearTimeout(this.tipTimer)
+              this.tipTimer = -1
+            }
+            this.dragging = true
+          } else {
+            this.dragging = false
+          }
+          this.onSliderChange(v, mode)
+        })
+    }
+    .width(this.trackWidth > 0 ? this.trackWidth : '100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+}
+
 /**
  * 边框线色取色弹窗（2026-11-10 用户拍板）：@CustomDialog + DialogHost 唯一出口
  * （结构与 SkinElementSpecDialog 同款：options 给 systemMaterial，组件内不再画背板）。
@@ -371,28 +533,93 @@ struct SkinBorderColorDialog {
       + this.hex2(this.dg) + this.hex2(this.db);
   }
 
+  /**
+   * 单通道颜色行（R / G / B，2026-11-16 改版）：滑条统一换成 `SkinSlider`（自带数值气泡）——
+   * 用户要的是「**所有**拖条都有数值气泡」，R/G/B 也不能例外。
+   *
+   * 与不透明度同款：右侧保留实时数字（读 `this.dr/dg/db` 状态，不读形参 —— 形参是 build
+   * 时刻的快照，拖动中不刷新）；气泡 + 右侧数字双保险，精准调节靠气泡跟手。
+   * 注意：本行**不落盘**，草稿只在「保存」时写表（与 ReaderCustomColorBlock 同口径）。
+   */
   @Builder
-  private sliderRow(label: string, value: number, maxV: number, onSet: (v: number) => void) {
+  private rgbRow(label: string, channel: number) {
     Row({ space: 6 }) {
       Text(label)
         .fontSize(12)
         .width(24)
         .fontColor($r('app.color.color_black_65'))
-      Slider({ value: value, min: 0, max: maxV, step: 1, style: SliderStyle.InSet })
-        .selectedColor('#007DFF')
-        .blockSize({ width: 20, height: 20 })
-        .width('100%')
-        .showTips(false)
-        .onChange((v: number, _mode: SliderChangeMode) => {
-          Haptics.tick();
-          onSet(Math.round(v));
+      // ⚠️ 必须裹一层 `layoutWeight(1)` 的容器：SkinSlider 根节点是 `width('100%')` 的
+      // Column，直接塞进 Row 会按**父容器全宽**测量（不是剩余宽）⇒ 撑出弹窗右边界、
+      // 把右侧数字挤到滑条底下（2026-11-16 真机踩到，截图见验收记录）。包一层才有"剩余宽"。
+      Column() {
+        SkinSlider({
+          value: channel === 0 ? this.dr : (channel === 1 ? this.dg : this.db),
+          min: 0,
+          max: 255,
+          step: 1,
+          trackWidth: 0,
+          insetTrack: true,
+          selectedColor: '#007DFF',
+          onSliderChange: (v: number, _mode: SliderChangeMode): void => {
+            Haptics.tick();
+            const n: number = Math.round(v);
+            if (channel === 0) {
+              this.dr = n;
+            } else if (channel === 1) {
+              this.dg = n;
+            } else {
+              this.db = n;
+            }
+          }
         })
-      Text(String(value))
+      }
+      .layoutWeight(1)
+      Text(String(channel === 0 ? this.dr : (channel === 1 ? this.dg : this.db)))
         .fontSize(12)
         .width(30)
         .textAlign(TextAlign.End)
         .fontColor($r('app.color.color_black_65'))
     }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  /**
+   * 不透明度行（2026-11-16 改版）：与 R/G/B 同款 —— 滑条统一走 `SkinSlider`（自带数值气泡），
+   * 右侧实时数字保留。用户诉求是「所有拖条都要有数值气泡」，四条一个口径，不留例外。
+   */
+  @Builder
+  private opacityRow() {
+    Row({ space: 6 }) {
+      Text('不透明度')
+        .fontSize(12)
+        .width(48)
+        .fontColor($r('app.color.color_black_65'))
+      // 同 rgbRow：SkinSlider 根节点 width('100%') ⇒ 必须裹 layoutWeight(1) 才有"剩余宽"
+      Column() {
+        SkinSlider({
+          value: this.da,
+          min: 0,
+          max: 100,
+          step: 1,
+          trackWidth: 0,
+          insetTrack: true,
+          selectedColor: '#007DFF',
+          onSliderChange: (v: number, _mode: SliderChangeMode): void => {
+            Haptics.tick();
+            this.da = Math.round(v);
+          }
+        })
+      }
+      .layoutWeight(1)
+      Text(String(this.da))
+        .fontSize(12)
+        .width(30)
+        .textAlign(TextAlign.End)
+        .fontColor($r('app.color.color_black_65'))
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   build() {
@@ -436,26 +663,17 @@ struct SkinBorderColorDialog {
           }
         })
         Column({ space: 4 }) {
-          this.sliderRow('R', this.dr, 255, (v: number): void => {
-            this.dr = v;
-          })
-          this.sliderRow('G', this.dg, 255, (v: number): void => {
-            this.dg = v;
-          })
-          this.sliderRow('B', this.db, 255, (v: number): void => {
-            this.db = v;
-          })
+          this.rgbRow('R', 0)
+          this.rgbRow('G', 1)
+          this.rgbRow('B', 2)
         }
         .layoutWeight(1)
-        .height(116)
-        .justifyContent(FlexAlign.SpaceBetween)
       }
       .width('100%')
       .alignItems(VerticalAlign.Top)
 
-      this.sliderRow('不透明度', this.da, 100, (v: number): void => {
-        this.da = v;
-      })
+      // 2026-11-16：不透明度改走 SkinSlider（自带数值气泡；与 R/G/B 同一条口径）
+      this.opacityRow()
 
       Row({ space: 12 }) {
         Button('取消')
@@ -646,6 +864,15 @@ export struct ReaderSkinPanel {
   @StorageProp('readerSkinElemScale') scaleRaw: string = '{}'
   /** 外观状态旗（原始值 '0'=默认外观 / '1'=自定义外观；统一总线，2026-11-12 接入观察） */
   @StorageProp('readerSkinStateCustom') customRaw: string = '0'
+  /**
+   * 拖动解锁表（2026-11-16 用户诉求：「每个有滑条的元素都做一个滑动锁，参考震动区域的
+   * 滑动锁，避免误触」）：**空数组 = 全锁**（默认态，与震动区"打开才能拖"一致）；
+   * 存的是已解锁元素的 `def.keys[0]`。粒度 = 元素（一张卡一个锁），
+   * 锁住只禁该卡**滑条**（.enabled(false) + 变淡），chips/步进/图层/趴伏位置照旧可用。
+   * 只在本面板会话内有效（不落盘）—— 用户口径是"防误触"，不需要跨次记住。
+   * ⚠️ 写法约束：ArkTS 安全写法，切换时**新数组赋值**（filter/concat），不原地 push。
+   */
+  @State private unlockedKeys: string[] = []
 
   /** 图层观察态解析（1~4，缺省 1）——渲染唯一读法 */
   private layerOf(key: string): number {
@@ -791,6 +1018,20 @@ export struct ReaderSkinPanel {
     AppStorage.setOrCreate(SKIN_LP_X, x);
     AppStorage.setOrCreate(SKIN_LP_Y, y);
     AppStorage.setOrCreate(SKIN_LP_VISIBLE, true);
+  }
+
+  /**
+   * 拖动锁写入（2026-11-16）：unlocked=true ⇒ 该元素滑条可拖；false ⇒ 锁回。
+   * ArkTS 安全写法：一律**新数组赋值**（concat / filter），不原地 push、不用对象展开。
+   */
+  private setLocked(key: string, unlocked: boolean): void {
+    if (unlocked) {
+      if (this.unlockedKeys.indexOf(key) < 0) {
+        this.unlockedKeys = this.unlockedKeys.concat(key);
+      }
+    } else if (this.unlockedKeys.indexOf(key) >= 0) {
+      this.unlockedKeys = this.unlockedKeys.filter((k: string): boolean => k !== key);
+    }
   }
 
   /** 元素组定义（信息窗拆「传统=包裹」「边框=线框」「跃显=趴伏」三行，2026-11-10；传统一组写 top+bottom 两键） */
@@ -1458,6 +1699,37 @@ export struct ReaderSkinPanel {
     return NightMode.isDarkSurface() ? 'rgba(248, 249, 250, 0.45)' : 'rgba(0, 0, 0, 0.45)';
   }
 
+  /**
+   * 元素拖动锁行（2026-11-16 用户诉求：「每个有滑条的元素都做一个滑动锁，参考震动区域的
+   * 滑动锁，避免误触」）。参照 `MySetPage.ets:1374-1406` 震动强度那条：开关 + 滑条
+   * `.enabled(...)` + `.opacity(...)`。粒度 = 元素（def.keys[0]），放在该卡滑条上方。
+   * 锁住后**只**禁本卡滑条（`SkinSlider` 的 locked），chips / 增宽增高步进 / 图层 /
+   * 趴伏位置一律照旧 —— 用户只说防误触滑条。
+   * ⚠️ isOn 必须**内联读** this.unlockedKeys（方法间接读追踪不到，2026-11-16 真机实证），
+   * 且外层 ForEach key 拼了 '_U' 锁位，切换时整卡确定性重建（本文件既有口径）。
+   */
+  @Builder
+  lockRow(def: SkinGroupDef) {
+    Row() {
+      Text('拖动锁定')
+        .fontSize(12)
+        .fontColor(this.subTextColor())
+      Text(this.unlockedKeys.indexOf(def.keys[0]) >= 0 ? '已解锁' : '已锁定')
+        .fontSize(10)
+        .fontColor(this.subTextColor())
+        .margin({ left: 6 })
+      Blank()
+      Toggle({ type: ToggleType.Switch, isOn: this.unlockedKeys.indexOf(def.keys[0]) >= 0 })
+        .selectedColor('rgba(0,0,0,0.55)')
+        .onChange((on: boolean) => {
+          Haptics.tap();
+          this.setLocked(def.keys[0], on);
+        })
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
   /** 元素选择 chip（无 / 预制包名 / 自定义导入） */
   @Builder
   selChip(label: string, selected: boolean, onTap: () => void) {
@@ -1516,12 +1788,16 @@ export struct ReaderSkinPanel {
         Text('竖向位置')
           .fontSize(12)
           .fontColor(this.subTextColor())
-        Slider({ value: this.offsetOf(def.keys[0]), min: -50, max: 50, step: 1,
-          style: SliderStyle.OutSet })
-          .selectedColor('rgba(0,0,0,0.55)')
-          .blockSize({ width: 20, height: 20 })
-          .width(150)
-          .onChange((value: number, mode: SliderChangeMode) => {
+        // 2026-11-16：滑条抽成 SkinSlider（自带数值气泡，单位 vp）+ 每元素拖动锁
+        SkinSlider({
+          value: this.offsetOf(def.keys[0]),
+          min: -50,
+          max: 50,
+          step: 1,
+          trackWidth: 150,
+          tipSuffix: 'vp',
+          locked: !(this.unlockedKeys.indexOf(def.keys[0]) >= 0),
+          onSliderChange: (value: number, mode: SliderChangeMode): void => {
             // 实时位置预览（2026-11-15）：开关开启时拖动实时更新悬浮层；落盘仍是抬手才写
             if (this.livePreviewOn) {
               this.livePreviewDrag(def.keys[0], 0, Math.round(value), mode);
@@ -1530,7 +1806,8 @@ export struct ReaderSkinPanel {
               Haptics.tick();
               SkinStore.setElemOffsetY(def.keys[0], Math.round(value));
             }
-          })
+          }
+        })
         Text('-50~50vp · 0=原位 · 正=下移，进阅读页生效')
           .fontSize(10)
           .fontColor(this.subTextColor())
@@ -1731,6 +2008,8 @@ export struct ReaderSkinPanel {
       }
       .width('100%')
 
+      // 拖动锁（2026-11-16）：放在本卡滑条上方，锁住只拦滑条；线粗/圆角步进与 chips 照旧可用
+      this.lockRow(def)
       this.offsetRow(def)
       this.sizeRow(def)
       this.layerRow(def)
@@ -1826,6 +2105,8 @@ export struct ReaderSkinPanel {
         .align(Alignment.Start)
       }
 
+      // 拖动锁（2026-11-16）：放在本卡滑条上方，锁住只拦滑条；chips/步进/图层照旧可用
+      this.lockRow(def)
       // 上下微调 / 增宽增高 / 图层（2026-11-10 抽成组通用 builder：边框组复用同一套，避免两处口径分叉）
       this.offsetRow(def)
       this.sizeRow(def)
@@ -1838,17 +2119,23 @@ export struct ReaderSkinPanel {
           Text('大小')
             .fontSize(12)
             .fontColor(this.subTextColor())
-          Slider({ value: this.scaleOf(def.keys[0]), min: -100, max: 100, step: 5, style: SliderStyle.OutSet })
-            .selectedColor('rgba(0,0,0,0.55)')
-            .blockSize({ width: 20, height: 20 })
-            .width(150)
-            .onChange((value: number, mode: SliderChangeMode) => {
+          // 2026-11-16：滑条抽成 SkinSlider（气泡口径 +15 / 0，用户明确"不要写 %"）+ 每元素拖动锁
+          SkinSlider({
+            value: this.scaleOf(def.keys[0]),
+            min: -100,
+            max: 100,
+            step: 5,
+            trackWidth: 150,
+            tipPlusSign: true,
+            locked: !(this.unlockedKeys.indexOf(def.keys[0]) >= 0),
+            onSliderChange: (value: number, mode: SliderChangeMode): void => {
               // 抬手/点按才落盘——拖动中写盘会触发卡片重建打断拖动（统一总线规范）
               if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
                 Haptics.tick();
                 SkinStore.setElemScale(def.keys[0], Math.round(value));
               }
-            })
+            }
+          })
           Text('0=标准 · 两端 50%~150%，进阅读页生效')
             .fontSize(10)
             .fontColor(this.subTextColor())
@@ -1858,11 +2145,16 @@ export struct ReaderSkinPanel {
           Text('横向位置')
             .fontSize(12)
             .fontColor(this.subTextColor())
-            Slider({ value: this.posXOf(def.keys[0]), min: 0, max: 100, step: 1, style: SliderStyle.OutSet })
-              .selectedColor('rgba(0,0,0,0.55)')
-              .blockSize({ width: 20, height: 20 })
-              .width(150)
-              .onChange((value: number, mode: SliderChangeMode) => {
+            // 2026-11-16：滑条抽成 SkinSlider（气泡带 % 单位）+ 每元素拖动锁
+            SkinSlider({
+              value: this.posXOf(def.keys[0]),
+              min: 0,
+              max: 100,
+              step: 1,
+              trackWidth: 150,
+              tipSuffix: '%',
+              locked: !(this.unlockedKeys.indexOf(def.keys[0]) >= 0),
+              onSliderChange: (value: number, mode: SliderChangeMode): void => {
                 // 实时位置预览（2026-11-15）：开关开启时拖动实时更新悬浮层（跃显横位）
                 if (this.livePreviewOn) {
                   this.livePreviewDrag(def.keys[0], Math.round(value), 0, mode);
@@ -1872,7 +2164,8 @@ export struct ReaderSkinPanel {
                   Haptics.tick();
                   SkinStore.setElemPosX(def.keys[0], Math.round(value));
                 }
-              })
+              }
+            })
           Text('0=条左缘 · 100=条右缘（%），进阅读页生效')
             .fontSize(10)
             .fontColor(this.subTextColor())
@@ -2059,7 +2352,11 @@ export struct ReaderSkinPanel {
           // 孤儿变量教训互为两面：需要驱动 UI 的表才进 key；自持组件消费的表禁止进 key。
           + (this.isBorderDef(def) ? '_B' + this.bordersRaw : '')
           + '_L' + this.layersRaw
-          + '_Lib' + this.libsRaw)
+          + '_Lib' + this.libsRaw
+          // 2026-11-16 拖动锁：锁位拼进 key ⇒ 切换后整卡确定性重建（滑条 .enabled/变淡与
+          // 开关 isOn 一起刷新；本文件既有口径：会驱动 UI 的观察串才进 key。
+          // 锁位变化是"点一下"，不是逐帧 —— 不会重演"逐字符重建丢焦点"那类坑）
+          + '_U' + (this.unlockedKeys.indexOf(def.keys[0]) >= 0 ? '1' : '0'))
       }
       .width('100%')
       .padding({

@@ -238,6 +238,18 @@ export const SKIN_INFOBAR_INSET_EXTRA_VP_DEFAULT: number = 16;
 export const SKIN_LEAN_ICON_SIDE_VP: number = 48;
 
 /**
+ * VIP 预览（2026-11-16）：跃显素材副本的沙箱目录名 + 文件名。
+ *
+ * 为什么要有副本：预览包的跃显素材必须放在 rawfile（随包出），而「内容归一」渲染
+ * （`SkinMedia.skinContentPixelMap`，只吃 file://）是跃显唯一的正确口径 —— rawfile 相对
+ * 路径会走 `skinImgFit` 的方形 Cover 旧口径（横图被裁）。⇒ 预览开场把 rawfile 素材**同步**
+ * 复制到沙箱，让预览与用户自定义导入共用**同一条**归一通路（单一通路）。
+ * 两个常量由 `SkinPreviewBook`（写入方）与 `SkinStore`（读取方）共用，禁止各写一份字面量。
+ */
+export const SKIN_PREVIEW_DIR: string = 'skin_preview';
+export const SKIN_PREVIEW_LEAN_FILE: string = 'lean.png';
+
+/**
  * 信息窗·边框（2026-11-10）：code 通道线框的线型枚举。
  * 0 = 实线（BorderStyle.Solid）/ 1 = 虚线（BorderStyle.Dashed）；
  * 虚线工程先例：`CalibOverlay.ets`（`border style: BorderStyle.Dashed`）。

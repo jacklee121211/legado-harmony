@@ -22,7 +22,8 @@ import { SkinAssetType, SkinElementKey, SkinPack, SkinSlice, SkinSlot,
   findDarkSlot, findSlot, SKIN_FORMAT_VERSION, SKIN_SOURCE_LOCAL,
   SKIN_BORDER_STYLE_SOLID, SKIN_BORDER_STYLE_DASHED,
   SKIN_BORDER_WIDTH_MIN_VP, SKIN_BORDER_WIDTH_MAX_VP,
-  SKIN_BORDER_RADIUS_MIN_VP, SKIN_BORDER_RADIUS_MAX_VP } from './SkinCore';
+  SKIN_BORDER_RADIUS_MIN_VP, SKIN_BORDER_RADIUS_MAX_VP,
+  SKIN_PREVIEW_DIR, SKIN_PREVIEW_LEAN_FILE } from './SkinCore';
 
 /** AppStorage/PersistentStorage 键：当前皮肤包 id（v2 起仅作兼容保留，渲染不再消费） */
 const SKIN_ID_KEY: string = 'readerSkinPackId';
@@ -369,6 +370,52 @@ export class SkinStore {
   /** 预览专用内置包 id（口子：回头做成在线/素材主题包时只改这一行 + vipPreviewPack 实现） */
   static readonly PREVIEW_PACK_ID: string = 'vip-preview';
 
+  // ══════════════════════════════════════════════════════════════════════════
+  // 预览固定参数（2026-11-16 用户拍板：「我们设备实际的参数」= 非 VIP 预览效果）
+  // 取值 = 2026-11-16 开发机 SGT-AL10 主题面板逐项读数（devecocli ui layout dump 的
+  // Slider text + 面板文本），不是拍脑袋的默认值：
+  //   正文·边框   实线 / 线粗 2 / 圆角 10 / 线色 #80B0AFA8 / 竖向 0 / 增宽增高 0 / 图层 1
+  //   信息窗·边框 同上（两份配置型元素共用一套读数）
+  //   信息窗·跃显 横向位置 85% / 大小 0（标准）/ 竖向 +16vp / 趴在上方 / 图层 1
+  // ⚠️ 配置型边框**不在皮肤包里**（主题包写这两个 key 会被安装器整包拒），所以预览的边框
+  //    必须由本方法单独给；渲染层在预览模式下用它替换 `elemBorder()` 的用户表。
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /** 预览跃显横向位置（0~100%，0=条左缘 / 100=条右缘） */
+  static readonly PREVIEW_LEAN_POS_X: number = 85;
+  /** 预览跃显大小滑条值（−100~100，0=标准） */
+  static readonly PREVIEW_LEAN_SCALE: number = 0;
+  /** 预览跃显竖向微调（vp，正=下移） */
+  static readonly PREVIEW_LEAN_OFF_Y: number = 16;
+  /** 预览跃显趴伏位置（0=趴在上方 / 1=趴在下方） */
+  static readonly PREVIEW_LEAN_POS: number = 0;
+
+  /** 预览边框配置（正文·边框 / 信息窗·边框 共用一份读数） */
+  static readonly PREVIEW_BORDER: SkinElemBorder = {
+    on: true, style: SKIN_BORDER_STYLE_SOLID, widthVp: 2, color: '#80B0AFA8', radiusVp: 10
+  };
+
+  /** 预览模式下的边框配置源：两个配置型 key 给固定读数，其它 key 一律 null（回落用户表） */
+  static previewBorderFor(key: string): SkinElemBorder | null {
+    if (key === SkinElementKey.TEXT_BORDER || key === SkinElementKey.INFOBAR_BORDER) {
+      return SkinStore.PREVIEW_BORDER;
+    }
+    return null;
+  }
+
+  /**
+   * 预览跃显素材的沙箱副本（`file://…`；空 = 副本不存在/无 context ⇒ 回落 rawfile 路径）。
+   * 副本由 `SkinPreviewBook.openSkinPreviewBook(fixedLayout=true)` 同步写出。
+   */
+  static previewLeanCopyPath(): string {
+    const ctx: common.UIAbilityContext | null = SkinStore.appContext;
+    if (ctx === null) {
+      return '';
+    }
+    const p: string = ctx.filesDir + '/' + SKIN_PREVIEW_DIR + '/' + SKIN_PREVIEW_LEAN_FILE;
+    return fs.accessSync(p) ? 'file://' + p : '';
+  }
+
   /** VIP 预览模式：直接从内置预览包 resolve 槽位（**不走用户选择表**）；包/槽位缺 = null（渲染回落） */
   static previewSlotFor(key: string, dark: boolean): SkinSlot | null {
     const pack: SkinPack | null = SkinStore.activePackById(SkinStore.PREVIEW_PACK_ID);
@@ -386,39 +433,34 @@ export class SkinStore {
     };
     if (slot.asset !== undefined && slot.asset !== '') {
       out.asset = slot.asset;
-      out.resolvedPath = SkinStore.rawfilePath(SkinStore.PREVIEW_PACK_ID, slot);
+      // 跃显素材优先用沙箱副本（file:// ⇒ 走内容归一）；副本缺失才回落 rawfile 相对路径
+      const copy: string = slot.key === SkinElementKey.INFOBAR_LEAN
+        ? SkinStore.previewLeanCopyPath() : '';
+      out.resolvedPath = copy !== '' ? copy
+        : SkinStore.rawfilePath(SkinStore.PREVIEW_PACK_ID, slot);
     }
     return out;
   }
 
   /**
-   * 预览专用内置包（code 通道，零素材；视觉与 warm-paper-lite 同族但更"成品感"）。
-   * ⚠️ 跃显不放槽位（跃显只收位图，code 不可用）——预览时跃显回落用户选择（多为"无"）。
+   * 预览专用内置包（2026-11-16 用户拍板：「我们设备当前的效果」就当作非 VIP 预览效果）。
+   *
+   * 形态 = 开发机实测那份配置的三个元素，**多一个都不放**：
+   * · 跃显 → 位图槽位 `lean.png`（rawfile 随包出；跃显只收 IMAGE 通道，SkinInstaller 硬约束）；
+   * · 正文·边框 / 信息窗·边框 → 配置型元素**不在包里**，由 `previewBorderFor()` 单独给；
+   * · 留白带 / 阅读区框 / 信息窗底板 → 开发机上是「无」，所以本包**不留槽位**（留了就会
+   *   多出插件色块/棕线框，与"当前效果"不符）。
+   * ⚠️ 缺槽位时渲染层回落用户选择表（`skinSlotOf`）—— 非 VIP 用户的选择表本来就是空，
+   *    所以回落等于"不渲染"，正好。
    */
   private static vipPreviewPack(): SkinPack {
     const light: SkinSlot[] = [
-      { key: SkinElementKey.BAND_TOP, type: SkinAssetType.CODE,
-        color: '#FFE3CF', colorEnd: '#FFFAF1' },
-      { key: SkinElementKey.BAND_BOTTOM, type: SkinAssetType.CODE,
-        color: '#FFFAF1', colorEnd: '#FFE3CF' },
-      { key: SkinElementKey.TEXT_FRAME, type: SkinAssetType.CODE,
-        color: '#B8865B' },
-      { key: SkinElementKey.INFOBAR_BG_TOP, type: SkinAssetType.CODE,
-        color: '#8CFFEBD6' },
-      { key: SkinElementKey.INFOBAR_BG_BOTTOM, type: SkinAssetType.CODE,
-        color: '#8CFFEBD6' }
+      { key: SkinElementKey.INFOBAR_LEAN, type: SkinAssetType.IMAGE,
+        asset: SKIN_PREVIEW_LEAN_FILE }
     ];
     const dark: SkinSlot[] = [
-      { key: SkinElementKey.BAND_TOP, type: SkinAssetType.CODE,
-        color: '#2A2018', colorEnd: '#1D1710' },
-      { key: SkinElementKey.BAND_BOTTOM, type: SkinAssetType.CODE,
-        color: '#1D1710', colorEnd: '#2A2018' },
-      { key: SkinElementKey.TEXT_FRAME, type: SkinAssetType.CODE,
-        color: '#8A6A48' },
-      { key: SkinElementKey.INFOBAR_BG_TOP, type: SkinAssetType.CODE,
-        color: '#8C3A2E22' },
-      { key: SkinElementKey.INFOBAR_BG_BOTTOM, type: SkinAssetType.CODE,
-        color: '#8C3A2E22' }
+      { key: SkinElementKey.INFOBAR_LEAN, type: SkinAssetType.IMAGE,
+        asset: SKIN_PREVIEW_LEAN_FILE }
     ];
     const pack: SkinPack = {
       formatVersion: SKIN_FORMAT_VERSION,
