@@ -249,7 +249,12 @@ export struct PrivacyUnlockDialog {
       .borderRadius(10)
       .onChange((v: string) => {
         this.pinInput = v;
-        this.errMsg = '';
+        // 2026-11-10：只在**有输入内容**（用户敲键）时才清错误文案。
+        // 验证失败时 finishVerify 会把 pinInput 清空重置输入框 —— 若程序设值同样触发
+        // onChange，刚设置的「密码不正确」会在同一帧被抹掉（真机表现：弹窗闪一下、看不到提示）。
+        if (v.length > 0) {
+          this.errMsg = '';
+        }
       })
       .enterKeyType(EnterKeyType.Done)
       .onSubmit((): void => {
@@ -414,7 +419,10 @@ export struct PrivacyUnlockDialog {
           .borderRadius(10)
           .onChange((v: string) => {
             this.recoveryInput = v;
-            this.errMsg = '';
+            // 2026-11-10：同 pinInputBox —— 程序清空（finishRecovery 失败重置）不触发清错误文案
+            if (v.length > 0) {
+              this.errMsg = '';
+            }
           })
         this.actionButton('验证并重置', (): void => {
           this.finishRecovery();

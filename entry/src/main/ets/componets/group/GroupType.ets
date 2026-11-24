@@ -253,8 +253,40 @@ export default struct groupTypeComponent {
       this.chipSel = 0;
       return;
     }
-    this.chipHighlightId = this.onRecentChip ? RECENT_CHIP_ID : this.bookTypeNumber;
+    if (this.onRecentChip) {
+      this.chipHighlightId = RECENT_CHIP_ID;
+    } else {
+      const mapped: BookGroups | undefined = this.systemChipById(this.bookTypeNumber);
+      if (mapped !== undefined && mapped.groupId !== undefined) {
+        this.chipHighlightId = mapped.groupId;
+      } else {
+        // 2026-11-10：自定义分组 / 未分组 / 本地 / 书单内部导航 —— bookTypeNumber 不在
+        // chip 序列里，旧写法直接把高亮基准设成它，chipSelectedIndex 反查失败后兜底落到
+        // 「最近」（真机表现：分组里进任意分组，顶部 chip 跳到最近）。
+        // 这正是 2026-11-05 selectSystemChipByName 注释警告过的坑（"进文件夹时自定义 id
+        // 不在 chip 序列里，下标换算落错 ⇒ 标签乱跳"，当时为此废弃了全局同步）。
+        // ⇒ 高亮停在「分组」（分组子树内导航不动 chip）。
+        const groupChip: BookGroups | undefined = this.systemChipByName(CHIP_NAMES[2]);
+        if (groupChip !== undefined && groupChip.groupId !== undefined) {
+          this.chipHighlightId = groupChip.groupId;
+        }
+        // groupList 未就绪 ⇒ 保持原值，下一次回调会再算
+      }
+    }
     this.chipSel = this.chipSelectedIndex();
+  }
+
+  /** chip 行里语义 1=全部 / 2=分组 的系统档位（按 isSystem+名字识别） */
+  private systemChipByName(name: string): BookGroups | undefined {
+    return this.groupList.find((g: BookGroups): boolean =>
+      g.isSystem && g.groupName === name)
+  }
+
+  /** bookTypeNumber 是否对应 chip 行真实档位（全部/分组；最近走哨兵不在这查） */
+  private systemChipById(id: number): BookGroups | undefined {
+    return this.groupList.find((g: BookGroups): boolean =>
+      g.isSystem && (g.groupName === CHIP_NAMES[1] || g.groupName === CHIP_NAMES[2])
+      && g.groupId === id)
   }
 
   onBookTypeNumberChanged(): void {

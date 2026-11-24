@@ -286,6 +286,11 @@ class BooksDao {
    *       未分组（v3.21）：新导入书 bookGroup=3；存量导入书仍为 4（本地组）
    *       ⇒ 用 isLocalBook 兜底把它们也列进"未分组"（用户口径：未归组即未分组）；
    *   · `bookGroup = 2` → 不加分组条件（"全部"）。
+   *
+   *   ⚠️ 号段契约（2026-11-10）：groupId 1~5 是系统语义保留位（本文这些特例 +
+   *   各处 `>= 5` 的"自定义分组语境"判据都依赖它），自建分组一律 ≥6。
+   *   契约真源 = `BookGroupsDao.RESERVED_GROUP_ID_MAX`，事故与迁移见
+   *   docs/分组id保留号段-契约与迁移-2026-11-10.md。
    */
   private buildWhereClause(param?: BooksTypeSearchParams): string[] {
     const searchKey: string = param?.searchKey ?? '';
@@ -326,6 +331,7 @@ class BooksDao {
    * · normal  —— hide=0 AND 不在隐藏分组子树；
    * · privacy —— (hide=1 OR 隐藏分组子树)，仅当会话确实在隐私域；否则按 normal 兜底
    *              （fail-safe：域状态异常时宁可少显示，也不把隐私内容漏进正常域）；
+   * · privacyRoot —— hide=1 AND 不在隐藏分组子树（隐私根专用：分组里的书由分组页承载）；
    * · all     —— 空数组（内部写操作/回滚快照/移动解散专用）。
    */
   /**
@@ -344,6 +350,13 @@ class BooksDao {
     if (scope === 'privacy' && PrivacyStore.isOn()) {
       out.push(`(hide = 1${hiddenIds.length > 0
         ? ` OR bookGroup IN (${hiddenIds.join(',')})` : ''})`);
+      return out;
+    }
+    if (scope === 'privacyRoot' && PrivacyStore.isOn()) {
+      // 2026-11-10：隐私根（分组树顶）只列「单独隐藏」的书 —— 隐藏分组里的书
+      // 由该分组的卡片/分组页承载，不得在根平铺（真机验收：根上出现分组 2 的直属书）。
+      out.push(`(hide = 1${hiddenIds.length > 0
+        ? ` AND bookGroup NOT IN (${hiddenIds.join(',')})` : ''})`);
       return out;
     }
     out.push('hide = 0');

@@ -8,7 +8,7 @@ import bookGroupUtils from '../../../../common/utils/bookGroupUtils'
 // 建表/迁移就绪信号（2026-10-20 闪退修复，见 aboutToAppear 注释）
 import DataBase from '../../../../database/index'
 import { Books } from '../../../../database/entities/Books'
-import { BooksTypeSearchParams } from '../../../../database/types/BooksType'
+import { BooksTypeSearchParams, BookScope } from '../../../../database/types/BooksType'
 import { PrivacyStore } from '../../../../common/privacy/PrivacyStore'
 import { ShelfCollection } from '../../../../common/shelf/ShelfCollection'
 import BookInfoGrids from './BookInfoGrids'
@@ -300,8 +300,26 @@ export default struct BookContent {
       sortKey: col.sortKey,
       sortDir: col.sortDir,
       // 可见性域显式声明（默认 normal 由 DAO 兜底）；书架是唯一会请求 privacy 的宿主。
-      scope: PrivacyStore.isOn() ? 'privacy' : 'normal'
+      scope: this.shelfScope()
     };
+  }
+
+  /**
+   * 书架查询域（2026-11-10）：
+   * · 非隐私域 ⇒ normal；
+   * · 隐私根（分组树顶，bookTypeNumber<=2 且非最近）⇒ privacyRoot ——
+   *   根上只列「单独隐藏」的书，隐藏分组里的书由分组卡片/分组页承载
+   *   （旧写法 bookGroup=2 + privacy 把全部隐私书平铺在根上，真机验收修正）；
+   * · 其余隐私路径（分组内/子分组）⇒ privacy。
+   */
+  private shelfScope(): BookScope {
+    if (!PrivacyStore.isOn()) {
+      return 'normal';
+    }
+    if (!this.onRecentChip && this.bookTypeNumber <= 2) {
+      return 'privacyRoot';
+    }
+    return 'privacy';
   }
 
   /**

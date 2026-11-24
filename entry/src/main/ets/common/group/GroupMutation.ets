@@ -1,7 +1,7 @@
 import { Books } from '../../database/entities/Books'
 import { BookGroups } from '../../database/entities/BookGroups'
 import BooksDao from '../../database/dao/BooksDao'
-import BookGroupsDao from '../../database/dao/BookGroupsDao'
+import BookGroupsDao, { RESERVED_GROUP_ID_MAX } from '../../database/dao/BookGroupsDao'
 import bookGroupUtils from '../utils/bookGroupUtils'
 import { GroupStore } from './GroupStore'
 import { GroupTree } from './GroupTree'
@@ -329,6 +329,15 @@ export class GroupMutation {
    * 语义按**结构变更**处理（新增节点 ⇒ S6 选中集失效）。
    */
   static async createGroup(group: BookGroups): Promise<void> {
+    // 【号段契约 · 防复发】groupId 1~5 是系统语义保留位（BooksDao.buildWhereClause 按
+    // groupId 值分发"全部/未分组/本地"特殊查询行为）。2026-11-10 真机事故：f3d278e 把
+    // 种子缩到 3 个系统单元后，新装库自建分组自增拿到 id=4 ⇒ 撞"本地组"语义 ⇒
+    // 该分组显示全部本地书。⇒ 创建路径在这里显式分配，永远跳过保留号段；
+    // 契约全文见 BookGroupsDao.ets 的 RESERVED_GROUP_ID_MAX 与
+    // docs/分组id保留号段-契约与迁移-2026-11-10.md。
+    if (group.groupId === undefined || group.groupId <= RESERVED_GROUP_ID_MAX) {
+      group.groupId = await BookGroupsDao.nextCustomGroupId()
+    }
     await bookGroupUtils.addGroup(group)
     await GroupMutation.afterChange([], [], true)
   }

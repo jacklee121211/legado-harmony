@@ -9,6 +9,25 @@ import { BookGroupDb, BookGroups, ToBookGroups, ToBookGroupsDb } from '../entiti
 import { BookGroupTypeParams } from '../types/BookGroupType';
 import { ColumnInfo } from '../types/ColumnInfo';
 
+/**
+ * 【分组 id 保留号段上限】groupId 1~5 为系统语义保留位，自建分组**永远不得占用**。
+ *
+ * 号段语义（查询层按 groupId 值分发特殊行为，见 `BooksDao.buildWhereClause`）：
+ *   1 = 「分组」根（bookGroup=1 查不到任何书，各处 `=== 1` 判"分组语境"）；
+ *   2 = 「全部」（bookGroup=2 ⇒ **不加分组条件**＝全部书）；
+ *   3 = 「未分组」（bookGroup=3 ∪ 老本地书并集）；
+ *   4 = 本地组兼容位（bookGroup=4 ∪ isLocalBook=true —— 为存量本地书保留，**危险位**）；
+ *   5 = 「书单」遗留位（单元已下线，仍保留以防历史语义回潜）。
+ *
+ * ⚠️ 事故记录（2026-11-10 真机）：f3d278e 把种子从 5 个系统单元缩到 3 个
+ *   （'本地'/'书单' 移除），但只考虑了渲染层观感、没保住号段 ⇒ 新装库自建分组
+ *   自增拿到 id=4 ⇒ 撞上本地组语义，该分组显示全部本地书（"共115本"）。
+ *   防线：① `nextCustomGroupId()` 显式分配（创建路径）；② `migrateReservedGroupIds()`
+ *   存量迁移（启动路径）；③ 本常量＝号段契约的唯一真源。详见
+ *   docs/分组id保留号段-契约与迁移-2026-11-10.md。
+ */
+export const RESERVED_GROUP_ID_MAX: number = 5
+
 class BookGroupsDao{
   TABLE_NAME: string = 'book_groups'
 
@@ -26,6 +45,9 @@ class BookGroupsDao{
       //   但顺序确定下来更好排查）。initGroupData 内部本来就只有一次 search + 最多 4 insert。
       await this.initGroupData()
       await this.ensureSiblingUniqueIndex()
+      // 2026-11-10：号段撞位迁移 —— 必须在种子之后、GroupStore.reload（EntryAbility）之前跑，
+      //   重编号结果才能被本次启动的真源加载读到。
+      await this.migrateReservedGroupIds()
     } catch (err) {
       console.info('TagInfo', JSON.stringify(err))
     }
@@ -96,6 +118,97 @@ class BookGroupsDao{
     } catch (e) {
       // 唯一性不是安全边界：建失败只记日志，绝不能让 doInitAllTable 抛错卡死首屏
       console.error(`[GRP-INDEX] 建 (parentId, groupName) 唯一索引失败（应用层判定仍然生效）：`, JSON.stringify(e))
+    }
+  }
+
+  /**
+   * 【号段契约】下一个自建分组可用的 id：max(当前最大 groupId, RESERVED_GROUP_ID_MAX) + 1。
+   *
+   * 为什么不是"数据库自增就行"：`book_groups.groupId` 是普通 INTEGER PRIMARY KEY
+   * （**无 AUTOINCREMENT**），插入不传 id 时按 max+1 分配；而查询层为系统语义保留了
+   * 1~5 号段（`bookGroup=2`＝全部、`bookGroup=3/4`＝未分组/本地兼容并集）。
+   * f3d278e 缩编种子后新装库最大 id 只有 3 ⇒ 第一个自建分组自增拿到 4 ⇒ 撞语义
+   * （2026-11-10 真机事故）。⇒ 创建路径必须走本方法显式分配（GroupMutation.createGroup
+   * 是唯一调用点），永远跳过 1~5。
+   */
+  async nextCustomGroupId(): Promise<number> {
+    try {
+      const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME)
+      const rows = await DbUtil.querySqlForList<BookGroupDb>(
+        `SELECT * FROM ${this.TABLE_NAME}`, column)
+      let maxId: number = 0
+      for (const r of rows) {
+        const gid: number = r.groupId ?? 0
+        if (gid > maxId) {
+          maxId = gid
+        }
+      }
+      return (maxId > RESERVED_GROUP_ID_MAX ? maxId : RESERVED_GROUP_ID_MAX) + 1
+    } catch (e) {
+      // 查询失败时的兜底：宁可跳过号段也不能撞进 1~5（8 起步足够安全）
+      console.error('BookGroupsDao.nextCustomGroupId failed, fallback to 8: ' + JSON.stringify(e))
+      return 8
+    }
+  }
+
+  /**
+   * 【号段撞位迁移】把撞进保留号段（groupId ≤ RESERVED_GROUP_ID_MAX）的**非系统**分组
+   * 重编号到 ≥6，连带两处引用一起搬：
+   *   ① `books.bookGroup`（组内书跟随）——只发生在"新装库 + 自建分组拿到 4/5"的库，
+   *      这种库里 bookGroup=4 的书**只可能**是用户移进该分组的书（新导入语义是 3，
+   *      不存在旧"本地组"存量书）⇒ 跟随重编号即恢复原语义；
+   *      老库（f3d278e 之前装的）4 号位是系统「本地」单元（isSystem=1）⇒ 永不命中本迁移，
+   *      老库的 bookGroup=4 存量本地书不受影响。
+   *   ② 子分组的 `parentId`（子树跟随，含 id ≥6 的非撞号子分组）。
+   *
+   * 幂等：迁移后不存在"非系统 + groupId≤5"的行 ⇒ 再次启动零命中、零写库。
+   * 事务：三条 UPDATE 必须同生共死（只改组行不改书 = 书"消失"；只改书不改组行 = 书进错组），
+   *   走 `DbUtil.runInTransaction`。失败在这里记日志不卡启动，检测条件未消除 ⇒
+   *   下次启动重新检测重跑（不会假装成功）。
+   *
+   * ⚠️ 执行顺序：必须先于 EntryAbility 的 `GroupStore.reload()`（initTable 由
+   *   initAllTable 调用，reload 在其后）⇒ 本次启动加载到的真源就是重编号后的树。
+   */
+  async migrateReservedGroupIds(): Promise<void> {
+    try {
+      const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME)
+      const rows = await DbUtil.querySqlForList<BookGroupDb>(
+        `SELECT * FROM ${this.TABLE_NAME} ORDER BY groupId ASC`, column)
+      if (rows.length === 0) {
+        return
+      }
+      let maxId: number = 0
+      for (const r of rows) {
+        const gid: number = r.groupId ?? 0
+        if (gid > maxId) {
+          maxId = gid
+        }
+      }
+      let nextId: number = (maxId > RESERVED_GROUP_ID_MAX ? maxId : RESERVED_GROUP_ID_MAX) + 1
+      const sqls: string[] = []
+      const moved: string[] = []
+      for (const r of rows) {
+        const oldId: number = r.groupId ?? 0
+        // isSystem 由 NOT NULL DEFAULT 0 保证有值；0 = 自建分组
+        if (oldId <= 0 || oldId > RESERVED_GROUP_ID_MAX || r.isSystem) {
+          continue
+        }
+        const newId: number = nextId++
+        // 子分组先挂过来（含 id≥6 的正常子分组），再搬组内书，最后改本行 id。
+        // 三条同事务；新 id 一定大于现有所有 id，不会二次撞号。
+        sqls.push(`UPDATE ${this.TABLE_NAME} SET parentId = ${newId} WHERE parentId = ${oldId}`)
+        sqls.push(`UPDATE books SET bookGroup = ${newId} WHERE bookGroup = ${oldId}`)
+        sqls.push(`UPDATE ${this.TABLE_NAME} SET groupId = ${newId} WHERE groupId = ${oldId}`)
+        moved.push(`${oldId}→${newId}`)
+      }
+      if (sqls.length === 0) {
+        return
+      }
+      await DbUtil.runInTransaction(sqls)
+      // 常驻巡检行（不是探针）：迁移是"一次性修历史数据"的定痕，留它便于售后排查
+      console.info(`[GRP-MIGRATE] 保留号段撞位修复：${moved.join(', ')}（books/parentId 已随迁）`)
+    } catch (e) {
+      console.error('[GRP-MIGRATE] 保留号段迁移失败（下次启动会重试）：' + JSON.stringify(e))
     }
   }
 
@@ -300,6 +413,10 @@ class BookGroupsDao{
     //   ⚠️ 只影响**新装**：老库里那一行 `book_groups` 记录仍在（不改用户数据），
     //   但它在渲染层本来就被跳过（`GroupType.sortSystemChips` 的 `continue`、
     //   `groupTypePanel.HIDDEN_UNIT_NAMES`），所以观感零变化。
+    //   🔥⚠️ 2026-11-10 事故教训：缩编这份种子 = 释放了 id 分配位（4/5），
+    //   而查询层的按值语义还保留着 ⇒ 撞号（详见上方 RESERVED_GROUP_ID_MAX 契约与
+    //   docs/分组id保留号段-契约与迁移-2026-11-10.md）。以后增删系统单元必须同步
+    //   保留号段上限 + 迁移，不能只看渲染层。
     let initGroup = ['分组','全部','未分组']
     try {
       const groupList = await this.search()

@@ -1537,7 +1537,16 @@ export default struct BookManagePage {
       builder: confirmDialogExample({
         title: '删除',
         content: hasGroup ? '分组及其全部书籍（含子分组）会一起删除，且不可恢复。' : '',
-        confirm: ()=> { this.manageDelete() }
+        // 2026-11-10：confirmDialogExample 的按钮不再依赖内部 controller（批量页真机
+        // 实证其不可用 ⇒ 按钮"看得见点不动"），关闭动作由**宿主侧**驱动 ——
+        // 与本页九修（openMoveGroup 补 onClose）同一模式；DialogHost.current 即本弹窗。
+        cancel: (): void => {
+          DialogHost.closeCurrent()
+        },
+        confirm: (): void => {
+          DialogHost.closeCurrent()
+          this.manageDelete()
+        }
       }),
       autoCancel: true,
       alignment: DialogAlignment.Center,
@@ -1918,13 +1927,23 @@ export default struct BookManagePage {
    * 规则（用户拍板）：所选分组里**任意一个有后代分组** ⇒ 先问「一起解散 / 子组保留」；
    * 全都无后代 ⇒ 直接按"保留子目录"（等价于只删本行、书升父级）。
    */
-  /** 2026-11-02 架构收敛 P1-3：**统一建树出口** —— 先灌入 GroupStore 再取树，
-   *  本页不再散落 `GroupTree.build(...)`（22 处待逐一收敛）。 */
+  /**
+   * 2026-11-02 架构收敛 P1-3：**统一建树出口** —— 本页不再散落 `GroupTree.build(...)`。
+   * 2026-11-10 真机验收修正：建树出口保留，但**严禁把本页列表灌进全局真源**。
+   *
+   * 旧实现 `GroupStore.apply(list)` 会用本页（可能**残缺**的）列表整体覆盖真源
+   * `_groups/_tree/_hiddenIds` 并重算隐藏集合：
+   * · 根批量页的列表只含**顶层**分组 ⇒ 隐藏子树里的 22 掉出 `hiddenIds`；
+   * · 分享选集（currentSelection）的列表按域过滤 ⇒ 另一套残缺；
+   * ⇒ 书架侧 `inHiddenTree(22)=false`（2 的页面里子分组行消失）且隐私可见性子句退化
+   *   （22 页查不到书），直到下一次 `GroupStore.refresh()` 全量重读才"自愈"——
+   *   正是真机"行/书交替消失又出现"的完整链路。
+   * ⇒ 改为**纯函数** `GroupTree.build(list)`：本页行为逐字节不变（apply 之后 tree()
+   *   本来就是拿同一份 list 建的树），只去掉对全局状态的副作用。
+   * 全仓 `GroupStore.apply` 的外部调用点就此清零，真源唯一写口回到 `refresh()/apply()` 内部。
+   */
   private treeOf(list: BookGroups[]): GroupTree {
-    GroupStore.apply(list)
-    const t: GroupTree | null = GroupStore.tree()
-    // 2026-11-03（P6/B1）：`apply(list)` 之后 tree() 必非 null，原来的兜底建树是死代码
-    return t as GroupTree
+    return GroupTree.build(list)
   }
   private async manageDissolve(): Promise<void> {
     const gids: number[] = []
