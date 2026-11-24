@@ -3340,7 +3340,14 @@ export class TtsEngine {
           'gap pad start: chunk not ready after %{public}d ms (spine=%{public}d)',
           waited, TtsEngine.chapterIndex);
       }
-      await TtsEngine.playSilenceChunk();
+      // 护栏：垫片路径属"救火"，任何异常都不许打断朗读协程（垫不上就交给原有失败逻辑）
+      try {
+        await TtsEngine.playSilenceChunk();
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'gap pad play err: %{public}s',
+          e instanceof Error ? e.message : String(e));
+        break;
+      }
     }
     if (padded) {
       hilog.info(DOMAIN, TAG, 'gap pad end: ready=%{public}s waited=%{public}d ms',
