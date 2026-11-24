@@ -122,6 +122,41 @@ const INTERRUPT_FULL_HANDLING: boolean = true;
 const INTERRUPT_SYNC_PLAYER_STATE: boolean = true;
 
 /**
+ * ── 写看门狗（2026-11-24 真机取证）：防「渲染器 RUNNING 但 write() 永不返回」──────
+ *
+ * **true = 新路径（本次修复的目标行为）**。`WRITE_WATCHDOG=false` ⇒ 完全回到旧行为
+ * （`await r.write(...)` 裸等，停摆即永久静默），一行回退。
+ *
+ * ── 真机故障链（`_dsh_shots/2026-11-16-tts-chapter`，pid 17059）────────────────
+ *  23:18:14.244 `audio_server: Sink[offload] RUNNING --> SUSPENDED`（此后**再没恢复**）
+ *  23:18:20.812 `CONTINUOUS_TASK: OnContinuousTaskSuspend suspendReason=16`
+ *  23:19:16.538 `CONTINUOUS_TASK: … suspendReason=6` + `XCollie: checker thread may be blocked`
+ *  23:19:14 / 23:19:41 `memmgrservice: OnAppFrozen name=com.jk.reader`
+ *  ⇒ 此后 **3 分 44 秒**零音频、零 `power: chunk`，直到应用切回前台。
+ *
+ * SDK 原文（`@ohos.resourceschedule.backgroundTaskManager.d.ts`）：
+ *  · `SYSTEM_SUSPEND_AUDIO_PLAYBACK_MUTE = 16` —— "…but the device is muted for a period of time."
+ *  · `SYSTEM_SUSPEND_AUDIO_PLAYBACK_NOT_RUNNING = 6` —— "…but audio playback is not in progress."
+ *
+ * ── 为什么现有兜底拦不住 ─────────────────────────────────────────────────────
+ * `INTERRUPT_REBUILD_WHEN_STUCK` / `streamDead()` 判的是 `write()` **返回 ≤ 0**
+ * （真机物证 `Write length < 0,break.`）；而本故障里 `write()` 是**永不 settle**
+ * ⇒ 没有任何一条路径会重建渲染器，协程永久停在 `await`。
+ *
+ * ── 修法 ────────────────────────────────────────────────────────────────────
+ * 单次 `write()` 超过 `WRITE_STALL_MS` 未 settle（且不是"暂停/被中止"）⇒ 判停摆 ⇒
+ * `release()` 旧渲染器 + 重建 + 从**本块开头**重播，最多 `WRITE_REBUILD_MAX` 次。
+ * 代价：触发时本块会重头再播一遍（几秒重复），换来"永远不停"。
+ */
+const WRITE_WATCHDOG: boolean = true;
+/** 单次写入等待上限（毫秒）。取值依据：系统在静音后约 6 秒挂起长时任务 ⇒ 必须抢在它前面。 */
+const WRITE_STALL_MS: number = 3000;
+/** 单块最多重建几次（防御性上限；正常最多 1 次） */
+const WRITE_REBUILD_MAX: number = 2;
+/** 停摆专用错误文案（内部识别用，不外显给用户） */
+const STALL_MSG: string = 'renderer write stalled';
+
+/**
  * ── T1-D2 「状态显示在播、管线其实已死」兜底重建 ─────────────────────────────
  * **默认 true**（用户已确认选择修复）。改回 false 即完全回退。
  *
@@ -405,6 +440,112 @@ export class PcmPlayer {
     }
   }
 
+  // ---------- 写看门狗：带超时的写入 + 停摆重建（见文件头 WRITE_WATCHDOG 注释）----------
+
+  /** 本次异常是否"写入停摆"（我们的看门狗抛的专用错误） */
+  private isStallErr(e: Object): boolean {
+    return e instanceof Error && e.message === STALL_MSG;
+  }
+
+  /**
+   * 带超时的写入。`WRITE_WATCHDOG=false` 时退化为裸 `write()`（旧行为，逐字一致）。
+   * ⚠️ 即使超时，**仍然**给原始 Promise 挂了 then/catch ⇒ 它事后 settle 不会变成
+   *    未处理的 rejection（重建渲染器后旧 write 迟早会 reject）。
+   */
+  private writeGuarded(buf: ArrayBuffer): Promise<number> {
+    const r = this.renderer;
+    if (r === null) {
+      return Promise.reject(new Error(STALL_MSG));
+    }
+    if (!WRITE_WATCHDOG) {
+      return r.write(buf);
+    }
+    return new Promise<number>((resolve: (v: number) => void,
+      reject: (e: Error) => void): void => {
+      let settled: boolean = false;
+      const timer: number = setTimeout((): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        reject(new Error(STALL_MSG));
+      }, WRITE_STALL_MS);
+      r.write(buf).then((n: number): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(n);
+      }, (e: Error): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      });
+    });
+  }
+
+  /** 释放并丢弃当前渲染器（重建前的第一步） */
+  private async resetRenderer(): Promise<void> {
+    const r = this.renderer;
+    this.renderer = null;
+    this.rendererRate = 0;
+    this.writeFailStreak = 0;
+    this.streamDeadLogged = false;
+    if (r === null) {
+      return;
+    }
+    try {
+      r.off('audioInterrupt');
+    } catch (e) {
+      // 忽略：已释放/未注册
+    }
+    try {
+      await r.stop();
+    } catch (e) {
+      // 忽略：已死
+    }
+    try {
+      await r.release();
+    } catch (e) {
+      // 忽略：已死
+    }
+  }
+
+  /**
+   * 停摆恢复：重建渲染器并让它跑起来。
+   * @param attempt 第几次重建（1 基）；超过 `WRITE_REBUILD_MAX` 直接放弃（返回 false，由调用方抛出）
+   * @param sampleRate **当前这段的**采样率（本地 16k / Edge+AI 24k）。必须由调用方传入 ——
+   *   `resetRenderer()` 会把 `rendererRate` 清零，若在这里读它就会一律回落 24000，
+   *   本地引擎（16000）会被建错采样率 ⇒ 变调加速。
+   * @returns true = 已就绪，可从头重播本块
+   */
+  private async rebuildAfterStall(attempt: number, sampleRate: number): Promise<boolean> {
+    if (attempt > WRITE_REBUILD_MAX) {
+      hilog.error(DOMAIN, TAG, 'write watchdog: 重建次数用尽 (%{public}d) -> 放弃本块', attempt);
+      return false;
+    }
+    hilog.warn(DOMAIN, TAG,
+      'write watchdog: %{public}d ms 无写入进展 -> 重建渲染器 (try %{public}d, rate=%{public}d)',
+      WRITE_STALL_MS, attempt, sampleRate);
+    await this.resetRenderer();
+    try {
+      await this.ensureRenderer(sampleRate);
+      this.abortFlag = false;
+      await this.ensureRunning();
+      hilog.info(DOMAIN, TAG, 'write watchdog: renderer rebuilt state=%{public}d',
+        this.renderer === null ? -2 : this.renderer.state);
+      return true;
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, 'write watchdog: rebuild failed %{public}s',
+        e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  }
+
   /**
    * 播放整段 PCM。两条路径由 USE_TIMESTAMP_DRAIN 选择：
    *  · false（默认 = 旧实现）：写循环被 audio server 以实时速率背压节流，"写完即近似播完"；
@@ -439,6 +580,8 @@ export class PcmPlayer {
     }
     const queueDrainMs = bufSize / 2 / sampleRate * 1000 + 120;
     let off = 0;
+    /** 写看门狗：本块已因停摆重建渲染器的次数（见文件头 WRITE_WATCHDOG） */
+    let stallCount: number = 0;
 
     if (USE_TIMESTAMP_DRAIN) {
       // ---------- 新路径：真实播放进度 + 官方口径排水 ----------
@@ -483,7 +626,28 @@ export class PcmPlayer {
           continue;
         }
         const n = Math.min(bufSize, bytes - off);
-        this.trackWrite(await r.write(pcm.buffer.slice(off, off + n)));
+        // 写看门狗：带超时写入；停摆 ⇒ 重建渲染器 + 本块从头重播（见文件头）
+        try {
+          this.trackWrite(await this.writeGuarded(pcm.buffer.slice(off, off + n)));
+        } catch (e) {
+          if (!this.isStallErr(e) || this.pausedFlag) {
+            throw (e instanceof Error ? e : new Error(String(e)));
+          }
+          stallCount++;
+          const ok: boolean = await this.rebuildAfterStall(stallCount, sampleRate);
+          if (!ok) {
+            throw (e instanceof Error ? e : new Error(String(e)));
+          }
+          try {
+            bufSize = await this.renderer!.getBufferSize();
+          } catch (e2) {
+            // 保持旧值
+          }
+          off = 0;
+          baseFrame = -1;   // 新渲染器：帧位基准作废
+          lastFrame = -1;
+          continue;
+        }
         off += n;
       }
       // 排水：写完不代表播完 —— 连续 2 个周期帧位不变即播完。
@@ -523,7 +687,26 @@ export class PcmPlayer {
       }
       const n = Math.min(bufSize, bytes - off);
       // Int16Array 底层 buffer 按 2 字节/样本，直接切 ArrayBuffer 写入
-      this.trackWrite(await r.write(pcm.buffer.slice(off, off + n)));
+      // 写看门狗：带超时写入；停摆 ⇒ 重建渲染器 + 本块从头重播（见文件头）
+      try {
+        this.trackWrite(await this.writeGuarded(pcm.buffer.slice(off, off + n)));
+      } catch (e) {
+        if (!this.isStallErr(e) || this.pausedFlag) {
+          throw (e instanceof Error ? e : new Error(String(e)));
+        }
+        stallCount++;
+        const ok: boolean = await this.rebuildAfterStall(stallCount, sampleRate);
+        if (!ok) {
+          throw (e instanceof Error ? e : new Error(String(e)));
+        }
+        try {
+          bufSize = await this.renderer!.getBufferSize();
+        } catch (e2) {
+          // 保持旧值
+        }
+        off = 0;
+        continue;
+      }
       pwWrites++;
       off += n;
       if (onPos !== null) {
