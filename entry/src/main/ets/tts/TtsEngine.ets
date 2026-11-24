@@ -249,6 +249,50 @@ const NET_PAUSE_PROBE_MS: number = 30000;
 const NET_SKIP_RETRY_MS: number = 120000;
 
 /**
+ * ── A 类缺陷修复（2026-11-24 真机取证）：换章不再断流 ───────────────────────────
+ *
+ * **真机证据**（`_dsh_shots/2026-11-16-tts-chapter`，pid 17059，熄屏听书）
+ *  · 23:04:59 换章 spine=190：上一块 23:04:59.733 → 新章首块 23:05:06.959 ⇒ **静默 7.23s**
+ *  · 23:17:13 换章 spine=191：23:17:13.744 → 23:17:27.460 ⇒ **静默 13.72s**
+ *    同一窗口里 5 条 WebSocket 同时于 13.993~13.996 起（4 条预取 + 1 条要播的），
+ *    要播的那块**只有 4 个词 / 2.9 秒音频**，却最后回来（26.899），期间还吃了一次
+ *    `ws error code=200` 重试；而 17 秒的长块 17.593 就回来了。
+ *
+ * **根因（三处，全部代码可证）**
+ *  ① 没有跨章预取：`prefetch` 只在本章 `chunks` 内，越界直接 return ⇒ 下一章首块
+ *     必须等上一章**彻底播干**之后才开始联网合成；
+ *  ② 播放点排在预取之后：旧顺序是「先发 4 条预取 → 再 `ensureSynth(首块)`」
+ *     ⇒ 5 条连接裸竞争，要播的那块**最后发起**；
+ *  ③ Edge 引擎没有优先级泳道（`urgent` 只服务 AI）⇒ 没有任何机制保证"先保播放"。
+ *
+ * **修复（本组开关）**
+ *  · `NEXT_CHAPTER_PREFETCH`：本章还剩 `NEXT_CHAPTER_PREFETCH_TAIL` 块时，把**下一章**
+ *    整条队列建好 + 首块/次块合成&预解码 ⇒ 换章直接命中，缺口≈0；
+ *  · `PLAY_POINT_FIRST`：播放点先发起合成，再发预取（改动仅"发起顺序"）；
+ *  · `GAP_PAD`：万一首块仍未就绪，等超过 `GAP_PAD_START_MS` 就写垫片顶住缺口
+ *    ⇒ 系统不会判"没有有效音频"（配合 PcmPlayer 的写看门狗，两次冻结的成因都堵住）。
+ *
+ * **一键回退**：三个常量各改回 false ⇒ 恢复到改动前行为（编译器会保留两条旧顺序分支）。
+ *
+ * ⚠️ AI 引擎同样启用跨章预取（用户 2026-11-24 明确要求"效果一致"）：
+ *    代价是每章多 1 次首块合成调用（AI 按字符计费）。若只想给 Edge 用，
+ *    把 `NEXT_CHAPTER_PREFETCH_AI` 改 false。
+ */
+const NEXT_CHAPTER_PREFETCH: boolean = true;
+/** AI 引擎是否也做跨章预取（按字符计费 ⇒ 单独开关） */
+const NEXT_CHAPTER_PREFETCH_AI: boolean = true;
+/** 本章剩余多少块时开始预取下一章（2 块 ≈ 10~40 秒音频，足够覆盖解析+合成） */
+const NEXT_CHAPTER_PREFETCH_TAIL: number = 2;
+/** 播放点是否先于预取发起合成（治"5 条连接竞争"） */
+const PLAY_POINT_FIRST: boolean = true;
+/** 换章缺口是否用垫片顶住（治"系统判无有效音频 → 冻结"） */
+const GAP_PAD: boolean = true;
+/** 缺口超过该时长才开始垫（毫秒）。取 400：正常预取命中的缺口只有几十毫秒。 */
+const GAP_PAD_START_MS: number = 400;
+/** 垫片最多顶多久（毫秒）。超时让原有失败/探活逻辑接管（那里有完整文案与自愈）。 */
+const GAP_PAD_MAX_MS: number = 30000;
+
+/**
  * ── F4 网络失败重试退避（2026-09-29）：指数 0.5/1/2/4s → 0.3/0.6/1.2/2.4s ──────
  * 目的：**缩短探活一轮的墙钟**，从而缩短"网络已恢复但还没续播"的等待。
  *
@@ -815,6 +859,32 @@ interface PreparedChunk {
   fromPath: string;
 }
 
+/**
+ * 跨章预取产物（2026-11-24，见文件头 `NEXT_CHAPTER_PREFETCH` 注释）。
+ * 只保留**一份**：换章时 `spine` 必须与即将进入的章一致才采用，否则照旧现场解析。
+ */
+interface NextChapterPlan {
+  spine: number;
+  nodes: string[];
+  chunks: QueueChunk[];
+  /**
+   * 建队列时影响**队列内容**的配置指纹（朗读过滤开关/规则 + 单多角色）。
+   * 换章时若与当前值不同 ⇒ 丢弃产物、照旧现场重建（否则会用到旧过滤规则切出的块）。
+   */
+  queueRev: string;
+}
+
+/**
+ * 播放点合成句柄（承载"先发起、后 await"的重排）。
+ * ⚠️ 用对象字段而不是外层 `let Promise|null`：ArkTS 里闭包给外层可空变量赋值后，
+ *    外层读取会被窄化成 `never`（AGENTS.md 实测坑），对象字段不受此影响。
+ */
+interface SynthPointState {
+  p: Promise<void> | null;
+  err: Error | null;
+  done: boolean;
+}
+
 /** 当前朗读位置（ReaderKit 坐标系：spine / 块节点 / 节点内字符） */
 export interface TtsSegmentPos {
   spineIndex: number;
@@ -893,6 +963,11 @@ export class TtsEngine {
    * 生命周期：任务 settle 即删（见 `prepareChunk` 的 finally）。
    */
   private static prepInFlight: Map<string, Promise<void>> = new Map();
+  /** 跨章预取产物（唯一一份；`null` = 没有可用产物，见 `prepareNextChapter`） */
+  private static nextChapterPlan: NextChapterPlan | null = null;
+  /** 跨章预取是否在飞（同一章只发起一次；`nextPlanSpine` 记录在飞的是哪一章） */
+  private static nextPlanInFlight: boolean = false;
+  private static nextPlanSpine: number = -1;
   /**
    * 在飞的 AI 合成取消令牌（键 = 缓存文件路径），2026-10-09 新增。
    * 为什么需要：AI 合成走 HTTP，失败会被上层当成"网络故障"进静音垫片；
@@ -1455,6 +1530,8 @@ export class TtsEngine {
     TtsEngine.handler = handler;
     TtsEngine.prefs = prefs;
     TtsEngine.bookTitle = bookTitle;
+    // 换书/重开：上一本留下的跨章预取产物一律作废（避免"spine 号碰巧相同"误用别人的队列）
+    TtsEngine.clearNextChapterPlan();
     // 播控中心/锁屏/实况窗的封面 = 应用图标（用户口径 2026-10-08，见 SESSION_COVER_APP_ICON）。
     // 不 await：解码/合成失败或慢都不能拖住开播。
     if (SESSION_COVER_APP_ICON) {
@@ -1971,30 +2048,52 @@ export class TtsEngine {
       }
       // 1. 取章节文本（与阅读器同一数据源）
       let content = '';
-      try {
-        content = await TtsEngine.handler.getSpineItemContent(spineIndex);
-      } catch (e) {
-        hilog.error(DOMAIN, TAG, 'getSpineItemContent %{public}d failed: %{public}s',
-          spineIndex, e instanceof Error ? e.message : String(e));
-        // ★★ 2026-10-09 自愈（用户第三轮真机）：解析器被 `releaseBook()` 作废后**重开再试一次** ★★
-        //   机理：阅读页销毁时会 `readerComponentController.releaseBook()`（无条件，为了
-        //   让下一本书还能注册；不释放会黑屏）。而这一次释放会连带作废 TtsEngine 手里的
-        //   `BookParserHandler` ⇒ 之后每一章都报 1017010002（bookParser 的 Invalid request）。
-        //   两边都不能牺牲，所以在这里自愈：按记录下来的 bookPath 重开一份，再读一次。
-        //   只重试一次，且两次之间设冷却，避免失败时变成死循环。
-        const healed: string | null = await TtsEngine.tryHealHandler(spineIndex);
-        if (healed !== null) {
-          content = healed;
-        } else {
-          TtsEngine.cb?.onToast('本章内容读取失败，已跳过');
-          spineIndex++;
-          TtsEngine.chapterIndex = spineIndex;
-          continue;
+      // ★ 2026-11-24（换章断流修复）：优先用**跨章预取**产物 —— 章末就已解析+建好队列，
+      //   换章时不再现场 getSpineItemContent + buildQueue（真机实测这段与首块合成叠加
+      //   造成 7~14 秒静默，见文件头 `NEXT_CHAPTER_PREFETCH`）。
+      let nodes: string[];
+      let chunks: QueueChunk[];
+      const plan: NextChapterPlan | null = TtsEngine.nextChapterPlan;
+      if (plan !== null && plan.spine === spineIndex
+        && plan.queueRev === TtsEngine.queueFilterRev()) {
+        TtsEngine.nextChapterPlan = null;
+        nodes = plan.nodes;
+        chunks = plan.chunks;
+        hilog.info(DOMAIN, TAG,
+          'chapter(hit prefetch): spine=%{public}d nodes=%{public}d chunks=%{public}d',
+          spineIndex, nodes.length, chunks.length);
+      } else {
+        if (plan !== null && plan.spine === spineIndex) {
+          // 预取期间用户改了「朗读过滤/单多角色」⇒ 产物作废，走现场重建（行为与改动前一致）
+          hilog.info(DOMAIN, TAG, 'chapter prefetch dropped (queue rev changed) spine=%{public}d',
+            spineIndex);
+          TtsEngine.nextChapterPlan = null;
         }
+        try {
+          content = await TtsEngine.handler.getSpineItemContent(spineIndex);
+        } catch (e) {
+          hilog.error(DOMAIN, TAG, 'getSpineItemContent %{public}d failed: %{public}s',
+            spineIndex, e instanceof Error ? e.message : String(e));
+          // ★★ 2026-10-09 自愈（用户第三轮真机）：解析器被 `releaseBook()` 作废后**重开再试一次** ★★
+          //   机理：阅读页销毁时会 `readerComponentController.releaseBook()`（无条件，为了
+          //   让下一本书还能注册；不释放会黑屏）。而这一次释放会连带作废 TtsEngine 手里的
+          //   `BookParserHandler` ⇒ 之后每一章都报 1017010002（bookParser 的 Invalid request）。
+          //   两边都不能牺牲，所以在这里自愈：按记录下来的 bookPath 重开一份，再读一次。
+          //   只重试一次，且两次之间设冷却，避免失败时变成死循环。
+          const healed: string | null = await TtsEngine.tryHealHandler(spineIndex);
+          if (healed !== null) {
+            content = healed;
+          } else {
+            TtsEngine.cb?.onToast('本章内容读取失败，已跳过');
+            spineIndex++;
+            TtsEngine.chapterIndex = spineIndex;
+            continue;
+          }
+        }
+        // 1. 建"ReaderKit 块节点模型"（与阅读器 DOM 块节点 1:1，唯一坐标系）
+        nodes = buildChapterNodes(content).nodes;
+        chunks = TtsEngine.buildQueue(nodes);
       }
-      // 1. 建"ReaderKit 块节点模型"（与阅读器 DOM 块节点 1:1，唯一坐标系）
-      const nodes = buildChapterNodes(content).nodes;
-      const chunks = TtsEngine.buildQueue(nodes);
       TtsEngine.currentChunks = chunks;
       TtsEngine.currentNodes = nodes;
       TtsEngine.observedMaxNode = 0;
@@ -2112,8 +2211,31 @@ export class TtsEngine {
         const prefetchAhead: number = TtsEngine.activeEngineId() === 'ai'
           ? AI_PREFETCH_AHEAD
           : (TTS_NET_RESILIENCE ? NET_PREFETCH_AHEAD : 2);
+        // ── 播放点是否"已知必败"（断网在预取阶段已实锤）────────────────────────
+        // 【缓存守卫，10:11 实测教训】当前块已缓存可播时绝不能短路——否则探活命中缓存
+        // 报"已恢复"→ 出垫片 → 又被本守卫拦回 → 无限震荡（286 次/9.5min），
+        // 可播块被饿死成纯音乐。守卫只对"未缓存 + 断网新鲜"的块生效。
+        // ⚠️ 2026-10-10：短路**只对 Edge/本地成立**（AI 走用户自己的服务，重试一次更划算）。
+        const cached: boolean = TtsEngine.isChunkPlayable(chunks[i]);
+        const skipPointSynth: boolean = TTS_NET_RESILIENCE && TTS_SILENCE_KEEPALIVE && !cached
+          && Date.now() - TtsEngine.lastNetFailAt < NET_SKIP_RETRY_MS
+          && TtsEngine.activeEngineId() !== 'ai';
+        // ── 播放点优先（2026-11-24）：**先发起要播的那块的合成**，再发 4 条预取 ──────
+        // 旧顺序是"先 4 条预取、再合成播放点"⇒ 换章时 5 条 WebSocket 同时起、要播的那块
+        // **最后发起、也最后回来**（真机实测：4 个词的短块等了 13 秒，17 秒长块 2 秒就回来）。
+        // 这里**只改发起顺序**，不改任何重试/垫片/超时语义（PLAY_POINT_FIRST 一键回退）。
+        const synthState: SynthPointState = { p: null, err: null, done: false };
+        if (PLAY_POINT_FIRST && !skipPointSynth) {
+          TtsEngine.startPointSynth(chunks[i], synthState);
+        }
         for (let k = 1; k <= prefetchAhead; k++) {
           TtsEngine.prefetch(chunks, i + k);
+        }
+        // ── 跨章预取（2026-11-24）：本章快播完时把**下一章**备好 ───────────────────
+        // 触发点是"剩余块数 ≤ TAIL"（2 块 ≈ 10~40 秒音频）⇒ 解析/建队列/首块合成的
+        // 全部耗时都被这段音频遮住，换章时直接命中 `nextChapterPlan`，缺口≈0。
+        if (i + NEXT_CHAPTER_PREFETCH_TAIL >= chunks.length) {
+          TtsEngine.prepareNextChapter(gen, spineIndex + 1);
         }
         // ── 预解码（2026-10-12，治「块间咔哒声」）────────────────────────────
         // 上面 `prefetch` 只保证"网络产物已落盘"，播放点仍需 ~150ms 做
@@ -2127,28 +2249,43 @@ export class TtsEngine {
           const nxt = chunks[i + 1];
           void TtsEngine.prepareChunk(nxt);
         }
+        // `PLAY_POINT_FIRST=false` 的回退分支：回到"先预取、后合成播放点"的旧顺序
+        if (!PLAY_POINT_FIRST && !skipPointSynth) {
+          TtsEngine.startPointSynth(chunks[i], synthState);
+        }
+        // ── 缺口垫片（2026-11-24）：等这一块就绪期间，缺口超过阈值就垫音 ────────────
+        // 目的：不让渲染器长时间"零数据"——系统判"没有有效音频"会挂起长时任务并冻结
+        // 进程（SDK `SYSTEM_SUSPEND_AUDIO_PLAYBACK_MUTE/NOT_RUNNING`，真机已实证）。
+        // 只真等的时候才垫；命中预取（几十毫秒）时零开销。
+        if (!skipPointSynth) {
+          await TtsEngine.padGapWhileSynth(gen, chunks[i], synthState);
+          if (!TtsEngine.alive(gen)) {
+            return;
+          }
+          // 垫片期间用户点了跳段（上一段/下一段/进度条）⇒ 立刻让位给循环顶部消费，
+          // 否则会把这一整块播完才响应（垫片已经"补位"过，不该再拖一拍）。
+          if (TtsEngine.segTarget >= 0) {
+            continue;
+          }
+        }
         try {
           // T2：断网在预取阶段已实锤（lastNetFailAt 新鲜）⇒ 播放点跳过 doSynth 的
           // 4 次退避重试——那 ~8s 是"渲染器已空 + 应用退避睡眠"的冻结窗口（09:51 实测
           // 熄屏下 3s 即被挂起 31s，垫片音乐迟迟不起）。直接进垫片：书排干瞬间（~0.3s）
           // 渲染器续上音乐；网络是否恢复由垫片内探活检测（首轮探活成功即无缝续播）。
-          // 【缓存守卫，10:11 实测教训】当前块已缓存可播时绝不能抛——否则探活命中缓存
-          // 报"已恢复"→ 出垫片 → 又被本守卫拦回 → 无限震荡（286 次/9.5min），
-          // 可播块被饿死成纯音乐。守卫只对"未缓存 + 断网新鲜"的块生效。
-          const cached: boolean = chunks[i].cachePath.length > 0 && chunks[i].words.length > 0
-            && TtsEngine.fileExists(chunks[i].cachePath);
-          // ⚠️ 2026-10-10 修正：这条"跳过重试、直接进垫片"的短路**只对 Edge/本地成立**。
-          //    真机日志证据（`日志.md` 15:00:14）：预取失败刷了 lastNetFailAt 之后，
-          //    播放点打的是 `synth fail #1: net down (prefetch)` ⇒ **连一次都没试**就
-          //    `silence keepalive start`，用户听到的是垫片。
-          //    而 AI 走的是**用户自己的服务**（局域网/自建），一次请求 1~5 秒，
-          //    在播放点重试一次远好过直接放垫片 ⇒ AI 引擎不吃这个短路。
-          if (TTS_NET_RESILIENCE && TTS_SILENCE_KEEPALIVE && !cached
-            && Date.now() - TtsEngine.lastNetFailAt < NET_SKIP_RETRY_MS
-            && TtsEngine.activeEngineId() !== 'ai') {
+          // 判据已在上面算好（`skipPointSynth` / `cached`，与旧实现逐字等价）。
+          if (skipPointSynth) {
             throw new Error('net down (prefetch)');
           }
-          await TtsEngine.ensureSynth(chunks[i], true);
+          // 播放点合成已在上面"优先"发起（`PLAY_POINT_FIRST`），这里只等它的结果。
+          // 失败仍走下面既有的完整分流（取消 / 永久错误 / 垫片 / 重试 / toast），语义不变。
+          if (synthState.p !== null) {
+            await synthState.p;
+          }
+          if (synthState.err !== null) {
+            const se: Error = synthState.err as Error;
+            throw se;
+          }
           if (!TtsEngine.alive(gen)) {
             return;
           }
@@ -3093,6 +3230,192 @@ export class TtsEngine {
     });
   }
 
+  // ---------- 换章不再断流：跨章预取 / 播放点优先 / 缺口垫片（2026-11-24）----------
+
+  /** 丢弃跨章预取产物（会话结束 / 换书时调用；在飞的任务靠 `alive(gen)` 自行作废） */
+  private static clearNextChapterPlan(): void {
+    TtsEngine.nextChapterPlan = null;
+    TtsEngine.nextPlanInFlight = false;
+    TtsEngine.nextPlanSpine = -1;
+  }
+
+  /** 这一块是否**已经可以播**（缓存文件 + 词表 sidecar 都在，与播放点的 `cached` 判据同源） */
+  private static isChunkPlayable(chunk: QueueChunk): boolean {
+    return chunk.cachePath.length > 0 && chunk.words.length > 0
+      && TtsEngine.fileExists(chunk.cachePath);
+  }
+
+  /**
+   * 影响 `buildQueue` 输出的配置指纹（跨章预取产物的"新鲜度"校验用）。
+   * 只含**建队列阶段**真正读到的字段：`buildQueue` 里的朗读过滤（开关+规则）、
+   * 以及 `classifyDialogueLabels` 依据的单/多角色方案。音色/语速等不在这里 ——
+   * 那些在**合成时**才读，换了配置 `cachePathFor` 自然给出新键，产物会自动重建。
+   */
+  private static queueFilterRev(): string {
+    const p: TtsPrefs | null = TtsEngine.prefs;
+    if (p === null) {
+      return '';
+    }
+    return (p.speakFilterEnabled ? '1' : '0') + '|' + p.speakFilterText + '|' + p.scheme;
+  }
+
+  /**
+   * 发起"播放点合成"（不 await）。产物状态写进 `st`，供随后的缺口垫片与错误分流共用。
+   * 为什么抽出来：`PLAY_POINT_FIRST` 需要把这一步**提到预取之前**，
+   * 而错误仍要在原位置（try 块）按既有逻辑分流（短路/垫片/重试/toast）。
+   */
+  private static startPointSynth(chunk: QueueChunk, st: SynthPointState): void {
+    // 写法说明：`ensureSynth` 是 async ⇒ lint 要求显式 `.catch`（`then` 的第二参数它不认）。
+    // 这里把异常**转存**到 `st.err` 并让 Promise 正常 resolve ⇒ 后面的 `await st.p` 不会抛，
+    // 错误统一由调用方在原 try 块里按既有分支分流（与改动前语义一致）。
+    const base: Promise<void> = TtsEngine.ensureSynth(chunk, true).catch((e: Error): void => {
+      st.err = e;
+    });
+    const p: Promise<void> = base.then((): void => {
+      st.done = true;
+    });
+    st.p = p;
+  }
+
+  /**
+   * 应用是否在后台/锁屏（`EntryAbility.onForeground/onBackground` 维护的 AppStorage 键，
+   * 与阅读页 `appForeground` 同源）。**缺省按"前台"处理** —— 宁可少垫一次，
+   * 也绝不在用户盯着屏幕时往真音频前面塞垫音。
+   */
+  private static appInBackground(): boolean {
+    try {
+      const fg: boolean | undefined = AppStorage.get<boolean>('appForeground');
+      return fg === false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * 缺口垫片：播放点这一块还没就绪、且缺口已超过 `GAP_PAD_START_MS` ⇒ 用垫片顶住。
+   *
+   * 为什么要它（真机证据见文件头 `NEXT_CHAPTER_PREFETCH`）：换章缺口 7~14 秒，
+   * 系统对 AUDIO_PLAYBACK 的判据是"有没有在放有效音频" —— 缺口一大就被挂起长时任务
+   * （`SYSTEM_SUSPEND_AUDIO_PLAYBACK_MUTE/NOT_RUNNING`）并冻结进程，只能等回前台。
+   * 垫片（`playSilenceChunk`，既有机制，非全零粉噪/环境音）能把这个判据顶住。
+   *
+   * ⚠️ **只在后台/锁屏时垫**：前台没有冻结风险，而垫音会盖在真音频前面（听感变差）。
+   * 触发条件严格：只在真的"要等"且已在后台时垫；合成正常时零开销。
+   */
+  private static async padGapWhileSynth(gen: number, chunk: QueueChunk,
+    st: SynthPointState): Promise<void> {
+    if (!GAP_PAD || !TTS_SILENCE_KEEPALIVE) {
+      return;
+    }
+    if (!TtsEngine.appInBackground()) {
+      return;
+    }
+    if (st.p === null || TtsEngine.isChunkPlayable(chunk)) {
+      return;
+    }
+    // 垫片首次构建约 2s ⇒ 先预热，让构建与等待并行（否则等于"等构建"）
+    TtsEngine.prewarmPad();
+    const t0: number = Date.now();
+    let padded: boolean = false;
+    while (!st.done && TtsEngine.alive(gen) && !TtsEngine.isPaused()
+      && TtsEngine.segTarget < 0) {
+      const waited: number = Date.now() - t0;
+      if (waited >= GAP_PAD_MAX_MS) {
+        break; // 交给原有失败/探活逻辑（那里有完整文案与自愈）
+      }
+      if (waited < GAP_PAD_START_MS) {
+        await TtsEngine.sleep(40);
+        continue;
+      }
+      // ⚠️ 关键细节：**先确保垫片就绪，再决定要不要垫**。
+      //    首次构建要 ~2 秒，这段时间真音频常常已经回来了；若无脑 `playSilenceChunk()`，
+      //    会把一片 2 秒的垫音排在真音频前面（开播/换章时听起来像"先放噪音再说话"）。
+      await TtsEngine.ensurePadSlices();
+      if (st.done || !TtsEngine.alive(gen) || TtsEngine.isPaused()) {
+        break;
+      }
+      if (!padded) {
+        padded = true;
+        hilog.warn(DOMAIN, TAG,
+          'gap pad start: chunk not ready after %{public}d ms (spine=%{public}d)',
+          waited, TtsEngine.chapterIndex);
+      }
+      await TtsEngine.playSilenceChunk();
+    }
+    if (padded) {
+      hilog.info(DOMAIN, TAG, 'gap pad end: ready=%{public}s waited=%{public}d ms',
+        st.done ? 'true' : 'false', Date.now() - t0);
+    }
+  }
+
+  /**
+   * 跨章预取入口（幂等，同一章只发起一次）：在本章还剩 `NEXT_CHAPTER_PREFETCH_TAIL` 块时调用。
+   * 只做"提前把下一章备好"这一件事：解析正文 → 建队列 → 缓存整份产物 → 预合成/预解码首块。
+   * 失败一律只落日志（绝不影响当前这一章的正常播放）。
+   */
+  private static prepareNextChapter(gen: number, spine: number): void {
+    if (!NEXT_CHAPTER_PREFETCH) {
+      return;
+    }
+    const h: bookParser.BookParserHandler | null = TtsEngine.handler;
+    if (h === null || TtsEngine.prefs === null) {
+      return;
+    }
+    if (spine < 0 || spine >= TtsEngine.spineCount) {
+      return;
+    }
+    if (TtsEngine.activeEngineId() === 'ai' && !NEXT_CHAPTER_PREFETCH_AI) {
+      return;
+    }
+    const plan: NextChapterPlan | null = TtsEngine.nextChapterPlan;
+    if (plan !== null && plan.spine === spine) {
+      return; // 已备好
+    }
+    if (TtsEngine.nextPlanInFlight && TtsEngine.nextPlanSpine === spine) {
+      return; // 同一章正在备
+    }
+    TtsEngine.nextPlanInFlight = true;
+    TtsEngine.nextPlanSpine = spine;
+    TtsEngine.doPrepareNextChapter(gen, spine, h).catch((e: Error): void => {
+      hilog.warn(DOMAIN, TAG, 'next chapter prefetch err spine=%{public}d: %{public}s',
+        spine, e.message);
+    });
+  }
+
+  /** `prepareNextChapter` 的实际工作体（失败只落日志，不抛给 run 协程） */
+  private static async doPrepareNextChapter(gen: number, spine: number,
+    h: bookParser.BookParserHandler): Promise<void> {
+    try {
+      const content: string = await h.getSpineItemContent(spine);
+      // 会话已变（停止/切章/换书）⇒ 产物作废，别浪费合成
+      if (!TtsEngine.alive(gen) || TtsEngine.handler !== h) {
+        return;
+      }
+      const nodes: string[] = buildChapterNodes(content).nodes;
+      const chunks: QueueChunk[] = TtsEngine.buildQueue(nodes);
+      if (!TtsEngine.alive(gen)) {
+        return;
+      }
+      const made: NextChapterPlan = {
+        spine: spine, nodes: nodes, chunks: chunks, queueRev: TtsEngine.queueFilterRev()
+      };
+      TtsEngine.nextChapterPlan = made;
+      hilog.info(DOMAIN, TAG,
+        'next chapter prefetched: spine=%{public}d nodes=%{public}d chunks=%{public}d',
+        spine, nodes.length, chunks.length);
+      // 首块是换章时"立刻要播"的那一块；次块用来抵消首块偏短/被拆分的抖动
+      TtsEngine.prefetch(chunks, 0);
+      TtsEngine.prefetch(chunks, 1);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'next chapter prefetch fail spine=%{public}d: %{public}s',
+        spine, e instanceof Error ? e.message : String(e));
+    } finally {
+      if (TtsEngine.nextPlanSpine === spine) {
+        TtsEngine.nextPlanInFlight = false;
+      }
+    }
+  }
+
   /**
    * 取用预解码产物（校验后返回；失效则返回 null 并顺手清空）。
    *
@@ -3824,6 +4147,8 @@ export class TtsEngine {
   private static stopInternal(reason: string): void {
     TtsEngine.sessionGen++;
     TtsEngine.state = 'stopped';
+    // 会话结束：跨章预取产物作废（在飞的靠 `alive(gen)` 自行退出）
+    TtsEngine.clearNextChapterPlan();
     // AI 在飞合成作废（2026-10-09，见 aiCancels 注释）
     TtsEngine.cancelAllAiSynth();
     // AI 熔断标记随会话结束清空（2026-10-10）：下次开播重新给一次机会
@@ -3940,8 +4265,17 @@ export class TtsEngine {
     try {
       backgroundTaskManager.on('continuousTaskSuspend',
         (info: backgroundTaskManager.ContinuousTaskSuspendInfo): void => {
-          hilog.warn(DOMAIN, TAG, 'continuous task suspended id=%{public}d reason=%{public}d',
-            info.continuousTaskId, info.suspendReason);
+          // ⚠️ 2026-11-24 真机实测：平台侧日志明确写着 `suspendReason: 16` / `6`，
+          //    而 JS 这边 `info.suspendReason` 拿到的是 **-1**（未映射值）。
+          //    ⇒ 只信这一行会误判成"系统内部码"（本次排查就被它带偏过一次）。
+          //    这里把整个对象打出来，配合平台侧 `CONTINUOUS_TASK` 日志一起看。
+          hilog.warn(DOMAIN, TAG, 'continuous task suspended id=%{public}d reason=%{public}d state=%{public}s',
+            info.continuousTaskId, info.suspendReason, info.suspendState ? 'true' : 'false');
+          try {
+            hilog.warn(DOMAIN, TAG, 'continuous task suspend raw=%{public}s', JSON.stringify(info));
+          } catch (e) {
+            // 序列化失败不影响主流程
+          }
         });
       backgroundTaskManager.on('continuousTaskActive',
         (info: backgroundTaskManager.ContinuousTaskActiveInfo): void => {
