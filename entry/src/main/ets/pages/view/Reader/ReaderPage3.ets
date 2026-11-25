@@ -131,6 +131,10 @@ import { ReaderReadModeBlock } from './ReaderReadModeBlock';
 import { ReaderScrollView, SCROLL_PARA_GAP_EM } from './ReaderScrollView';
 import { LineStyle, LETTER_SPACING_FP } from './EngineLines';
 import { buildChapterNodes } from '../../../tts/ChapterNodes';
+// ── EPUB 内媒体索引（v1，2026-11-25）──────────────────────────────────────────
+// ReaderKit 不渲染 `<audio>/<video>`（解析阶段丢弃）、动图只画首帧，且不提供"本章有没有
+// 媒体"的任何接口 ⇒ 只能自己扫章节 xhtml。取证与边界见 `MediaIndex` 文件头。
+import { MediaIndex, ChapterMedia } from '../../../common/media/MediaIndex';
 // BookPageIndex 已删除：页码改为纯估算（方案 A，不扫全书）
 // ── 无动画阅读（2026-10-26 新增：阅读方式第四档）────────────────────────────
 // 与上下滚动是"一母同胞"：同一套自绘排版，只是把"连续行流"按页容量切开。
@@ -1112,6 +1116,16 @@ oAnimInitNode 配套） */
    * 「这一章没有可显示的正文」的假错误（真机上就是"进书就报没正文"）。
    */
   @State bookHandlerReady: boolean = false
+  /**
+   * 本书的媒体索引（v1，2026-11-25）：动图 / 音频 / 视频清单，按章分组。
+   *
+   * 为什么要有：ReaderKit 引擎既不渲染 `<audio>/<video>`（解析阶段就丢弃 —— 真机日志
+   * `Statistics[element:22;text:30;textChar:2111;img:0;…]`，且全程**从不索取** mp3/mp4），
+   * 也没有任何"本章有没有媒体"的接口 ⇒ 唯一来源是自己扫章节 xhtml（见 `MediaIndex`）。
+   *
+   * 边界：纯数据层，不参与排版、不进 ReaderKit 的坐标系；换书时在 `startPlay` 里重置。
+   */
+  private bookMedia: ChapterMedia[] = []
   /**
    * 字体就绪代数（2026-10-20 新增）。
    *
@@ -5738,7 +5752,22 @@ oAnimInitNode 配套） */
           'engine.startPlay: spine=%{public}d domPos=%{public}s', resourceIndex || 0, domPos);
         this.readerComponentController.startPlay(resourceIndex || 0, domPos);
       }
-      this.CatalogList.pushAllData(this.BookHandler?.getCatalogList() || []); //获取目录列表
+      const catalogs: bookParser.CatalogItem[] = this.BookHandler?.getCatalogList() || [];
+      this.CatalogList.pushAllData(catalogs); //获取目录列表
+      // ── 媒体索引（v1，2026-11-25）────────────────────────────────────────────
+      // 引擎不出"本章有没有媒体"这类信息，只能自己扫章节 xhtml（背景见 `MediaIndex`）。
+      // 三条约束：① **异步**，不阻塞首屏排版；② 结果只落 `bookMedia`，v1 第一步不改 UI；
+      //          ③ `MediaIndex.ENABLED = false` ⇒ 返回空数组，一键回退。
+      this.bookMedia = [];
+      void MediaIndex.build(this.BookHandler, catalogs).then((list: ChapterMedia[]): void => {
+        if (this.disposed) {
+          return;
+        }
+        this.bookMedia = list;
+        hilog.info(0x0000, 'MediaIndex', 'ready: chaptersWithMedia=%{public}d', this.bookMedia.length);
+      }).catch((e: Error): void => {
+        hilog.warn(0x0000, 'MediaIndex', 'build rejected: %{public}s', e.message);
+      });
       // 单源目录（M3，2026-10-05）：把手机端目录**标题**发布成快照，供电脑端 `GET /toc` 用。
       // 电脑端拿这份标题列表，在**与 /book 完全同一串解码文本**上按顺序定位 ⇒ 两端章号/百分比
       // 首次真正对齐（旧实现各切各的，只能靠 12~20 字模糊匹配）。字符偏移由服务端算（见
