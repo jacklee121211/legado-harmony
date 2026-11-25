@@ -90,6 +90,16 @@ export interface TtsPrefs {
   aiTtsEnabled: boolean;   // 顶栏开关：默认 false；仅 ttsState==='stopped' 时可切换
   aiProviderId: string;    // 服务商 id（见 tts/ai/AiTtsProviders，当前仅 'openai'）
   aiTtsBaseUrl: string;    // TTS 接口地址（OpenAI 兼容形，如 https://api.openai.com/v1）
+  /**
+   * 每个服务商**各自记一份接口地址**（JSON：`{"openai":"https://…/v1","minimax":"…"}`）。
+   *
+   * 为什么需要（2026-11-25）：地址默认值属于「服务商」，不属于「这一次填写」——
+   *  ① 用户给 A 家填了中转地址，切到 B 家再切回来，应当恢复 A 家的地址，而不是再填一次；
+   *  ② 通义/火山这类**固定端点**服务商根本不该保留任何用户地址（`baseUrlOf()` 有硬守卫），
+   *     旧实现里"切到固定型仍沿用上一个服务商的地址"是真故障（请求打到错主机）。
+   * 空串 = 还没有记忆（首次使用 / 老数据），面板按该服务商默认值补。
+   */
+  aiTtsBaseUrlByProvider: string;
   aiTtsApiKey: string;     // TTS 密钥
   aiTtsModel: string;      // TTS 模型名，如 tts-1
   aiFormat: string;        // 输出格式：'mp3' | 'wav' | 'pcm'
@@ -152,6 +162,7 @@ export function defaultTtsPrefs(): TtsPrefs {
     aiTtsEnabled: false,
     aiProviderId: 'openai',
     aiTtsBaseUrl: '',
+    aiTtsBaseUrlByProvider: '',
     aiTtsApiKey: '',
     aiTtsModel: 'tts-1',
     aiFormat: 'mp3',
@@ -272,6 +283,7 @@ export function normalizeTtsPrefs(raw: object): TtsPrefs {
     aiTtsEnabled: asBool(o['aiTtsEnabled'], d.aiTtsEnabled),
     aiProviderId: asString(o['aiProviderId'], d.aiProviderId),
     aiTtsBaseUrl: asText(o['aiTtsBaseUrl'], d.aiTtsBaseUrl),
+    aiTtsBaseUrlByProvider: asText(o['aiTtsBaseUrlByProvider'], d.aiTtsBaseUrlByProvider),
     aiTtsApiKey: asText(o['aiTtsApiKey'], d.aiTtsApiKey),
     aiTtsModel: asString(o['aiTtsModel'], d.aiTtsModel),
     // 白名单：只认三种，其余回落默认（防止手改 Preferences 塞进奇怪扩展名）

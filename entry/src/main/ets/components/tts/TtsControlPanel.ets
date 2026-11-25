@@ -21,7 +21,8 @@ import { ListenUnlock } from '../../common/utils/ListenUnlock';
 import { AiProviderMeta, AiTtsConfig, AiVoiceOption, AiCancelToken, aiErrorText,
   AiModelOption
 } from '../../tts/ai/AiTtsTypes';
-import { aiConfigReady, aiListVoices, aiProviderMetaList } from '../../tts/ai/AiTtsProviders';
+import { aiConfigReady, aiListVoices, aiProviderMetaList,
+  aiProviderMetaOf } from '../../tts/ai/AiTtsProviders';
 import { aiVoiceLabel, aiVoiceOptionsFor } from '../../tts/ai/AiTtsVoices';
 // 模型表（2026-10-12）：下拉候选 + 按模型判「风格提示词」可见性 + 官方音色页链接
 import { AiModelGroup, aiModelGroupsFor, aiModelSupportsInstructions,
@@ -253,6 +254,13 @@ export struct TtsControlPanel {
   @State aiInstructionsDraft: string = '';
   @State aiExtraBodyDraft: string = '';
   @State aiExtraHeadersDraft: string = '';
+  /**
+   * 「每服务商地址记忆」（内存视图；持久化在 `prefs.aiTtsBaseUrlByProvider`）。
+   * 为什么：地址默认值属于**服务商**而不是"这一次填写"——
+   *   · 给 A 家填了中转地址，切走再切回要能恢复，而不是让用户重填；
+   *   · 通义/火山这类**固定端点**服务商不记忆任何地址（取值层 `baseUrlOf()` 还有硬守卫）。
+   */
+  private aiUrlMemo: Map<string, string> = new Map();
   // ⚠️ 音色**不用草稿**（2026-10-10 修正「AI 开关与 AI 男女声冲突」）：
   //    音色只保留**一处**编辑（展开档「音色」区），直接落 prefs —— 与本地/Edge 既有行为一致；
   //    AI 也走同一条路（applyVoice → applyAiVoiceToPrefs）。此前 AI 音色用的是草稿
@@ -512,6 +520,122 @@ export struct TtsControlPanel {
     return list.length > 0 ? list[0] : null;
   }
 
+  // ---------- 接口地址：每服务商记忆 + 恢复默认（2026-11-25）----------
+
+  /** 解析「每服务商地址记忆」；脏数据一律当空表（绝不因为 prefs 被手改而崩） */
+  private parseUrlMemo(): Map<string, string> {
+    const out: Map<string, string> = new Map();
+    const raw: string = this.prefs.aiTtsBaseUrlByProvider.trim();
+    if (raw.length === 0) {
+      return out;
+    }
+    try {
+      const parsed = JSON.parse(raw) as Object;
+      const rec = parsed as Record<string, Object>;
+      const keys: string[] = Object.keys(rec);
+      for (let i = 0; i < keys.length; i++) {
+        const v: Object = rec[keys[i]];
+        if (typeof v === 'string') {
+          const s: string = (v as string).trim();
+          if (s.length > 0) {
+            out.set(keys[i], s);
+          }
+        }
+      }
+    } catch (e) {
+      // 脏数据：当空表
+    }
+    return out;
+  }
+
+  private serializeUrlMemo(): string {
+    const rec: Record<string, string> = {};
+    const keys: string[] = [];
+    this.aiUrlMemo.forEach((_v: string, k: string): void => {
+      keys.push(k);
+    });
+    for (let i = 0; i < keys.length; i++) {
+      const v = this.aiUrlMemo.get(keys[i]);
+      if (v !== undefined && v.length > 0) {
+        rec[keys[i]] = v;
+      }
+    }
+    return JSON.stringify(rec);
+  }
+
+  /**
+   * 某服务商"应该显示/使用的地址"：固定端点 → 厂商默认；否则 记忆值 → 厂商默认。
+   *
+   * ⚠️ **不读 `prefs.aiTtsBaseUrl`**（2026-11-25 自查修）：那是"当前服务商"的地址，
+   * 切换服务商时 `aiProviderId` 已经变了、`aiTtsBaseUrl` 还是旧的 ⇒ 会读到上一个服务商的地址，
+   * 正是本次要修的那个 bug。记忆表由 `fillAiTtsDrafts` 在进入面板时从 prefs 播种。
+   */
+  private urlForProvider(providerId: string): string {
+    const meta: AiProviderMeta | null = aiProviderMetaOf(providerId);
+    if (meta === null) {
+      return '';
+    }
+    if (!meta.needsBaseUrl) {
+      return meta.defaultBaseUrl;
+    }
+    const memo: string | undefined = this.aiUrlMemo.get(providerId);
+    if (memo !== undefined && memo.length > 0) {
+      return memo;
+    }
+    return meta.defaultBaseUrl;
+  }
+
+  /** 参与「方案比对/落盘」的有效地址：固定端点服务商恒为空串（地址由厂商决定） */
+  private effectiveUrlForCompare(): string {
+    const m: AiProviderMeta | null = this.aiMeta();
+    if (m === null || !m.needsBaseUrl) {
+      return '';
+    }
+    return this.aiTtsBaseUrlDraft.trim();
+  }
+
+  /** 【默认】只回填地址这一字段，绝不碰 Key */
+  private resetUrlToDefault(): void {
+    const m: AiProviderMeta | null = this.aiMeta();
+    if (m === null) {
+      return;
+    }
+    this.aiTtsBaseUrlDraft = m.defaultBaseUrl;
+    this.aiTtsDirty = true;
+    this.aiTtsHint = '已恢复默认地址，点【保存】生效';
+  }
+
+  /** 【默认】只回填模型这一字段 */
+  private resetModelToDefault(): void {
+    const m: AiProviderMeta | null = this.aiMeta();
+    if (m === null) {
+      return;
+    }
+    this.aiTtsModelDraft = m.modelHint;
+    this.aiTtsDirty = true;
+    this.aiTtsHint = '已恢复默认模型「' + m.modelHint + '」，点【保存】生效';
+  }
+
+  /**
+   * 【恢复默认配置】：把**当前服务商**可恢复的项回到厂商默认（地址/模型/格式/风格提示词/附加体/附加头），
+   * **API Key 与音色槽保留** —— 用户最不想丢的就是 Key，旧实现只有【清空】会把 Key 一起干掉。
+   * 只改草稿、仍需点【保存】落盘（与既有"草稿 + 显式保存"策略一致）。
+   */
+  private resetAiConfigToDefaults(): void {
+    const m: AiProviderMeta | null = this.aiMeta();
+    if (m === null) {
+      return;
+    }
+    this.aiTtsBaseUrlDraft = m.defaultBaseUrl;
+    this.aiTtsModelDraft = m.modelHint;
+    this.aiFormatDraft = m.defaultFormat.length > 0 ? m.defaultFormat : 'mp3';
+    this.aiInstructionsDraft = '';
+    this.aiExtraBodyDraft = '';
+    this.aiExtraHeadersDraft = '';
+    this.aiTtsDirty = true;
+    this.aiTtsHint = '已恢复「' + m.label + '」默认（API Key 与音色保留），点【保存】生效';
+  }
+
   /** 把草稿装成配置对象（给 aiConfigReady 判可用性） */
   private aiDraftConfig(): AiTtsConfig {
     const cfg: AiTtsConfig = {
@@ -738,9 +862,22 @@ export struct TtsControlPanel {
 
   /** 进入面板时把已保存的 AI 配置填进草稿（与 D2 的 AI 男女声同款做法） */
   private fillAiTtsDrafts(): void {
-    this.aiTtsBaseUrlDraft = this.prefs.aiTtsBaseUrl;
+    // ① 地址记忆：从 prefs 解析；当前服务商的已保存地址补进记忆（老数据迁移）。
+    //    只在"需要地址"的服务商上迁移 —— 固定端点服务商不迁移任何残留地址（那是脏值）。
+    this.aiUrlMemo = this.parseUrlMemo();
+    const curMeta: AiProviderMeta | null = this.aiMeta();
+    if (curMeta !== null && curMeta.needsBaseUrl && this.prefs.aiTtsBaseUrl.trim().length > 0) {
+      this.aiUrlMemo.set(curMeta.id, this.prefs.aiTtsBaseUrl.trim());
+    }
+    // ② 草稿：地址 = 该服务商的"记忆值或默认值"；模型 = 已保存值或默认值。
+    //    2026-11-25：首次进入就预填默认，不再要求"先点服务商 chip"才看得到默认。
+    //    ⚠️ 只是**显示**，落盘仍要点【保存】（沿用"草稿 + 显式保存"的既定策略）。
+    this.aiTtsBaseUrlDraft = this.urlForProvider(this.prefs.aiProviderId);
     this.aiTtsApiKeyDraft = this.prefs.aiTtsApiKey;
     this.aiTtsModelDraft = this.prefs.aiTtsModel;
+    if (this.aiTtsModelDraft.trim().length === 0 && curMeta !== null) {
+      this.aiTtsModelDraft = curMeta.modelHint;
+    }
     this.aiFormatDraft = this.prefs.aiFormat.length > 0 ? this.prefs.aiFormat : 'mp3';
     this.aiInstructionsDraft = this.prefs.aiInstructions;
     this.aiExtraBodyDraft = this.prefs.aiExtraBody;
@@ -767,7 +904,19 @@ export struct TtsControlPanel {
         return;
       }
     }
-    this.prefs.aiTtsBaseUrl = this.aiTtsBaseUrlDraft.trim();
+    // 地址：固定端点服务商**不落用户值**（有效地址由厂商默认决定，见 `baseUrlOf()` 守卫），
+    // 并把「每服务商地址记忆」一起落盘（切走再切回能恢复，见 `urlForProvider`）。
+    const saveMeta: AiProviderMeta | null = this.aiMeta();
+    const effUrl: string = this.effectiveUrlForCompare();
+    if (saveMeta !== null) {
+      if (saveMeta.needsBaseUrl) {
+        this.aiUrlMemo.set(saveMeta.id, effUrl);
+      } else {
+        this.aiUrlMemo.delete(saveMeta.id);
+      }
+    }
+    this.prefs.aiTtsBaseUrl = effUrl;
+    this.prefs.aiTtsBaseUrlByProvider = this.serializeUrlMemo();
     this.prefs.aiTtsApiKey = this.aiTtsApiKeyDraft.trim();
     this.prefs.aiTtsModel = this.aiTtsModelDraft.trim();
     this.prefs.aiFormat = this.aiFormatDraft;
@@ -791,6 +940,8 @@ export struct TtsControlPanel {
 
   /** 清空 AI 配置（含已存盘数据；同时关掉开关） */
   private clearAiTtsConfig(): void {
+    this.aiUrlMemo = new Map();
+    this.prefs.aiTtsBaseUrlByProvider = '';
     this.aiTtsBaseUrlDraft = '';
     this.aiTtsApiKeyDraft = '';
     this.aiTtsModelDraft = '';
@@ -1132,10 +1283,12 @@ export struct TtsControlPanel {
     this.commitPrefs();
   }
 
-  /** 当前设置是否就是某个方案（用于高亮；只比"连接四要素"，音色改动不算切换） */
+  /** 当前设置是否就是某个方案（用于高亮；只比"连接要素"，音色改动不算切换） */
   private isActiveAiProfile(p: AiProfile): boolean {
+    // 用「有效地址」比对：固定端点服务商的草稿里显示的是厂商默认值，但方案里存的是空串
+    // （地址属于厂商契约），直接比草稿会让这类方案永远不高亮。
     return this.prefs.aiProviderId === p.providerId
-      && this.aiTtsBaseUrlDraft.trim() === p.baseUrl
+      && this.effectiveUrlForCompare() === p.baseUrl
       && this.aiTtsApiKeyDraft === p.apiKey
       && this.aiTtsModelDraft.trim() === p.model;
   }
@@ -1160,7 +1313,7 @@ export struct TtsControlPanel {
     }
     // 快照的是**已保存并生效的配置**（此时草稿与 prefs 一致，不会"存的不是看到的"）
     const p: AiProfile = snapshotAiProfile('p' + Date.now(), name,
-      this.prefs.aiProviderId, this.aiTtsBaseUrlDraft.trim(), this.aiTtsApiKeyDraft,
+      this.prefs.aiProviderId, this.effectiveUrlForCompare(), this.aiTtsApiKeyDraft,
       this.aiTtsModelDraft.trim(), this.aiInstructionsDraft, this.prefs);
     this.persistAiProfiles(upsertAiProfile(this.aiProfiles, p));
     this.aiProfileNameDraft = '';
@@ -2684,15 +2837,27 @@ export struct TtsControlPanel {
                       .onClick(() => {
                         Haptics.tap();
                         const changed: boolean = this.prefs.aiProviderId !== m.id;
-                        this.prefs.aiProviderId = m.id;
-                        if (this.aiTtsBaseUrlDraft.trim().length === 0) {
-                          this.aiTtsBaseUrlDraft = m.defaultBaseUrl;
-                        }
-                        if (this.aiTtsModelDraft.trim().length === 0) {
-                          this.aiTtsModelDraft = m.modelHint;
-                        }
                         if (changed) {
-                          // ⚠️ 音色 id 跨厂商不通用 ⇒ 换服务商必须重置槽位，
+                          // ① 记住旧服务商填过的地址（只有"需要地址"的服务商才记；固定端点不记。
+                          //    没有这一步，切走再切回就得让用户重填 —— 这就是"不人性化"的根源之一）
+                          const oldMeta: AiProviderMeta | null = this.aiMeta();
+                          const oldUrl: string = this.aiTtsBaseUrlDraft.trim();
+                          const oldModel: string = this.aiTtsModelDraft.trim();
+                          if (oldMeta !== null && oldMeta.needsBaseUrl && oldUrl.length > 0) {
+                            this.aiUrlMemo.set(oldMeta.id, oldUrl);
+                          }
+                          this.prefs.aiProviderId = m.id;
+                          // ② 地址：换成新服务商的"记忆值或默认值"（固定端点恒为厂商默认，
+                          //    **绝不沿用**上一个服务商的地址 —— 旧实现就是这里把请求打到错主机）
+                          this.aiTtsBaseUrlDraft = this.urlForProvider(m.id);
+                          // ③ 模型：旧值若是"空"或"旧服务商的默认值"⇒ 跟随新服务商默认；
+                          //    用户手填的自定义模型名保留（不抢用户输入）
+                          const wasDefaultModel: boolean = oldMeta === null || oldModel.length === 0
+                            || oldModel === oldMeta.modelHint;
+                          if (wasDefaultModel) {
+                            this.aiTtsModelDraft = m.modelHint;
+                          }
+                          // ④ 音色 id 跨厂商不通用 ⇒ 换服务商必须重置槽位，
                           // 否则会静默回落成同一个声音（用户拍板："需要自动重置"）
                           this.resetAiVoiceSlotsForProvider(m.id);
                         }
@@ -2700,7 +2865,7 @@ export struct TtsControlPanel {
                         // 换服务商 ⇒ 音色清单指纹变了：重新回填缓存
                         this.reloadAiCatalog();
                         this.aiTtsHint = changed
-                          ? '已切换服务商，音色槽位已按该服务商重置'
+                          ? '已切换服务商：地址与模型按该服务商默认，音色槽位已重置'
                           : '有未保存的修改';
                       })
                   }, (m: AiProviderMeta) => m.id)
@@ -2762,19 +2927,42 @@ export struct TtsControlPanel {
                     })
                 }.width('100%')
 
-                // ── 连接参数（按能力位渲染）──────────────────────────────────
-                if (this.aiMetaNeedsBaseUrl()) {
-                  TextInput({ text: this.aiTtsBaseUrlDraft, placeholder: '接口地址（openai.com 在国内不可达；建议填中转或自建服务）' })
+                // ── 接口地址（2026-11-25 重做）：**始终显示**，不再"有的服务商整行消失"──
+                //  · 需要地址的服务商：可编辑 + 右侧【默认】一键回厂商默认（只回本字段）
+                //  · 固定端点服务商（通义/火山）：灰显只读并显示厂商默认地址
+                //    （对齐方案原文「其他家灰显固定地址」，旧实现是直接不渲染 ⇒ 用户看不到会打哪里）
+                Row({ space: 8 }) {
+                  TextInput({ text: this.aiTtsBaseUrlDraft,
+                    placeholder: this.aiMetaNeedsBaseUrl()
+                      ? '接口地址（官方域名国内不可达；可填中转或自建）' : '接口地址（厂商固定）' })
                     .fontSize(13)
+                    .layoutWeight(1)
+                    .enabled(this.aiMetaNeedsBaseUrl())
                     .backgroundColor(this.chipBg())
-                    .fontColor(this.fg())
+                    .fontColor(this.aiMetaNeedsBaseUrl() ? this.fg() : this.fgSub())
                     .placeholderColor(this.fgSub())
                     .onChange((v: string) => {
+                      if (!this.aiMetaNeedsBaseUrl()) {
+                        return; // 只读态：个别输入法仍会触发 onChange，这里挡掉
+                      }
                       this.aiTtsBaseUrlDraft = v;
                       this.aiTtsDirty = true;
                       this.aiTtsHint = '有未保存的修改';
                     })
-                }
+                  if (this.aiMetaNeedsBaseUrl()) {
+                    Text('默认')
+                      .fontSize(12)
+                      .fontColor(this.accent())
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(14)
+                      .borderWidth(1)
+                      .borderColor(this.accent())
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.resetUrlToDefault();
+                      })
+                  }
+                }.width('100%')
                 if (this.aiMetaNeedsApiKey()) {
                   TextInput({ text: this.aiTtsApiKeyDraft, placeholder: 'API Key' })
                     .fontSize(13)
@@ -2809,6 +2997,18 @@ export struct TtsControlPanel {
                     .borderWidth(1)
                     .borderColor(this.accent())
                     .bindMenu(this.aiModelMenuItems())
+                  // 【默认】模型（2026-11-25）：只回填这一字段，改完仍需【保存】
+                  Text('默认')
+                    .fontSize(12)
+                    .fontColor(this.fgSub())
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(14)
+                    .borderWidth(1)
+                    .borderColor(this.fgSub())
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.resetModelToDefault();
+                    })
                 }.width('100%')
                 TextInput({ text: this.aiTtsModelDraft, placeholder: '也可手动输入模型名' })
                   .fontSize(13)
@@ -2909,14 +3109,20 @@ export struct TtsControlPanel {
                     })
                 }
 
-                // ── 保存 / 清空 ───────────────────────────────────────────────
-                Row({ space: 10 }) {
+                // ── 试听 / 保存 / 恢复默认 / 清空全部（2026-11-25 重排）────────────
+                // 为什么重排：原来只有【保存】【清空】，想回默认只能整体清空（连 API Key 一起丢）。
+                // 现在拆成两级：
+                //   · 【恢复默认】= 只回当前服务商可恢复项（地址/模型/格式/风格/附加），**保留 Key 与音色**
+                //   · 【清空全部】= 原行为（全清 + 关开关）
+                // 按钮用 Flex 换行，避免窄屏被挤爆（hint 行独立，不再挤在同一行里）
+                Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
                   // 试听（P0，2026-10-09）：用已保存的配置与当前槽位音色合成一句话
                   Text(this.aiPreviewLabel())
                     .fontSize(13)
                     .fontColor(Color.White)
                     .padding({ left: 16, right: 16, top: 7, bottom: 7 })
                     .borderRadius(14)
+                    .margin({ right: 10, bottom: 6 })
                     .backgroundColor(this.aiPreviewPhase === 0 ? this.accent() : '#E6A23C')
                     .onClick(() => {
                       Haptics.tap();
@@ -2927,29 +3133,43 @@ export struct TtsControlPanel {
                     .fontColor(Color.White)
                     .padding({ left: 16, right: 16, top: 7, bottom: 7 })
                     .borderRadius(14)
+                    .margin({ right: 10, bottom: 6 })
                     .backgroundColor(this.accent())
                     .onClick(() => {
                       Haptics.tap();
                       this.saveAiTtsConfig();
                     })
-                  Text('清空')
+                  Text('恢复默认')
+                    .fontSize(13)
+                    .fontColor(this.accent())
+                    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                    .borderRadius(14)
+                    .borderWidth(1)
+                    .borderColor(this.accent())
+                    .margin({ right: 10, bottom: 6 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.resetAiConfigToDefaults();
+                    })
+                  Text('清空全部')
                     .fontSize(13)
                     .fontColor(this.fgSub())
-                    .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
                     .borderRadius(14)
                     .borderWidth(1)
                     .borderColor(this.fgSub())
+                    .margin({ right: 0, bottom: 6 })
                     .onClick(() => {
                       Haptics.tap();
                       this.clearAiTtsConfig();
                     })
-                  Text(this.aiTtsHint.length > 0 ? this.aiTtsHint
-                    : (this.aiTtsDirty ? '有未保存的修改' : ''))
-                    .fontSize(11)
-                    .fontColor(this.aiTtsDirty ? '#E6A23C' : this.fgSub())
-                    .layoutWeight(1)
-                    .maxLines(2)
                 }.width('100%')
+                Text(this.aiTtsHint.length > 0 ? this.aiTtsHint
+                  : (this.aiTtsDirty ? '有未保存的修改' : ''))
+                  .fontSize(11)
+                  .fontColor(this.aiTtsDirty ? '#E6A23C' : this.fgSub())
+                  .width('100%')
+                  .maxLines(2)
 
                 Text('隐私：本功能不使用我们的服务器，也不收集任何信息。'
                   + '只有你手动打开上方开关后，正文才会发送到你自己填写的接口。'

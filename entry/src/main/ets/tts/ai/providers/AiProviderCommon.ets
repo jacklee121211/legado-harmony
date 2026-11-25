@@ -30,8 +30,20 @@ export function apiKeyHeader(cfg: AiTtsConfig, headerName: string): Record<strin
   return h;
 }
 
-/** 用户填的 baseUrl 优先，否则回落厂商默认地址 */
+/**
+ * 取这次请求该用的地址。
+ *
+ * ⚠️ 2026-11-25 硬守卫（真机/代码双证）：**固定端点服务商永远用厂商默认地址，忽略用户值**。
+ *  · 通义/火山的地址是**协议契约的一部分**（整条固定路径，模型靠 body/请求头），
+ *    用户值在这类服务商上没有任何语义；
+ *  · 旧实现"用户填了就用"⇒ 先给 OpenAI 兼容填了中转地址、再切通义，通义请求会被发到
+ *    那个中转主机上（4xx 还会命中"永久错误"直接停播）。这一层守卫保证即使 prefs/方案里
+ *    残留了脏地址，也不会打到错的地方。
+ */
 export function baseUrlOf(cfg: AiTtsConfig, meta: AiProviderMeta): string {
+  if (!meta.needsBaseUrl) {
+    return meta.defaultBaseUrl;
+  }
   const b: string = cfg.baseUrl.trim();
   return b.length > 0 ? b : meta.defaultBaseUrl;
 }

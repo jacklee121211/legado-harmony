@@ -120,6 +120,17 @@ export function aiProviderMetaOf(id: string): AiProviderMeta | null {
   return null;
 }
 
+/**
+ * 该服务商是不是**固定端点**（地址写死在厂商侧，用户不可改）。
+ * 通义 / 火山为 true；OpenAI 兼容 / MiniMax / MiMo 为 false。
+ * 用途：UI 决定地址框是「可编辑 + 恢复默认」还是「灰显只读」；取值层再由
+ * `baseUrlOf()` 守一道（即使 prefs/方案残留脏地址也不会打到错主机）。
+ */
+export function aiProviderIsFixedEndpoint(providerId: string): boolean {
+  const m: AiProviderMeta | null = aiProviderMetaOf(providerId);
+  return m !== null && !m.needsBaseUrl;
+}
+
 /** 配置是否可用（开关打开的前置条件） */
 export function aiConfigReady(cfg: AiTtsConfig): boolean {
   const meta: AiProviderMeta | null = aiProviderMetaOf(cfg.providerId);

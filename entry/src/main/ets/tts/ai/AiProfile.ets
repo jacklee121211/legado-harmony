@@ -11,6 +11,7 @@
  * 安全口径：**按用户决定，密钥明文存本地、不做加密、不上传**（见方案 §7.3）。
  */
 import { TtsPrefs } from '../TtsPrefs';
+import { aiProviderIsFixedEndpoint } from './AiTtsProviders';
 
 export interface AiProfile {
   id: string;
@@ -88,7 +89,8 @@ export function snapshotAiProfile(id: string, name: string, providerId: string,
     id: id,
     name: name,
     providerId: providerId,
-    baseUrl: baseUrl,
+    // 固定端点服务商不把地址写进方案（地址属于厂商契约，见 baseUrlOf 守卫）
+    baseUrl: aiProviderIsFixedEndpoint(providerId) ? '' : baseUrl,
     apiKey: apiKey,
     model: model,
     format: prefs.aiFormat,
@@ -105,7 +107,8 @@ export function snapshotAiProfile(id: string, name: string, providerId: string,
 /** 把方案写回设置（**只写 AI 段字段**，不触碰其它引擎） */
 export function applyAiProfile(prefs: TtsPrefs, p: AiProfile): void {
   prefs.aiProviderId = p.providerId;
-  prefs.aiTtsBaseUrl = p.baseUrl;
+  // 固定端点服务商：方案里即便残留了别的服务商的地址也不能用（有效值由厂商默认决定）
+  prefs.aiTtsBaseUrl = aiProviderIsFixedEndpoint(p.providerId) ? '' : p.baseUrl;
   prefs.aiTtsApiKey = p.apiKey;
   prefs.aiTtsModel = p.model;
   if (p.format.length > 0) {
