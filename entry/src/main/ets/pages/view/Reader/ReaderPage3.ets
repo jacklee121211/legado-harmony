@@ -134,7 +134,9 @@ import { buildChapterNodes } from '../../../tts/ChapterNodes';
 // ── EPUB 内媒体索引（v1，2026-11-25）──────────────────────────────────────────
 // ReaderKit 不渲染 `<audio>/<video>`（解析阶段丢弃）、动图只画首帧，且不提供"本章有没有
 // 媒体"的任何接口 ⇒ 只能自己扫章节 xhtml。取证与边界见 `MediaIndex` 文件头。
-import { MediaIndex, ChapterMedia } from '../../../common/media/MediaIndex';
+import { MediaIndex, ChapterMedia, MediaItem } from '../../../common/media/MediaIndex';
+import { MediaCache } from '../../../common/media/MediaCache';
+import { ReaderMediaPanel, ReaderMediaViewer } from './ReaderMediaPanel';
 // BookPageIndex 已删除：页码改为纯估算（方案 A，不扫全书）
 // ── 无动画阅读（2026-10-26 新增：阅读方式第四档）────────────────────────────
 // 与上下滚动是"一母同胞"：同一套自绘排版，只是把"连续行流"按页容量切开。
@@ -1126,6 +1128,17 @@ oAnimInitNode 配套） */
    * 边界：纯数据层，不参与排版、不进 ReaderKit 的坐标系；换书时在 `startPlay` 里重置。
    */
   private bookMedia: ChapterMedia[] = []
+  // ── 媒体体系 v1 的 UI 状态（2026-11-25）────────────────────────────────────
+  // 为什么用"页外 overlay"而不是改 dock/弹窗：ReaderKit 既无元素坐标也无链接点击回调
+  // （见 `MediaIndex` 头注释），正文里贴不了播放器；overlay 是唯一不碰排版与坐标的形态。
+  // 回退：把 `this.showMediaPanel/showMediaViewer` 恒置 false（或删掉 build 里那两段）即回到改造前。
+  @State showMediaPanel: boolean = false
+  @State showMediaViewer: boolean = false
+  /** 播放器入参（拆成基本类型，避免 @State 持有 class 实例） */
+  @State mediaViewerKind: number = 0
+  @State mediaViewerLabel: string = ''
+  @State mediaViewerUri: string = ''
+  @State mediaViewerPath: string = ''
   /**
    * 字体就绪代数（2026-10-20 新增）。
    *
@@ -9611,6 +9624,25 @@ oAnimInitNode 配套） */
                   })
               }
 
+              // ── 媒体入口（v1，2026-11-25）────────────────────────────────────
+              // 为什么要一个顶栏图标：ReaderKit 不渲染 `<audio>/<video>`、动图只画首帧，
+              //   正文里既没有可点的东西也没有坐标接口（取证见 `MediaIndex` 头注释）
+              //   ⇒ 只能给一个"书的层面"的入口，由面板按章全览。
+              // 只在**本书确实有媒体**时出现（`bookMedia` 由 `MediaIndex.build` 填充），
+              //   纯文字书完全看不到这个图标 ⇒ 不新增常驻视觉。
+              // 图标 `sys.symbol.play_circle` 已核对 `sysResource.js` 真源（125831173）。
+              if (this.bookMedia.length > 0) {
+                SymbolGlyph($r('sys.symbol.play_circle'))
+                  .fontSize(22)
+                  .fontColor([this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)'])
+                  .margin({ right: 12 })
+                  // 热区与防窥/书签同款 44×44（依据见下方防窥眼睛那处注释）
+                  .responseRegion({ x: -11, y: -11, width: 44, height: 44 })
+                  .onClick(() => {
+                    this.openMediaPanel()
+                  })
+              }
+
               // ── 防窥入口（2026-10-07 用户设计）：顶栏依次 防窥/书签 ──────────────
               // 睁眼 = 未开启，闭眼 = 已开启；**点击只切第 2 层（阅读防窥）**——
               // 2026-10-08 用户拍板：第 1 层防截屏/录屏只在设置页手动开，眼睛不碰它。
@@ -10031,6 +10063,51 @@ oAnimInitNode 配套） */
 
       // 下拉覆盖层（垫层 + 全局变暗 + 提示），见 `BookmarkPullHint()`
       this.BookmarkPullHint()
+
+      // ── 媒体体系 v1（2026-11-25）：全览面板 + 播放器 ────────────────────────
+      // 放在本 Stack 的最上层：面板/播放器必须能点（不能设 HitTestMode.None），
+      // 且**不进 ReaderKit 的排版与坐标系**（正文里贴播放器做不到，取证见 `MediaIndex`）。
+      // 回退：删掉这两段 if（或把两个 @State 恒置 false）⇒ 回到改造前，零残留。
+      if (this.showMediaPanel) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          // 遮罩：点空白处关闭（声明在面板之前 ⇒ z 序在下面，不挡面板自身的点击）
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('rgba(0,0,0,0.35)')
+            .onClick(() => {
+              this.showMediaPanel = false
+            })
+          ReaderMediaPanel({
+            chapters: this.bookMedia,
+            // 当前章：用与"恢复进度"同源的那个字段（`localBookDurChapterPos.resourceIndex`，
+            // 见本文件其它恢复链路），面板只拿它做高亮，不参与任何定位/写库。
+            currentSpine: this.bookData.localBookDurChapterPos?.resourceIndex ?? -1,
+            onClose: (): void => {
+              this.showMediaPanel = false
+            },
+            onPlay: (it: MediaItem): void => {
+              this.openMedia(it)
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      if (this.showMediaViewer) {
+        ReaderMediaViewer({
+          kind: this.mediaViewerKind,
+          label: this.mediaViewerLabel,
+          uri: this.mediaViewerUri,
+          filePath: this.mediaViewerPath,
+          onClose: (): void => {
+            this.closeMediaViewer()
+          }
+        })
+          .width('100%')
+          .height('100%')
+      }
     }
     .width('100%')
     .height('100%')
@@ -10614,6 +10691,57 @@ oAnimInitNode 配套） */
    * 关闭动作：关自己一律走 `this.readerCatalogDialog?.close()`；点章节由回调按
    *    **改造前的原始顺序**收尾（先跳转、后关窗）。
    */
+  // ══════════════════════════════════════════════════════════════════════════
+  // 媒体体系 v1（2026-11-25）：全览面板 + 播放器
+  // ══════════════════════════════════════════════════════════════════════════
+  /**
+   * 打开「本书媒体」面板。
+   *
+   * 数据来自 `MediaIndex.build`（进书时异步建好，按章分组）；本方法只读它，不触发扫描。
+   * 一本书确实没有媒体时不弹空面板，只给一句提示（避免"点了没反应"）。
+   */
+  openMediaPanel(): void {
+    if (this.bookMedia.length === 0) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: '这本书里没有动图、音频或视频' })
+      } catch (e) {
+        // 无 UI 上下文：忽略（与工程其它 toast 同口径）
+      }
+      return
+    }
+    Haptics.tap()
+    this.showMediaPanel = true
+  }
+
+  /** 面板里点某条媒体 ⇒ 取字节落盘（`MediaCache`）⇒ 打开播放器 */
+  async openMedia(item: MediaItem): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    const path: string = await MediaCache.ensure(
+      this.BookHandler, ctx, item.spineIndex, item.href, this.effectiveBookPath)
+    if (path.length === 0) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: '这段媒体读不出来（书内资源缺失）' })
+      } catch (e) {
+        // 忽略
+      }
+      return
+    }
+    this.showMediaPanel = false
+    this.mediaViewerKind = item.kind
+    this.mediaViewerLabel = item.label
+    this.mediaViewerPath = path
+    this.mediaViewerUri = MediaCache.uriOf(path)
+    this.showMediaViewer = true
+    hilog.info(0x0000, 'MediaPanel', 'open: kind=%{public}d label=%{public}s uri=%{public}s',
+      item.kind, item.label, this.mediaViewerUri)
+  }
+
+  closeMediaViewer(): void {
+    this.showMediaViewer = false
+    this.mediaViewerUri = ''
+    this.mediaViewerPath = ''
+  }
+
   openCatalogDialog(): void {
     this.readerCatalogDialog = new CustomDialogController({
       builder: ReaderCatalogDialog({
