@@ -1161,7 +1161,18 @@ oAnimInitNode 配套） */
    *
    * 边界：纯数据层，不参与排版、不进 ReaderKit 的坐标系；换书时在 `startPlay` 里重置。
    */
-  private bookMedia: ChapterMedia[] = []
+  /**
+   * 当前章的媒体（**只放当前章**，由 `scanChapterMedia()` 按章填充）。
+   *
+   * ⚠️⚠️ 必须是 `@State`，不能是普通成员（2026-11-26 真机抓到的真 bug）
+   *   ArkUI 只对 `@State`/`@Prop` 等**装饰过的**状态变量做脏检查并触发重渲染；
+   *   普通成员变量改了界面**不会刷新**。
+   *   旧实现写成 `private bookMedia` ⇒ 扫描确实跑成功了（真机日志：
+   *   `MediaIndex: ready: spine=4 items=1`），但右下角/顶栏图标**永远不出现**，
+   *   因为渲染条件 `bookMedia.length > 0` 虽然为真，界面却没有被要求重画。
+   *   之前"偶尔能显示"是因为翻页等操作碰巧触发了整页重建 —— 属于假象。
+   */
+  @State bookMedia: ChapterMedia[] = []
   /** 已扫描过的章号（`bookMedia` 只放当前章；同章不重复扫） */
   private mediaSpine: number = -1
   // ── 媒体体系 v1 的 UI 状态（2026-11-25）────────────────────────────────────
@@ -6628,6 +6639,14 @@ oAnimInitNode 配套） */
     }
     // 立刻记下"正在扫这一章"，避免同一章的多次 pageShow 触发多次扫描
     this.mediaSpine = spine;
+    // ★ 换章先清空（2026-11-26 用户实测要求：「没有素材就别显示图标，便于直观认知
+    //   哪一页有素材」）。旧实现在扫描**回来之后**才改 `bookMedia`，中间这段空窗里
+    //   右下角/顶栏图标还是**上一章**的 ⇒ 用户在新章看到的图标多半是残影，
+    //   点开才提示"本章没有动图、音频或视频"。
+    //   清空是同步的、O(1)（只是换数组引用），scanChapterMedia 本身是异步的，
+    //   所以"清空→扫描回来再填"不会闪烁：真的没有就一直空着，真的有一点完立刻出现。
+    //   ⚠️ 只在这一处清（单一通路）；`then` 分支里的赋值负责填。
+    this.bookMedia = [];
     void MediaIndex.scanChapter(handler, this.BookHandler, spine)
       .then((cm: ChapterMedia | null): void => {
         // ★ 护栏③：期间可能已换书/已销毁/已翻到别的章 ⇒ 结果作废
@@ -11989,6 +12008,22 @@ oAnimInitNode 配套） */
           spine, node, range.endNode, seg.spineIndex, seg.nodeIndex);
       }
     }
+    // 媒体（2026-11-26 补）：自绘档（滚动 / 无动画）的**按章扫描入口**。
+    //
+    // ── 为什么必须补在这里（用户实测抓到的真问题）
+    //   `scanChapterMedia()` 原先只挂在 `pageShow` 上，而 `pageShow` 在自绘档
+    //   **开头就 return 了**（见 `registerPageShow` 里 `selfDrawnModeOn()` 那段早退）。
+    //   后果有两面：
+    //     ① 从分页档切到滚动档后，`bookMedia` 停在**上一章**的媒体上
+    //        ⇒ 纯文字章照样显示右下角图标，点开才说"本章没有动图、音频或视频"
+    //        —— 用户原话：「没有的话就隐藏这个图标，便于直观认知哪一页有素材」；
+    //     ② 直接在滚动档进书，则**永远不扫描**，有素材的章也没有图标。
+    //   ⇒ 自绘档的位置权威更新点就是本方法，扫描挂在这里与分页档口径一致。
+    //
+    // ⚠️ 扫描器自带三道护栏（同章不重扫 / handler 身份校验 / 回来再验章号），
+    //   这里**每次**滚动事件调用是安全的：`mediaSpine === spine` 会立刻早退，
+    //   单章扫描实测 ≈6ms 且是异步，不会卡滚动。
+    this.scanChapterMedia(spine);
     // 应用接续（2026-10-24）：**每次**滚动事件都刷新接续态。
     // ⚠️ 不能挂在 `persistScrollProgress()` 里 —— 那个被 `SCROLL_PERSIST_GAP_MS`
     //   节流，快速滚动时接续会上报旧位置（真机日志 01:18:00 实证：上报成了章首）。
