@@ -159,8 +159,11 @@ def make_mp4() -> bytes:
     if ff:
         tmp = os.path.join(OUT_DIR, '_tmp_clip.mp4')
         try:
+            # ⚠️ 时长 3s → 15s（2026-11-26）：3 秒的片子自动播放瞬间就结束，
+            #   没法验证"倍速重建后是否从原位置续播"（播完再改倍速，续播无从观察）。
+            #   15 秒足够先 seek 到中段、再切倍速、再回读位置。
             subprocess.run([ff, '-y', '-f', 'lavfi', '-i',
-                            'testsrc=size=320x240:rate=15:duration=3',
+                            'testsrc=size=320x240:rate=15:duration=15',
                             '-pix_fmt', 'yuv420p', tmp],
                            check=True, capture_output=True)
             with open(tmp, 'rb') as f:

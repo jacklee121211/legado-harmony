@@ -299,7 +299,7 @@ export struct ReaderMediaViewer {
     try {
       p.setPlaybackRate(rate);
     } catch (e) {
-      hilog.warn(0x0000, TAG, 'setPlaybackRate(%{public}f) failed: %{public}s', rate,
+      hilog.warn(0x0000, TAG, 'setPlaybackRate(%{public}s) failed: %{public}s', rate.toFixed(2),
         e instanceof Error ? e.message : String(e));
     }
   }
@@ -336,8 +336,11 @@ export struct ReaderMediaViewer {
       // 记下当前位置（`onUpdate` 一直在写 `vPosSec`），重建后 seek 回去
       this.videoController = new VideoController();
       this.videoGen++;
-      hilog.info(0x0000, TAG, 'video rebuilt for rate=%{public}f gen=%{public}d pos=%{public}f',
-        next, this.videoGen, this.vPosSec);
+      // ⚠️ hilog **没有 `f` 格式符**（`@ohos.hilog.d.ts:34-37` 只列 `d/i`、`s`、`o/O`）：
+      //   写 `%{public}f` 会原样打出 `}f`（真机实测 `rate=}f gen=2 pos=}f`）。
+      //   小数一律转成 string 再走 `%{public}s`。
+      hilog.info(0x0000, TAG, 'video rebuilt for rate=%{public}s gen=%{public}d pos=%{public}s',
+        next.toFixed(2), this.videoGen, this.vPosSec.toFixed(2));
     }
   }
 
