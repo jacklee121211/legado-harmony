@@ -144,13 +144,31 @@ const INTERRUPT_SYNC_PLAYER_STATE: boolean = true;
  * ⇒ 没有任何一条路径会重建渲染器，协程永久停在 `await`。
  *
  * ── 修法 ────────────────────────────────────────────────────────────────────
- * 单次 `write()` 超过 `WRITE_STALL_MS` 未 settle（且不是"暂停/被中止"）⇒ 判停摆 ⇒
- * `release()` 旧渲染器 + 重建 + 从**本块开头**重播，最多 `WRITE_REBUILD_MAX` 次。
- * 代价：触发时本块会重头再播一遍（几秒重复），换来"永远不停"。
+ * 单次 `write()` 长时间未 settle ⇒ 先看**播放位置有没有前进**（见下），
+ * 只有位置也连续不动、且不是"暂停/被中止"才判停摆 ⇒
+ * `release()` 旧渲染器 + 重建 + **从本块未写出的位置继续**（`off` 不归零），最多 `WRITE_REBUILD_MAX` 次。
+ *
+ * ⚠️⚠️ 2026-11-26 真机修正（用户报"熄屏听书几乎 100% 一直重复一句"）──────────────
+ * 旧实现的两个错，恰好叠成"无限重复同一句"：
+ *  ① **判据错**：只看 write 有没有返回。熄屏后系统会把流切进低功耗 offload 通路，
+ *     并把 sink 缓冲放大到 **7000ms**（真机原文，`_dsh_shots/2026-11-25-tts-repeat/live.log`）：
+ *       `08:40:23.295 OffloadAudioRenderSink: [SetBufferSize] size:76800, sizeMs:200`
+ *       `08:40:32.646 OffloadAudioRenderSink: [SetBufferSize] size:2688000, sizeMs:7000`
+ *     缓冲 7 秒 ⇒ `write()` 阻塞远超 3 秒是**正常背压**，旧实现却判成停摆。
+ *  ② **重播错**：重建后 `off = 0` ⇒ 把整块**从头再播一遍**（实测块长可达 20 秒），
+ *     而重建又救不回系统侧的 sink ⇒ 3 秒一轮、无限重播 ⇒ 用户听到"同一句无限重复"。
+ * ⇒ 现在：位置在前进就继续等（低功耗下这是健康状态）；真停摆时**只补写没写进去的部分**。
+ *    官方口径（`power-assessment-2026-09-21.md` 引 `power-saving-for-playback`）：
+ *    「低功耗渲染器缓冲区：亮屏最大 1000ms；**熄屏最大 10000ms**」⇒ 3 秒判死从原理上就站不住。
  */
 const WRITE_WATCHDOG: boolean = true;
-/** 单次写入等待上限（毫秒）。取值依据：系统在静音后约 6 秒挂起长时任务 ⇒ 必须抢在它前面。 */
+/** 写入"观察窗"长度（毫秒）：每到这个窗口检查一次**播放位置**是否前进。 */
 const WRITE_STALL_MS: number = 3000;
+/**
+ * 连续多少个观察窗**位置都不动**才判停摆。
+ * 2 ⇒ 真停摆约 6 秒内被发现（仍快于系统挂起长时任务的 ~6 秒），而低功耗下位置一直在走 ⇒ 永不误判。
+ */
+const WRITE_STALL_FROZEN_CHECKS: number = 2;
 /** 单块最多重建几次（防御性上限；正常最多 1 次） */
 const WRITE_REBUILD_MAX: number = 2;
 /** 停摆专用错误文案（内部识别用，不外显给用户） */
@@ -315,6 +333,8 @@ export class PcmPlayer {
   private writeFailStreak: number = 0;
   /** T1-D2：是否已就"流已死"打过日志（避免刷屏） */
   private streamDeadLogged: boolean = false;
+  /** 「write 慢但位置在前进」这条日志的节流时间戳（低功耗 offload 下会频繁发生，别刷屏） */
+  private lastSlowWriteAt: number = 0;
   /** 音频打断（来电等）：由引擎决定如何响应 */
   onInterrupted: () => void = (): void => {};
   /** 系统**永久**停止音频流（`INTERRUPT_HINT_STOP`）；仅 INTERRUPT_FULL_HANDLING 开启时被调用 */
@@ -449,6 +469,12 @@ export class PcmPlayer {
 
   /**
    * 带超时的写入。`WRITE_WATCHDOG=false` 时退化为裸 `write()`（旧行为，逐字一致）。
+   *
+   * ⚠️ 判"停摆"看的是**播放位置**，不是 write 有没有返回（2026-11-26 真机修正）：
+   *    熄屏后低功耗 offload 缓冲可达 7000ms，write 正常阻塞好几秒；此时位置一直在前进
+   *    ⇒ 属于健康背压，必须继续等。只有"位置连续 WRITE_STALL_FROZEN_CHECKS 个窗口不动"
+   *    且"没在暂停"才判死。暂停期间位置本就静止 ⇒ 直接视为存活。
+   *
    * ⚠️ 即使超时，**仍然**给原始 Promise 挂了 then/catch ⇒ 它事后 settle 不会变成
    *    未处理的 rejection（重建渲染器后旧 write 迟早会 reject）。
    */
@@ -463,11 +489,40 @@ export class PcmPlayer {
     return new Promise<number>((resolve: (v: number) => void,
       reject: (e: Error) => void): void => {
       let settled: boolean = false;
-      const timer: number = setTimeout((): void => {
+      let lastFrame: number = -1;
+      let frozen: number = 0;
+      const timer: number = setInterval((): void => {
         if (settled) {
           return;
         }
+        // 暂停期间位置本就静止，不能算停摆（旧实现靠调用方 catch 里判 pausedFlag 兜底，
+        // 但那已经把错误抛出去了；这里直接放过，语义更干净）
+        if (this.pausedFlag) {
+          frozen = 0;
+          return;
+        }
+        const ts: audio.AudioTimestampInfo | null = this.readTs();
+        const frame: number = ts === null ? -1 : ts.framePos;
+        if (frame >= 0 && frame !== lastFrame) {
+          if (lastFrame >= 0 && Date.now() - this.lastSlowWriteAt > 10000) {
+            this.lastSlowWriteAt = Date.now();
+            hilog.info(DOMAIN, TAG,
+              'write slow but alive: frame=%{public}d frozenChecks=%{public}d (low-power sink, keep waiting)',
+              frame, frozen);
+          }
+          lastFrame = frame;
+          frozen = 0;
+          return;
+        }
+        if (frame >= 0) {
+          lastFrame = frame;
+        }
+        frozen++;
+        if (frozen < WRITE_STALL_FROZEN_CHECKS) {
+          return;
+        }
         settled = true;
+        clearInterval(timer);
         reject(new Error(STALL_MSG));
       }, WRITE_STALL_MS);
       r.write(buf).then((n: number): void => {
@@ -475,14 +530,14 @@ export class PcmPlayer {
           return;
         }
         settled = true;
-        clearTimeout(timer);
+        clearInterval(timer);
         resolve(n);
       }, (e: Error): void => {
         if (settled) {
           return;
         }
         settled = true;
-        clearTimeout(timer);
+        clearInterval(timer);
         reject(e);
       });
     });
@@ -626,7 +681,7 @@ export class PcmPlayer {
           continue;
         }
         const n = Math.min(bufSize, bytes - off);
-        // 写看门狗：带超时写入；停摆 ⇒ 重建渲染器 + 本块从头重播（见文件头）
+        // 写看门狗：带超时写入；**真停摆**才重建渲染器（判据见 writeGuarded：看播放位置，不看 write 返回）
         try {
           this.trackWrite(await this.writeGuarded(pcm.buffer.slice(off, off + n)));
         } catch (e) {
@@ -643,7 +698,8 @@ export class PcmPlayer {
           } catch (e2) {
             // 保持旧值
           }
-          off = 0;
+          // ⚠️ 2026-11-26：**不再 `off = 0`**。旧实现从块头重播 ⇒ 熄屏低功耗误判时
+          // 用户听到"同一句无限重复"（真机复现，见文件头）。现在只补写没写进去的部分。
           baseFrame = -1;   // 新渲染器：帧位基准作废
           lastFrame = -1;
           continue;
@@ -687,7 +743,7 @@ export class PcmPlayer {
       }
       const n = Math.min(bufSize, bytes - off);
       // Int16Array 底层 buffer 按 2 字节/样本，直接切 ArrayBuffer 写入
-      // 写看门狗：带超时写入；停摆 ⇒ 重建渲染器 + 本块从头重播（见文件头）
+      // 写看门狗：带超时写入；**真停摆**才重建（判据见 writeGuarded）；重建后从 off 续写，不重播
       try {
         this.trackWrite(await this.writeGuarded(pcm.buffer.slice(off, off + n)));
       } catch (e) {
@@ -704,7 +760,7 @@ export class PcmPlayer {
         } catch (e2) {
           // 保持旧值
         }
-        off = 0;
+        // ⚠️ 2026-11-26：不再 `off = 0`（理由同上面的写循环：避免整块重播造成"重复同一句"）
         continue;
       }
       pwWrites++;
