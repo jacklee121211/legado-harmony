@@ -19,9 +19,20 @@ export const APP_VERSION_FALLBACK: string = 'V3.2.2'
 /** 更新日志（默认只含**当前版本**一条；-MaxVersions 调大才有多条历史） */
 export const VERSION_LOGS: VersionEntry[] = [
   {
-    version: 'V3.2.2 ): 媒体缓存失效/播放器关闭回列表/全屏按钮被挤出屏幕',
+    version: 'V3.2.2 ): 播放器顶部让位状态栏（topInset 只声明没使用）',
     date: '2026-11-26',
     items: [
+      '用户原话：「gif播放组件的关闭在右上角，好难碰到，最少顶部一行不要直接压到',
+      '状态栏那一行，往下一点」。',
+      '根因：`@Prop topInset` 声明了、宿主也传了 `readerTopInset()`，',
+      '但 build() 里**一个 `this.topInset` 都没有** —— 只有一句"外层 Column 已经用',
+      'topInset 让位"的注释，实际没写。写注释不等于写了代码。',
+      '修法：外层 Column 的 padding 由 `{ bottom: 12 }` 改为',
+      '`{ top: this.topInset, bottom: 12 }`。',
+      '真机实测（MatePad Pro MRO-W00，density 2.25）：',
+      '改前 `Text [36,48,2665,88] "音频 · qwq.mp3"`  ← 压在状态栏',
+      '改后 `Text [36,135,2665,175] "音频 · qwq.mp3"` ← 下移 87px',
+      '87px ÷ 2.25 = 38.7vp ≈ `readerTopInset()` 在沉浸态冻结的 38.81vp，对得上。',
       '真机验证（MatePad Pro MRO-W00，API 26）抓到的三个真 bug，一次提交：',
       'MediaCache 缓存永不失效（最严重）',
       '· 现场：测试书换成**有效多帧 GIF** 后重导入，真机仍显示**旧的一帧黑图**',

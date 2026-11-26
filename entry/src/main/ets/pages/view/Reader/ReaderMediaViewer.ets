@@ -567,7 +567,10 @@ export struct ReaderMediaViewer {
 
   build() {
     Column() {
-      // ★ 顶部让位状态栏（用户要求「往下一点」）—— 由宿主传入，见 `topInset` 注释
+      // ★ 顶部让位状态栏（用户要求「往下一点，别压状态栏」）
+      //   `topInset` 由宿主传 `readerTopInset()`（见其 @Prop 注释：为什么不在这里自己读）。
+      //   ⚠️ 2026-11-26 真机修：这个 @Prop 原来**只声明没用**（build 里一个 `this.topInset`
+      //     都没有），标题行照样压在状态栏上 —— 写注释不等于写了代码。
       this.header()
 
       if (this.kind === MediaKind.GIF) {
@@ -657,8 +660,9 @@ export struct ReaderMediaViewer {
     }
     .width('100%')
     .height('100%')
-    // 底部让位导航条（与顶部同理，避免控制条被手势条压住）
-    .padding({ bottom: 12 })
+    // 顶部：让开状态栏（沉浸态下 `topInset` 是冻结的实测值 ≈38.81vp，见宿主 `readerTopInset`）
+    // 底部：让开导航条/手势条，避免控制条被压住
+    .padding({ top: this.topInset, bottom: 12 })
     .backgroundColor('#111111')
   }
 }
