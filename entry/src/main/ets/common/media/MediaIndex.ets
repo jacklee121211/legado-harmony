@@ -84,9 +84,20 @@ const AUDIO_EXT: string[] = ['.mp3', '.m4a', '.aac', '.ogg', '.oga', '.wav', '.f
 
 export class MediaIndex {
   /**
-   * 一键回退开关：false ⇒ 不扫、不返回任何条目（调用方行为与改造前完全一致）。
+   * 一键回退开关。
+   *
+   * ⚠️ 2026-11-26 **紧急关闭**（真机事故，不是性能优化）：
+   *   真实书 784 / 840 / 1217 章，本模块在 `startPlay` 里**逐章串行**调
+   *   `getSpineItemContent`，且全部跑在**主线程**（日志 pid==tid）。
+   *   实测每次开书主线程被占 **5057 / 5413 / 6009 / 6208 / 4178 ms**，
+   *   直接触发了系统的两次处置：
+   *     · `THREAD_BLOCK_6S` → AMS 杀进程（`kill_id:2000`，pid 49870，09:34:42.9）；
+   *     · ReaderKit `libbookparser.so` 在 zlib inflate 里 `SIGSEGV`（cppcrash，pid 36099，09:35:02）。
+   *   现场日志：`D:\Arkts\3.8.11\_dsh_shots\2026-11-25-ux-issue\hilog-live.log`。
+   *   ⇒ 在改成"按需/分片/可中断"之前，开关必须保持 false（媒体入口随之消失，
+   *     因为 `bookMedia` 恒为空；其余功能不受影响）。
    */
-  static readonly ENABLED: boolean = true;
+  static readonly ENABLED: boolean = false;
 
   /** 取小写扩展名（含点）：`a/b/C.MP3` → `.mp3`；无扩展名 → '' */
   static extOf(href: string): string {
