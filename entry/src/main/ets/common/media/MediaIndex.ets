@@ -84,20 +84,21 @@ const AUDIO_EXT: string[] = ['.mp3', '.m4a', '.aac', '.ogg', '.oga', '.wav', '.f
 
 export class MediaIndex {
   /**
-   * 一键回退开关。
+   * 一键回退开关：false ⇒ `scanChapter()` 立即返回空数组，调用方零改动、行为回到改造前。
    *
-   * ⚠️ 2026-11-26 **紧急关闭**（真机事故，不是性能优化）：
-   *   真实书 784 / 840 / 1217 章，本模块在 `startPlay` 里**逐章串行**调
-   *   `getSpineItemContent`，且全部跑在**主线程**（日志 pid==tid）。
-   *   实测每次开书主线程被占 **5057 / 5413 / 6009 / 6208 / 4178 ms**，
-   *   直接触发了系统的两次处置：
+   * ⚠️ 2026-11-26 事故与定案（**这一版已改成"单章扫描"，不再扫全书**）：
+   *   v1 的 `build()` 在 `startPlay` 里**逐章串行**扫全书，真实书 784 / 840 / 1217 章，
+   *   主线程被占 **5057 / 5413 / 6009 / 6208 / 4178 ms**（日志 pid==tid），后果：
    *     · `THREAD_BLOCK_6S` → AMS 杀进程（`kill_id:2000`，pid 49870，09:34:42.9）；
-   *     · ReaderKit `libbookparser.so` 在 zlib inflate 里 `SIGSEGV`（cppcrash，pid 36099，09:35:02）。
+   *     · 扫描中途切章 ⇒ `BookHandler` 被释放、循环仍在调 ⇒
+   *       ReaderKit `libbookparser.so` 在 zlib inflate 里 `SIGSEGV`（cppcrash，pid 36099）。
    *   现场日志：`D:\Arkts\3.8.11\_dsh_shots\2026-11-25-ux-issue\hilog-live.log`。
-   *   ⇒ 在改成"按需/分片/可中断"之前，开关必须保持 false（媒体入口随之消失，
-   *     因为 `bookMedia` 恒为空；其余功能不受影响）。
+   *   ⇒ 定案：**只扫当前章**（一次 `getSpineItemContent` ≈ 6ms，用户无感），
+   *     全书清单按用户明确表态「毫无意义、完全不重要」永久不做。
+   *   ⇒ 同时补上 v1 缺的那道护栏：**handler 身份校验**（见 `scanChapter` 注释），
+   *     防止"扫描中途 handler 被释放"再次把原生库搞崩。
    */
-  static readonly ENABLED: boolean = false;
+  static readonly ENABLED: boolean = true;
 
   /** 取小写扩展名（含点）：`a/b/C.MP3` → `.mp3`；无扩展名 → '' */
   static extOf(href: string): string {
@@ -162,8 +163,10 @@ export class MediaIndex {
    *   `<video src="…">`    —— 一律算视频
    *   `<source src="…">`   —— 按扩展名分类（`<audio>`/`<video>` 的备选源）
    *   `<embed src="…">` / `<object data="…">` —— epub2 兼容写法，按扩展名分类
+   *   `<a href="…">`       —— **仅当扩展名是音频/视频/动图**（2026-11-26 补，见 ⑤ 的注释）
    *
-   * ⚠️ 不处理 `<a href>`：那是链接不是媒体，且引擎里点了只会翻页（真机实测）。
+   * ⚠️ `<a>` 的守卫不能松：绝大多数 `<a>` 是章节跳转（`ch1.xhtml`/`#anchor`/`http://…`），
+   *   只认媒体扩展名，否则每章都会误报一堆"媒体"。
    */
   static scanHtml(html: string, spineIndex: number): MediaItem[] {
     const out: MediaItem[] = [];
@@ -240,90 +243,103 @@ export class MediaIndex {
         push(data, MediaKind.AUDIO);
       }
     }
-    return out;
-  }
-
-  /** 章标题：优先用目录名（按 resourceFile / 去锚点 href 对上），否则回落 spine href */
-  private static titleFor(spine: bookParser.SpineItem, catalogs: bookParser.CatalogItem[]): string {
-    const spineHref: string = spine.href;
-    const spinePath: string = spineHref.startsWith('/') ? spineHref.substring(1) : spineHref;
-    for (const c of catalogs) {
-      const rf: string | undefined = c.resourceFile;
-      if (rf !== undefined && rf.length > 0 && rf === spinePath) {
-        return c.catalogName;
+    // ⑤ <a href="…"> —— 媒体文件被做成"点这里播放"的链接（2026-11-26 用户要求补）
+    //
+    // 为什么之前**故意**不收、现在又收：
+    //   v1 的注释写着"不处理 `<a href>`：那是链接不是媒体，且引擎里点了只会翻页（真机实测）"。
+    //   那句话本身没错 —— **引擎**点了确实只会翻页。但用户要的是"我们自己的播放器"能识别到它：
+    //   用户原话：「我记得当时是一个备选方案，想要点击进行唤起播放，但是似乎点击没用，
+    //   但是可以进行支持…以后要是真遇到有这个的 epub 我们能支持肯定是最好。」
+    //   ⇒ 收到索引里，用户点顶栏图标就能播，不依赖引擎的链接行为。
+    //
+    // ⚠️ 只认**媒体扩展名**（音频/视频/动图）：`<a>` 绝大多数是章节跳转链接
+    //   （`ch1.xhtml`、`#anchor`、`http://…`），一律排除，否则每章都会误报一堆"媒体"。
+    //   这条守卫是本节的关键，改动前务必保留。
+    for (const tag of MediaIndex.allTags(html, /<a\b[^>]*>/i)) {
+      const href: string = MediaIndex.attrOf(tag, 'href');
+      if (href.length === 0) {
+        continue;
       }
-      const href: string | undefined = c.href;
-      if (href !== undefined && href.length > 0) {
-        const anchor: number = href.indexOf('#');
-        const bare: string = anchor >= 0 ? href.substring(0, anchor) : href;
-        const barePath: string = bare.startsWith('/') ? bare.substring(1) : bare;
-        if (barePath === spinePath && c.catalogName.length > 0) {
-          return c.catalogName;
-        }
+      // 外链/锚点直接跳过：不是书内资源，`getResourceContent` 也取不到
+      if (href.indexOf('://') >= 0 || href.startsWith('#') || href.startsWith('mailto:')) {
+        continue;
+      }
+      const ext: string = MediaIndex.extOf(href);
+      if (VIDEO_EXT.indexOf(ext) >= 0) {
+        push(href, MediaKind.VIDEO);
+      } else if (AUDIO_EXT.indexOf(ext) >= 0) {
+        push(href, MediaKind.AUDIO);
+      } else if (ANIM_IMG_EXT.indexOf(ext) >= 0) {
+        push(href, MediaKind.GIF);
       }
     }
-    return spinePath.length > 0 ? spinePath : ('spine#' + spine.index);
+    return out;
   }
 
   /**
-   * 扫整本书。**逐章串行**调 `getSpineItemContent`（解析器内部有缓存与线程模型，
-   * 并发调用未验证，先用串行，代价在真机日志里量出来）。
+   * 扫**一章**的媒体（v2 唯一入口；全书扫描已按用户决定永久移除）。
    *
-   * 返回：只含"有媒体"的章，按 spine 顺序。
+   * 为什么是单章：
+   *   · 真实书 784~1217 章，全书扫描实测 4.2~6.2 秒主线程占用 ⇒ 被系统杀进程（见 `ENABLED` 注释）；
+   *   · 用户明确表态：全书媒体清单「毫无意义，完全不重要」，当前章就够；
+   *   · 单次 `getSpineItemContent` 实测 ≈6ms（5 秒 / 784 章），用户完全无感。
+   *
+   * ── 护栏：handler 身份校验（v1 崩溃的直接修复）────────────────────────────
+   * 崩溃现场：扫描中途切章 ⇒ `BookHandler` 被释放 ⇒ 循环仍调它 ⇒
+   *   `getSpineItemContent failed: Book parser is not initialized.`（3ms 内 92 条）
+   *   ⇒ ReaderKit `libbookparser.so` 空指针 SIGSEGV。
+   * 修法：调用方传入"调用时刻的 handler 引用"，`await` 回来后在**写入结果前**比对
+   *   `handler === 当前 this.BookHandler`；不等则**直接放弃结果**（不写状态、不弹 UI）。
+   *   ⚠️ 这不是"防抖"，是防原生崩溃：比对必须发生在**使用任何结果之前**。
+   *
+   * @param handler 调用时刻的解析器引用（由调用方传入，用于身份校验）
+   * @param current 当前页持有的解析器（`this.BookHandler`），用于比对是否已换书/已释放
+   * @param spineIndex 要扫的章
+   *   ⚠️ 不再接收 `catalogs`：章名的**唯一真源**是阅读页的 `CatalogList`
+   *   （`durChapterTitle` 也从它取），这里算一遍会出现两套口径（v1 的教训）。
    */
-  static async build(handler: bookParser.BookParserHandler | null,
-    catalogs: bookParser.CatalogItem[]): Promise<ChapterMedia[]> {
-    const out: ChapterMedia[] = [];
-    if (!MediaIndex.ENABLED || handler === null) {
-      return out;
+  static async scanChapter(handler: bookParser.BookParserHandler | null,
+    current: bookParser.BookParserHandler | null,
+    spineIndex: number): Promise<ChapterMedia | null> {
+    if (!MediaIndex.ENABLED || handler === null || spineIndex < 0) {
+      return null;
     }
-    const t0: number = Date.now();
-    let spineCount: number = 0;
-    let itemCount: number = 0;
-    let failed: number = 0;
+    // 入口先比一次：调用瞬间就已经不是同一本书 ⇒ 连调用都不发（少一次原生往返）
+    if (handler !== current) {
+      return null;
+    }
+    let html: string = '';
     try {
-      const spines: bookParser.SpineItem[] = handler.getSpineList();
-      spineCount = spines.length;
-      for (let i = 0; i < spines.length; i++) {
-        let html: string = '';
-        try {
-          html = await handler.getSpineItemContent(i);
-        } catch (e) {
-          failed++;
-          hilog.warn(0x0000, TAG, 'spine=%{public}d getSpineItemContent failed: %{public}s',
-            i, e instanceof Error ? e.message : String(e));
-          continue;
-        }
-        const items: MediaItem[] = MediaIndex.scanHtml(html, i);
-        if (items.length === 0) {
-          continue;
-        }
-        const cm: ChapterMedia = new ChapterMedia();
-        cm.spineIndex = i;
-        cm.title = MediaIndex.titleFor(spines[i], catalogs);
-        cm.items = items;
-        out.push(cm);
-        itemCount += items.length;
-      }
+      html = await handler.getSpineItemContent(spineIndex);
     } catch (e) {
-      hilog.error(0x0000, TAG, 'build failed: %{public}s',
-        e instanceof Error ? e.message : String(e));
-      return out;
+      // 换书/切章导致 parser 失效：正常路径，只记一行 warn（v1 在这里打了 92 行并崩了）
+      hilog.warn(0x0000, TAG, 'spine=%{public}d skipped: %{public}s',
+        spineIndex, e instanceof Error ? e.message : String(e));
+      return null;
     }
-    const cost: number = Date.now() - t0;
-    hilog.info(0x0000, TAG,
-      'build: spines=%{public}d chaptersWithMedia=%{public}d items=%{public}d failed=%{public}d costMs=%{public}d',
-      spineCount, out.length, itemCount, failed, cost);
-    // 逐章明细（数量少，便于真机对照"面板里该出现几项"）
-    for (const cm of out) {
-      let detail: string = '';
-      for (const it of cm.items) {
-        detail += '[' + (it.kind === MediaKind.GIF ? 'gif' : (it.kind === MediaKind.AUDIO ? 'audio' : 'video'))
-          + ':' + it.href + ']';
-      }
-      hilog.info(0x0000, TAG, 'spine=%{public}d title=%{public}s %{public}s',
-        cm.spineIndex, cm.title, detail);
+    // ★★ 关键护栏：await 之后**再比一次**。不相等说明这期间换书/释放了，
+    //    结果属于上一本书，绝不能写进当前页（否则会串书，且可能已触发原生崩溃）。
+    if (handler !== current) {
+      hilog.info(0x0000, TAG, 'spine=%{public}d discarded: handler changed during await', spineIndex);
+      return null;
     }
-    return out;
+    const items: MediaItem[] = MediaIndex.scanHtml(html, spineIndex);
+    if (items.length === 0) {
+      return null;
+    }
+    const cm: ChapterMedia = new ChapterMedia();
+    cm.spineIndex = spineIndex;
+    // 章名不在这里算：全工程章名的**唯一真源**是阅读页的 `CatalogList`
+    // （`syncCatalogIndex` / `durChapterTitle` 都从它取）。这里留空，由调用方填，
+    // 避免出现"面板显示第 N 章、顶栏显示目录名"两套口径。
+    cm.title = '';
+    cm.items = items;
+    let detail: string = '';
+    for (const it of items) {
+      detail += '[' + (it.kind === MediaKind.GIF ? 'gif' : (it.kind === MediaKind.AUDIO ? 'audio' : 'video'))
+        + ':' + it.href + ']';
+    }
+    hilog.info(0x0000, TAG, 'chapter spine=%{public}d %{public}s', spineIndex, detail);
+    return cm;
   }
 }
