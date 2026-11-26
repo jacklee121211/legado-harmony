@@ -10859,10 +10859,24 @@ oAnimInitNode 配套） */
       item.kind, item.label, this.mediaViewerUri)
   }
 
+  /**
+   * 关闭播放器 ⇒ **回到媒体列表**（不是回阅读页）。
+   *
+   * 用户原话（2026-11-26）：「gif播放组件的关闭在右上角，好难碰到…然后支持点击关闭，
+   *   **关闭后返回到之前那个资源列表**」。
+   * ⚠️ 这里**必须把 `showMediaPanel` 重新置 true**：`openMedia()` 打开播放器前把面板关了
+   *   （避免两层叠着），如果关播放器时只置 `showMediaViewer=false`，用户会直接落回**阅读页**，
+   *   想再听一个就得重新点 FAB 一遍 —— 真机实测就是这个表现。
+   * 回阅读页的唯一入口是**面板自己的「关闭」**（`onClose` 只置 `showMediaPanel=false`）。
+   */
   closeMediaViewer(): void {
     this.showMediaViewer = false
     this.mediaViewerUri = ''
     this.mediaViewerPath = ''
+    // 回到列表：本章仍有媒体才重新打开面板（防"媒体在播放期间被清空"时弹一个空面板）
+    if (this.bookMedia.length > 0) {
+      this.showMediaPanel = true
+    }
   }
 
   openCatalogDialog(): void {

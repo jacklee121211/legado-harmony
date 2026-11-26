@@ -362,7 +362,15 @@ export struct ReaderMediaViewer {
     .padding({ left: 16, right: 8, top: 8, bottom: 8 })
   }
 
-  /** 倍速档位条（音频/视频共用） */
+  /**
+   * 倍速档位条（音频/视频共用）。
+   *
+   * ⚠️ **这里不设 `width('100%')`**（2026-11-26 真机修）：
+   *   视频控制条把「倍速条 + 全屏按钮」放在同一个 `Row` 里，倍速条一旦写死 100%，
+   *   全屏按钮就被挤到屏幕外 —— 真机布局 dump 里**根本找不到那个 Row**
+   *   （只剩关闭按钮 `Row [2683,18,2782,117]`），点了也没反应。
+   *   ⇒ 宽度交给调用方：音频用满宽，视频用 `layoutWeight(1)` 与全屏按钮分。
+   */
   @Builder
   rateBar() {
     Row({ space: 6 }) {
@@ -378,7 +386,6 @@ export struct ReaderMediaViewer {
           })
       }, (r: number) => 'rate' + r)
     }
-    .width('100%')
     .justifyContent(FlexAlign.Center)
     .padding({ top: 4, bottom: 4 })
   }
@@ -446,7 +453,12 @@ export struct ReaderMediaViewer {
       .width('100%')
       .justifyContent(FlexAlign.Center)
 
-      this.rateBar()
+      // 音频面板：倍速条独占一行、居中（`rateBar` 本身不带宽度，这里给满宽容器）
+      Row() {
+        this.rateBar()
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
     }
     .width('100%')
     .padding({ top: 10, bottom: 10 })
@@ -514,7 +526,14 @@ export struct ReaderMediaViewer {
       .padding({ left: 16, right: 16 })
 
       Row({ space: 10 }) {
-        this.rateBar()
+        // 倍速条与全屏按钮**共享这一行**：倍速条 `layoutWeight(1)` 让出右侧 44vp 给全屏
+        // （`rateBar` 自身不写宽度，见其注释 —— 2026-11-26 真机修"全屏按钮被挤出屏幕"）
+        Row() {
+          this.rateBar()
+        }
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+
         // 全屏：`requestFullscreen(true)` / `exitFullscreen()`（`video.d.ts:540/550`）
         Row() {
           SymbolGlyph(this.vFullscreen ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')

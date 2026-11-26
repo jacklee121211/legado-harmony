@@ -37,13 +37,47 @@ BOOK_AUTHOR = '喵阅测试'
 BOOK_UID = 'urn:uuid:' + str(uuid.uuid5(uuid.NAMESPACE_URL, 'miaoyue-media-probe'))
 
 
-# ── 1. 生成最小合法 GIF89a（3 帧，每帧 40x40 纯色）──────────────────────────
+# ── 1. 生成多帧 GIF89a（3 帧纯色循环）──────────────────────────────────────
 def make_gif() -> bytes:
     """
-    手写 GIF89a：3 帧循环动画，尺寸 40x40，每帧纯色 + 帧延迟。
+    多帧 GIF：**优先用 ffmpeg**，没有 ffmpeg 才回落手写单帧。
 
-    结构：Header + LSD + GCT + (GCE + ImageDescriptor + LZW数据) x N + Trailer
-    LZW 用最简的"不清表 + 逐像素字面量"编码（GIF 允许），不压缩。
+    ⚠️ 2026-11-26 教训（真机实测）：手写那版**只出 1 帧** —— `ffprobe` 实测
+    `nb_frames=1`，真机 ArkUI `Image` 直接显示**全黑**。根因是 LZW 位流编码错
+    （清表码/码长切换/块终止都没写对）。GIF 带压缩算法，不要手搓。
+    ⇒ 真机验证"动图会不会动"必须用**确实多帧**的样本，否则测的是假象。
+    """
+    import shutil
+    import subprocess
+    ff = shutil.which('ffmpeg')
+    if ff:
+        tmp = os.path.join(OUT_DIR, '_tmp_anim.gif')
+        try:
+            # 三段纯色拼接 → palettegen/paletteuse 出合法 GIF；-loop 0 = 无限循环
+            subprocess.run([
+                ff, '-y', '-loglevel', 'error',
+                '-f', 'lavfi', '-i', 'color=c=red:s=80x80:d=0.4',
+                '-f', 'lavfi', '-i', 'color=c=green:s=80x80:d=0.4',
+                '-f', 'lavfi', '-i', 'color=c=blue:s=80x80:d=0.4',
+                '-filter_complex',
+                '[0:v][1:v][2:v]concat=n=3:v=1:a=0,split[a][b];[a]palettegen[p];[b][p]paletteuse',
+                '-loop', '0', tmp
+            ], check=True, capture_output=True)
+            with open(tmp, 'rb') as f:
+                data = f.read()
+            os.remove(tmp)
+            print(f'  [gif] ffmpeg 生成成功，{len(data)} 字节')
+            return data
+        except Exception as e:
+            print(f'  [gif] ffmpeg 失败：{e}，回落手写单帧')
+    print('  [gif] 未找到 ffmpeg ⇒ 手写单帧兜底（真机可能全黑）')
+    return _make_gif_manual()
+
+
+def _make_gif_manual() -> bytes:
+    """
+    ⚠️ 兜底实现，**已知只出 1 帧**（2026-11-26 实测 ffprobe nb_frames=1、真机全黑）。
+    保留只为"没装 ffmpeg 时至少有个文件"，**不要用它验证动画**。
     """
     w, h = 40, 40
     out = bytearray()
@@ -246,7 +280,9 @@ def build():
         z.writestr('OEBPS/Video/clip.mp4', mp4)
 
     size = os.path.getsize(path)
-    print(f'\n✅ 生成完成：{path}  ({size} 字节)')
+    # ⚠️ 不要用 emoji：中文 Windows 控制台是 GBK，`✅` 会抛 UnicodeEncodeError
+    #   （虽然文件已写完，但脚本以非零码退出，容易被误判成"生成失败"）
+    print(f'\n[OK] 生成完成：{path}  ({size} 字节)')
     print(f'   章节 {len(CHAPTERS)} 章，gif {len(gif)}B / mp3 {len(mp3)}B / mp4 {len(mp4)}B')
     print('   预期：翻到第 N 章，顶栏应出现媒体图标，面板里应看到对应条目')
 
