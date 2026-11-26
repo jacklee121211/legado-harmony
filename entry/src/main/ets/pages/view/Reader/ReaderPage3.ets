@@ -322,6 +322,26 @@ const READER_BAR_HEIGHT: number = 60;
 const READER_BAR_BOTTOM_GAP: number = 10;
 
 // ══════════════════════════════════════════════════════════════════════════════
+// 媒体常驻图标（v2，2026-11-26 用户要求）
+// ══════════════════════════════════════════════════════════════════════════════
+/**
+ * 总开关：全屏阅读时右下角是否显示媒体常驻图标。
+ *
+ * 用户原话：「在全屏阅读下，整个页面没有其他按钮，但是如果是唤出了上边栏，
+ *   这个时候全屏的常驻图标需要隐藏，因为会与上边栏里面的资源图标重复」
+ *
+ * **一键回退**：改 false ⇒ 回到"只有唤出工具栏才看得到媒体入口"的旧行为，
+ * 无其它副作用（本段是纯叠加视图，不参与排版与状态机）。
+ */
+const MEDIA_FAB_ENABLED: boolean = true;
+/** 圆钮直径（vp）：与工程既有最小可点尺寸 44vp 同口径 */
+const MEDIA_FAB_SIZE_VP: number = 44;
+/** 距右侧留白（vp） */
+const MEDIA_FAB_SIDE_GAP: number = 16;
+/** 距底部安全区额外留白（vp）—— 让开手势条，避免点不到 */
+const MEDIA_FAB_BOTTOM_GAP: number = 72;
+
+// ══════════════════════════════════════════════════════════════════════════════
 // 阅读方式（2026-10-20 新增第三档：上下滚动）
 // ══════════════════════════════════════════════════════════════════════════════
 /**
@@ -10111,6 +10131,43 @@ oAnimInitNode 配套） */
 
       // 下拉覆盖层（垫层 + 全局变暗 + 提示），见 `BookmarkPullHint()`
       this.BookmarkPullHint()
+
+      // ── 媒体常驻图标（v2，2026-11-26 用户要求）────────────────────────────
+      // 用户原话：「在全屏阅读下，整个页面没有其他按钮，但是如果是唤出了上边栏，
+      //   这个时候全屏的常驻图标需要隐藏，因为会与上边栏里面的资源图标重复」
+      // ⇒ 两个入口、**互斥显示**：
+      //   · 全屏阅读（工具栏收起）⇒ 右下角常驻圆钮（本段）
+      //   · 唤出上边栏（`isShowSetting`）⇒ 顶栏那个图标（见 `ReaderHeaderBar` 一带），本段隐藏
+      //
+      // 为什么锚在**右下角**：
+      //   · 拇指自然落点，单手可达（左上/右上要倒手）；
+      //   · 右下角通常是正文末行的右侧留白区，压字概率最低；
+      //   · 横竖屏切换时"右下"的相对语义不变，不需要按方向重算坐标。
+      //
+      // 让位：`bottomRectHeight` 是导航条/手势条高度（本页既有口径，见 `barBottomMargin` 一带），
+      //   加 `MEDIA_FAB_BOTTOM_GAP` 保证不被手势条压住；右侧 `MEDIA_FAB_SIDE_GAP` 同理。
+      //
+      // 回退：`MEDIA_FAB_ENABLED` 置 false（或删掉本段 if）⇒ 回到"只有顶栏入口"的行为。
+      if (MEDIA_FAB_ENABLED && this.bookMedia.length > 0 && !this.isShowSetting
+        && !this.showMediaPanel && !this.showMediaViewer) {
+        Stack() {
+          SymbolGlyph($r('sys.symbol.play_circle'))
+            .fontSize(24)
+            .fontColor(['#FFFFFF'])
+        }
+        .width(MEDIA_FAB_SIZE_VP)
+        .height(MEDIA_FAB_SIZE_VP)
+        .borderRadius(MEDIA_FAB_SIZE_VP / 2)
+        // 半透明深底：正文有深浅两种主题，纯图标在浅底上会看不见
+        .backgroundColor('#66000000')
+        .position({
+          right: MEDIA_FAB_SIDE_GAP,
+          bottom: this.bottomRectHeight + MEDIA_FAB_BOTTOM_GAP
+        })
+        .onClick(() => {
+          this.openMediaPanel()
+        })
+      }
 
       // ── 媒体体系 v1（2026-11-25）：全览面板 + 播放器 ────────────────────────
       // 放在本 Stack 的最上层：面板/播放器必须能点（不能设 HitTestMode.None），
