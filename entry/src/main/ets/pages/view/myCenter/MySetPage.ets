@@ -30,6 +30,7 @@ import UiMotion, { runJellyClick } from '../../../common/utils/UiMotion'
 import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil'
 // ── 宫格列数（2026-10-23 多端适配新增）：手机以外设备可手动调整「一行显示几本」
 import ShelfPrefs from '../../../common/utils/ShelfPrefs'
+import FoldForm from '../../../common/utils/FoldForm'
 import { TestAccountDialog } from '../../../componets/myCenter/TestAccountDialog'
 import commonInputDialog from '../../../componets/common/commonInputDialog'
 import { PrivacyLock } from '../../../common/privacy/PrivacyLock'
@@ -192,13 +193,20 @@ export default struct MySetPage{
   @StorageProp('currentBreakpoint') currentBreakpoint: string = 'sm'
 
   /**
-   * 是否显示「一行显示书籍数」滑块 —— **仅手机以外的设备**。
+   * 是否显示「一行显示书籍数」滑块。
    *
    * 用户原话（2026-10-23）：「我们在手机以外的设备的设置页，布局这一区域可以增加
    *   一个调整滑块，手动调整一行显示的书籍数，也给用户一个自己定义的机会。」
+   *
+   * 2026-11-26 折叠屏：用户补充口径「折叠屏展开态也要出现」。
+   * 判定交给 `FoldForm.isLargeScreen()` —— 单一通路：
+   *   · 非手机（平板 / 2in1 / 未知）⇒ true（旧行为不变）；
+   *   · 手机形态但折叠屏**展开** ⇒ true（新增）。
+   * ⚠️ 折叠屏 `deviceType` 恒为 `phone`（官方 FAQ `faqs-arkui-340`），
+   *   所以只靠 `deviceType !== 'phone'` 永远看不到这个滑块 —— 这正是用户反馈的问题。
    */
   private showGridColumnsRow(): boolean {
-    return deviceInfo.deviceType !== 'phone'
+    return FoldForm.isLargeScreen(deviceInfo.deviceType)
   }
 
   /** 滑块当前应显示的列数：用户手动值优先，否则取自动档（跟随断点） */

@@ -24,6 +24,7 @@
 import { PreferencesUtil } from '@pura/harmony-utils';
 import CommonConstants from '../constants/CommonConstants';
 import { PrivacyStore } from '../privacy/PrivacyStore';
+import FoldForm from './FoldForm';
 
 /** 书架展示形态（列表 / 宫格） */
 export enum ExhibitMode {
@@ -85,6 +86,15 @@ export default class ShelfPrefs {
   private static readonly K_CHIP_ORDER: string = 'shelf_chip_order';
   /** 宫格一行显示几本（2026-10-23；0 = 自动跟随断点，见 autoColumns 注释） */
   private static readonly K_GRID_COLUMNS: string = 'shelf_grid_columns';
+  /**
+   * 折叠形态分档键前缀（2026-11-26）。
+   *
+   * 需求：「展开/折叠两份独立持久化互不影响」。
+   * 实际键 = `shelf_grid_columns_expanded` / `shelf_grid_columns_folded`；
+   * **非折叠设备继续用上面的原键**（`FoldForm.columnBucket()` 返回 `''`），
+   * ⇒ 平板/手机的历史值不丢、不需要迁移。
+   */
+  private static readonly K_GRID_COLUMNS_BUCKET_PREFIX: string = 'shelf_grid_columns_';
 
   /** 偏好文件与既有书籍数据同一个（见文件头说明） */
   private static readonly PREF_NAME: string = CommonConstants.PREFERENCES_BOOK_DATA_KEY;
@@ -174,13 +184,26 @@ export default class ShelfPrefs {
       return 0;
     }
     try {
-      const v = PreferencesUtil.getSync(ShelfPrefs.K_GRID_COLUMNS, 0, ShelfPrefs.PREF_NAME);
+      const v = PreferencesUtil.getSync(ShelfPrefs.columnsKey(),
+        0, ShelfPrefs.PREF_NAME);
       const n: number = typeof v === 'number' ? Math.round(v) : 0;
       return n <= 0 ? 0 : (n < ShelfPrefs.COLUMNS_MIN ? ShelfPrefs.COLUMNS_MIN
         : (n > ShelfPrefs.COLUMNS_MAX ? ShelfPrefs.COLUMNS_MAX : n));
     } catch (e) {
       return 0;
     }
+  }
+
+  /**
+   * 当前形态该读/写哪个列数键（2026-11-26）。
+   *
+   * · 非折叠设备（`columnBucket() === ''`）⇒ **原键** `shelf_grid_columns`（历史值零迁移）；
+   * · 折叠屏展开/折叠 ⇒ 各自独立键，互不影响。
+   */
+  private static columnsKey(): string {
+    const bucket: string = FoldForm.columnBucket();
+    return bucket.length === 0 ? ShelfPrefs.K_GRID_COLUMNS
+      : (ShelfPrefs.K_GRID_COLUMNS_BUCKET_PREFIX + bucket);
   }
 
   /** 写入用户手动设定的列数；传 `0` = 恢复自动（跟随断点） */
@@ -197,7 +220,7 @@ export default class ShelfPrefs {
       const raw: number = Math.round(n);
       const v: number = raw <= 0 ? 0 : (raw < ShelfPrefs.COLUMNS_MIN ? ShelfPrefs.COLUMNS_MIN
         : (raw > ShelfPrefs.COLUMNS_MAX ? ShelfPrefs.COLUMNS_MAX : raw));
-      PreferencesUtil.putSync(ShelfPrefs.K_GRID_COLUMNS, v, ShelfPrefs.PREF_NAME);
+      PreferencesUtil.putSync(ShelfPrefs.columnsKey(), v, ShelfPrefs.PREF_NAME);
       // 同步到 AppStorage：书架 `BookContent` 用 `@StorageProp` 订阅它 ⇒ 改完立即重排，
       // 不必等下次进书架（否则用户拖完滑块回书架还是旧列数）。
       AppStorage.setOrCreate(ShelfPrefs.KEY_GRID_COLUMNS_STORAGE, v);
@@ -207,10 +230,20 @@ export default class ShelfPrefs {
 
   /**
    * **最终列数**（书架唯一取值入口）。
+   *
+   * 2026-11-26 折叠屏：
+   *   · 折叠态 ⇒ **强制 3 列**（用户原话「折叠态固定手机默认 3 列」），
+   *     忽略用户手动值与断点 —— 折叠后可视区就是手机大小，多列会把封面压扁；
+   *   · 其它形态 ⇒ 原规则（手动值优先，否则跟随断点）。
+   *
    * @param userCols `@StorageProp` 里的用户值（0 = 自动）
    * @param bp 当前横向断点
    */
   static effectiveColumns(userCols: number, bp: string): number {
+    // 折叠态：固定手机默认 3 列（与 `autoColumns` 的 sm 基线同值，绝不回归）
+    if (FoldForm.isFolded()) {
+      return 3;
+    }
     if (userCols > 0) {
       return userCols;
     }

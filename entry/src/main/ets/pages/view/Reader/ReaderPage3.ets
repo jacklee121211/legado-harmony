@@ -154,6 +154,7 @@ import { ChapterRatio, percentToChapter, chapterToPercent, formatProgressPercent
 // 不自己判断形态；`true` 时按用户口径裁掉：听书 / 上一章下一章进度条 / 顶栏 / 设置 / 系统状态栏，
 // 保留：目录 / 书签 / 日间夜间自由 / 信息窗（顶部信息窗 + 底部 3 个 dock 图标）。
 import { KEY_OUTER_MINIMAL } from '../../../common/utils/OuterScreen';
+import FoldForm from '../../../common/utils/FoldForm';
 // 2026-11-06：外屏固定版式常量（字号/行距/留白），只在投影出口覆盖一次
 import { OuterStyle } from '../../../common/reader/OuterStyle';
 // 2026-11-06：折叠重建前的进度内存透传（真机日志：重建时磁盘值落后于内存）
@@ -632,8 +633,20 @@ export default struct ReaderPage3 {
    *
    * 回退：把 `deviceType === 'tablet'` 改回
    *       `deviceType === 'tablet' || deviceType === '2in1'` 即恢复 2in1 也锁方向。
+   *
+   * ── 2026-11-26 折叠屏（三折叠全展开）────────────────────────────────────
+   *   用户口径：横竖屏按钮 = `deviceType !== 'phone'` **或** 三折叠全展开。
+   *   ⚠️ 折叠屏 `deviceType` 恒为 `phone`（官方 FAQ `faqs-arkui-340`：「手机设备
+   *     （包括普通手机和折叠屏手机）的 DeviceTypes 接口均返回 phone」）
+   *     ⇒ 只加 deviceType 判定，三折叠永远看不到这个按钮。
+   *   ⇒ 追加 `FoldForm.isTrifoldFullyExpanded()`（= `FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED`
+   *     = 11，SDK `@ohos.display.d.ts:754`，@since 15）。
+   *
+   *   ⚠️【待验证】无折叠屏真机，本分支未实测。回退：`FoldForm.ENABLED = false`
+   *     ⇒ `isTrifoldFullyExpanded()` 恒 false，退回纯 `deviceType === 'tablet'`。
    */
-  private readonly useManualOrientation: boolean = deviceInfo.deviceType === 'tablet';
+  private readonly useManualOrientation: boolean = deviceInfo.deviceType === 'tablet'
+    || FoldForm.isTrifoldFullyExpanded();
   /** 当前是否横屏（切换按钮的图标与目标方向都依赖它） */
   @State readerLandscape: boolean = false;
   // ⚠️ 亮暗色重构（2026-09-23）：`colorMode` 从 `@StorageLink('colorMode')`（与系统深浅色
