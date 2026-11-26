@@ -136,7 +136,8 @@ import { buildChapterNodes } from '../../../tts/ChapterNodes';
 // 媒体"的任何接口 ⇒ 只能自己扫章节 xhtml。取证与边界见 `MediaIndex` 文件头。
 import { MediaIndex, ChapterMedia, MediaItem } from '../../../common/media/MediaIndex';
 import { MediaCache } from '../../../common/media/MediaCache';
-import { ReaderMediaPanel, ReaderMediaViewer } from './ReaderMediaPanel';
+import { ReaderMediaPanel } from './ReaderMediaPanel';
+import { ReaderMediaViewer } from './ReaderMediaViewer';
 // BookPageIndex 已删除：页码改为纯估算（方案 A，不扫全书）
 // ── 无动画阅读（2026-10-26 新增：阅读方式第四档）────────────────────────────
 // 与上下滚动是"一母同胞"：同一套自绘排版，只是把"连续行流"按页容量切开。
@@ -1128,6 +1129,8 @@ oAnimInitNode 配套） */
    * 边界：纯数据层，不参与排版、不进 ReaderKit 的坐标系；换书时在 `startPlay` 里重置。
    */
   private bookMedia: ChapterMedia[] = []
+  /** 已扫描过的章号（`bookMedia` 只放当前章；同章不重复扫） */
+  private mediaSpine: number = -1
   // ── 媒体体系 v1 的 UI 状态（2026-11-25）────────────────────────────────────
   // 为什么用"页外 overlay"而不是改 dock/弹窗：ReaderKit 既无元素坐标也无链接点击回调
   // （见 `MediaIndex` 头注释），正文里贴不了播放器；overlay 是唯一不碰排版与坐标的形态。
@@ -5767,20 +5770,14 @@ oAnimInitNode 配套） */
       }
       const catalogs: bookParser.CatalogItem[] = this.BookHandler?.getCatalogList() || [];
       this.CatalogList.pushAllData(catalogs); //获取目录列表
-      // ── 媒体索引（v1，2026-11-25）────────────────────────────────────────────
-      // 引擎不出"本章有没有媒体"这类信息，只能自己扫章节 xhtml（背景见 `MediaIndex`）。
-      // 三条约束：① **异步**，不阻塞首屏排版；② 结果只落 `bookMedia`，v1 第一步不改 UI；
-      //          ③ `MediaIndex.ENABLED = false` ⇒ 返回空数组，一键回退。
+      // ── 媒体索引（v2，2026-11-26 事故后重做）────────────────────────────────
+      // ⚠️ 这里**不再扫全书**。v1 在这里 `void MediaIndex.build(...)` 逐章串行扫 784~1217 章，
+      //    主线程被占 4.2~6.2 秒 ⇒ `THREAD_BLOCK_6S` 被 AMS 杀进程，中途切章还把
+      //    ReaderKit `libbookparser.so` 搞出 SIGSEGV。现场日志见
+      //    `_dsh_shots\2026-11-25-ux-issue\hilog-live.log`。
+      // 现在：**当前章由 `pageShow` 驱动按需扫**（见 `scanChapterMedia()`），开书零开销。
       this.bookMedia = [];
-      void MediaIndex.build(this.BookHandler, catalogs).then((list: ChapterMedia[]): void => {
-        if (this.disposed) {
-          return;
-        }
-        this.bookMedia = list;
-        hilog.info(0x0000, 'MediaIndex', 'ready: chaptersWithMedia=%{public}d', this.bookMedia.length);
-      }).catch((e: Error): void => {
-        hilog.warn(0x0000, 'MediaIndex', 'build rejected: %{public}s', e.message);
-      });
+      this.mediaSpine = -1;
       // 单源目录（M3，2026-10-05）：把手机端目录**标题**发布成快照，供电脑端 `GET /toc` 用。
       // 电脑端拿这份标题列表，在**与 /book 完全同一串解码文本**上按顺序定位 ⇒ 两端章号/百分比
       // 首次真正对齐（旧实现各切各的，只能靠 12~20 字模糊匹配）。字符偏移由服务端算（见
@@ -6573,6 +6570,53 @@ oAnimInitNode 配套） */
     }
   }
 
+  /**
+   * 扫**当前章**的媒体（v2，2026-11-26 事故后重做）。
+   *
+   * ── 为什么只扫当前章（不是优化，是事故修复）
+   * v1 扫全书：真实书 784~1217 章、主线程占 4.2~6.2 秒 ⇒ 系统判 `THREAD_BLOCK_6S`
+   * 直接杀进程；中途切章还让 ReaderKit `libbookparser.so` 空指针崩溃。
+   * 单章一次 `getSpineItemContent` 实测 ≈6ms（5 秒/784 章），完全无感。
+   * 用户明确表态：全书清单「毫无意义，完全不重要」⇒ 永久不做。
+   *
+   * ── 三条护栏
+   * ① **同章不重扫**：`mediaSpine === spine` 直接返回（翻页回来不重复扫）；
+   * ② **handler 身份校验**：把调用时刻的 handler 与当前 `BookHandler` 一起传给
+   *    `MediaIndex.scanChapter`，`await` 回来不等则丢弃（v1 崩溃的直接修复）；
+   * ③ **写状态前再验一次** `disposed` 与 `mediaSpine`，防止"慢扫描回来后覆盖新章"。
+   */
+  private scanChapterMedia(spine: number): void {
+    if (this.disposed || spine < 0 || spine === this.mediaSpine) {
+      return;
+    }
+    const handler: bookParser.BookParserHandler | null = this.BookHandler;
+    if (handler === null) {
+      return;
+    }
+    // 立刻记下"正在扫这一章"，避免同一章的多次 pageShow 触发多次扫描
+    this.mediaSpine = spine;
+    void MediaIndex.scanChapter(handler, this.BookHandler, spine)
+      .then((cm: ChapterMedia | null): void => {
+        // ★ 护栏③：期间可能已换书/已销毁/已翻到别的章 ⇒ 结果作废
+        if (this.disposed || this.BookHandler !== handler || this.mediaSpine !== spine) {
+          return;
+        }
+        if (cm === null) {
+          // 本章没有媒体：清空，入口图标随之消失
+          this.bookMedia = [];
+          return;
+        }
+        // 章名走**唯一真源** `CatalogList`（与顶栏 `durChapterTitle` 同口径）
+        cm.title = this.CatalogList.getData(this.bookData.durChapterIndex)?.catalogName ?? ('第 ' + (spine + 1) + ' 章');
+        this.bookMedia = [cm];
+        hilog.info(0x0000, 'MediaIndex', 'ready: spine=%{public}d items=%{public}d',
+          spine, cm.items.length);
+      })
+      .catch((e: Error): void => {
+        hilog.warn(0x0000, 'MediaIndex', 'scanChapter rejected: %{public}s', e.message);
+      });
+  }
+
   private registerPageShow(): void {
     this.readerComponentController.on('pageShow', (data: readerCore.PageDataInfo): void => {
       // ── 自绘层（滚动 / 无动画）：**忽略引擎的页**（2026-10-20，2026-10-26 扩档）──
@@ -6588,6 +6632,10 @@ oAnimInitNode 配套） */
         return;
       }
       this.bookData.localBookDurChapterPos = data;
+      // 媒体（v2）：按当前章**按需扫**，同章只扫一次（护栏见 `scanChapterMedia`）。
+      // 放在这里而不是 `startPlay`：① 章号是引擎排完版给出的真值，不是我们猜的；
+      // ② 首屏排版早已完成，6ms 的单章扫描不影响任何感知。
+      this.scanChapterMedia(data.resourceIndex);
       // ★ 进度内存透传同步（2026-11-06 审计补）：分页档的**位置权威更新点**。
       //   内存快照原来只在形态切换沿写（onOuterMinimalChanged），切换后继续读的
       //   部分不在内存里 ⇒「切换 → 继续读 → 退出 → 5min 内重进」会用旧内存顶掉
@@ -9624,12 +9672,12 @@ oAnimInitNode 配套） */
                   })
               }
 
-              // ── 媒体入口（v1，2026-11-25）────────────────────────────────────
-              // 为什么要一个顶栏图标：ReaderKit 不渲染 `<audio>/<video>`、动图只画首帧，
+              // ── 媒体入口（v2，2026-11-26 事故后重做）─────────────────────────
+              // 为什么一个顶栏图标：ReaderKit 不渲染 `<audio>/<video>`、动图只画首帧，
               //   正文里既没有可点的东西也没有坐标接口（取证见 `MediaIndex` 头注释）
-              //   ⇒ 只能给一个"书的层面"的入口，由面板按章全览。
-              // 只在**本书确实有媒体**时出现（`bookMedia` 由 `MediaIndex.build` 填充），
-              //   纯文字书完全看不到这个图标 ⇒ 不新增常驻视觉。
+              //   ⇒ 只能给一个章级入口。
+              // ★ 只显示**本章有媒体**时（`bookMedia` 由 `scanChapterMedia` 按章填充），
+              //   所以"翻到有媒体的那一章，图标才出现"，纯文字章完全看不到 ⇒ 零常驻视觉。
               // 图标 `sys.symbol.play_circle` 已核对 `sysResource.js` 真源（125831173）。
               if (this.bookMedia.length > 0) {
                 SymbolGlyph($r('sys.symbol.play_circle'))
@@ -10101,6 +10149,10 @@ oAnimInitNode 配套） */
           label: this.mediaViewerLabel,
           uri: this.mediaViewerUri,
           filePath: this.mediaViewerPath,
+          // 顶部让位状态栏（用户要求「往下一点，别压状态栏」）。
+          // 复用本页**唯一**的顶部安全区口径 `readerTopInset()`（沉浸态冻结值的完整说明见
+          // `PdfViewerPage.ets:568-581`），不要在播放器内部自己读 AppStorage。
+          topInset: this.readerTopInset(),
           onClose: (): void => {
             this.closeMediaViewer()
           }
@@ -10692,18 +10744,19 @@ oAnimInitNode 配套） */
    *    **改造前的原始顺序**收尾（先跳转、后关窗）。
    */
   // ══════════════════════════════════════════════════════════════════════════
-  // 媒体体系 v1（2026-11-25）：全览面板 + 播放器
+  // 媒体体系 v2（2026-11-26 事故后重做）：**当前章**面板 + 播放器
   // ══════════════════════════════════════════════════════════════════════════
   /**
-   * 打开「本书媒体」面板。
+   * 打开「本章媒体」面板。
    *
-   * 数据来自 `MediaIndex.build`（进书时异步建好，按章分组）；本方法只读它，不触发扫描。
-   * 一本书确实没有媒体时不弹空面板，只给一句提示（避免"点了没反应"）。
+   * 数据来自 `scanChapterMedia()`（翻页时按需扫当前章，见其注释）；本方法只读不扫。
+   * 本章没有媒体时**图标根本不会显示**（`bookMedia.length === 0`），所以这里的
+   * toast 只是"扫描还没回来就被点了"的兜底，正常路径用户碰不到。
    */
   openMediaPanel(): void {
     if (this.bookMedia.length === 0) {
       try {
-        this.getUIContext().getPromptAction().showToast({ message: '这本书里没有动图、音频或视频' })
+        this.getUIContext().getPromptAction().showToast({ message: '本章没有动图、音频或视频' })
       } catch (e) {
         // 无 UI 上下文：忽略（与工程其它 toast 同口径）
       }
