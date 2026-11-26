@@ -115,7 +115,15 @@ export struct ReaderMediaViewer {
    * 视频节点重建计数器。
    *
    * `VideoOptions.currentProgressRate` 是**构造参数**（`video.d.ts:380`），改它不会生效，
-   * 必须让 `Video` 节点整个重建。用 `if` + 这个计数当 key 切换即可。
+   * 必须让 `Video` 节点整个重建。
+   *
+   * ⚠️⚠️ 2026-11-26 真机实测：**`.id()` 不会触发重建**！
+   *   旧实现用 `.id('mediaVideo' + this.videoGen)`，点 2x 后日志里
+   *   `AceVideo: Video[1920] source is null or the source has not changed`
+   *   —— 节点号一直是 1920，视频根本没重建 ⇒ **倍速实际没生效**。
+   *   （`.id()` 只是组件标识，用于 `inspector`/`animateTo` 定位，不参与重建判定。）
+   *
+   * 正解：用 `ForEach` 单元素数组 + **key 里含 `videoGen`**，key 一变 ArkUI 就销毁重建。
    */
   @State videoGen: number = 0;
   /** 视频进度（秒） */
@@ -128,6 +136,13 @@ export struct ReaderMediaViewer {
 
   private player: media.AVPlayer | null = null;
   private audioFile: fs.File | null = null;
+  /**
+   * 视频控制器。
+   *
+   * ⚠️ **不能是 `readonly`/常量**：视频因倍速重建时，旧 `Video` 已销毁，
+   *   沿用它的 controller 会指向已释放的播放器 ⇒ 全屏/跳转全部失效。
+   *   ⇒ `applyRate()` 里**连同 VideoController 一起换新**，与 `videoGen` 同步。
+   */
   private videoController: VideoController = new VideoController();
 
   aboutToAppear(): void {
@@ -297,9 +312,10 @@ export struct ReaderMediaViewer {
    * 切换倍速。
    *
    * 两条完全不同的路径（这是本文件最容易改错的地方）：
-   * · **音频**：`AVPlayer.setSpeed(n)` 直接生效，无需重建；
-   * · **视频**：`currentProgressRate` 是构造参数 ⇒ 必须重建 `Video` 节点
-   *   （`videoGen++` 让 `if` 分支换一个 key）。
+   * · **音频**：`AVPlayer.setPlaybackRate(n)` 直接生效，无需重建；
+   * · **视频**：`currentProgressRate` 是构造参数 ⇒ 必须重建 `Video` 节点。
+   *   ⚠️ 重建靠 `videoGen++`（`ForEach` 的 key 变化），**不是** `.id()`（见该字段注释）；
+   *   同时 `videoController` 也要换新（旧的控制已销毁的播放器）。
    *
    * ⚠️ 重建会丢掉当前播放位置 ⇒ 重建后从 `vPosSec` 续播（`onPrepared` 里 seek 回去）。
    */
@@ -317,8 +333,11 @@ export struct ReaderMediaViewer {
       return;
     }
     if (this.kind === MediaKind.VIDEO) {
-      // 记下当前位置，重建后 seek 回去（否则倍速一改就跳回开头）
+      // 记下当前位置（`onUpdate` 一直在写 `vPosSec`），重建后 seek 回去
+      this.videoController = new VideoController();
       this.videoGen++;
+      hilog.info(0x0000, TAG, 'video rebuilt for rate=%{public}f gen=%{public}d pos=%{public}f',
+        next, this.videoGen, this.vPosSec);
     }
   }
 
@@ -605,49 +624,53 @@ export struct ReaderMediaViewer {
 
         this.audioControls()
       } else {
-        // 视频：`currentProgressRate` 是构造参数 ⇒ 倍速变化靠 `videoGen` 换 key 重建
-        Video({
-          src: this.uri,
-          controller: this.videoController,
-          currentProgressRate: this.rate
-        })
-          .autoPlay(true)
-          .controls(false) // 关掉系统控制条，用我们自己的（用户嫌系统组件 low）
-          .objectFit(ImageFit.Contain)
-          .layoutWeight(1)
-          .width('100%')
-          .onPrepared((info: PreparedInfo) => {
-            // duration 单位：秒（`video.d.ts:229`）
-            this.vDurSec = info.duration > 0 ? info.duration : 0;
-            this.status = '';
-            try {
-              this.videoController.start();
-            } catch (e) {
-              // autoPlay 已兜底
-            }
-            // 倍速重建后从原位置续播（见 `applyRate`）
-            if (this.vPosSec > 0.5) {
+        // 视频：`currentProgressRate` 是构造参数 ⇒ 倍速变化必须**重建节点**。
+        // ⚠️ 用 `ForEach` + key 含 `videoGen` 才能真重建；`.id()` 不行（实测节点号不变）。
+        //   key 一变 ⇒ ArkUI 销毁旧 Video、建新 Video ⇒ 新构造参数（新倍速）才生效。
+        ForEach([this.videoGen], (gen: number) => {
+          Video({
+            src: this.uri,
+            controller: this.videoController,
+            currentProgressRate: this.rate
+          })
+            .autoPlay(true)
+            .controls(false) // 关掉系统控制条，用我们自己的（用户嫌系统组件 low）
+            .objectFit(ImageFit.Contain)
+            .layoutWeight(1)
+            .width('100%')
+            .onPrepared((info: PreparedInfo) => {
+              // duration 单位：秒（`video.d.ts:229`）
+              this.vDurSec = info.duration > 0 ? info.duration : 0;
+              this.status = '';
               try {
-                this.videoController.setCurrentTime(this.vPosSec);
+                this.videoController.start();
               } catch (e) {
-                // 忽略：续播失败最多从头开始
+                // autoPlay 已兜底
               }
-            }
-          })
-          .onUpdate((info: PlaybackInfo) => {
-            // time 单位：秒（`video.d.ts:258`）
-            if (!this.vSeeking) {
-              this.vPosSec = info.time;
-            }
-          })
-          .onStart(() => {
-            this.status = '';
-          })
-          .onError(() => {
-            this.status = '视频播放失败（格式或解码不支持）';
-          })
-          // key 变化强制重建（`currentProgressRate` 不是响应式属性）
-          .id('mediaVideo' + this.videoGen)
+              // 倍速重建后从原位置续播（见 `applyRate`）
+              if (this.vPosSec > 0.5) {
+                try {
+                  this.videoController.setCurrentTime(this.vPosSec);
+                } catch (e) {
+                  // 忽略：续播失败最多从头开始
+                }
+              }
+            })
+            .onUpdate((info: PlaybackInfo) => {
+              // time 单位：秒（`video.d.ts:258`）
+              if (!this.vSeeking) {
+                this.vPosSec = info.time;
+              }
+            })
+            .onStart(() => {
+              this.status = '';
+            })
+            .onError(() => {
+              this.status = '视频播放失败（格式或解码不支持）';
+            })
+            // 只是给每次重建一个可辨识的标识（重建靠 ForEach key，不靠 .id()）
+            .id('mediaVideo' + gen)
+        }, (gen: number) => 'mediaVideo' + gen)
 
         if (this.status.length > 0) {
           Text(this.status)

@@ -19,9 +19,27 @@ export const APP_VERSION_FALLBACK: string = 'V3.2.2'
 /** 更新日志（默认只含**当前版本**一条；-MaxVersions 调大才有多条历史） */
 export const VERSION_LOGS: VersionEntry[] = [
   {
-    version: 'V3.2.2 ): 播放器顶部让位状态栏（topInset 只声明没使用）',
+    version: 'V3.2.2 ): 视频倍速实际不生效（.id() 不触发重建）',
     date: '2026-11-26',
     items: [
+      '用户要求：「视频…最好有横竖屏切换、倍速之类的」，目标是"避免重建导致的状态丢失"。',
+      '真机实测抓到的真 bug：',
+      '点 2x 后日志 `AceVideo: Video[1920] source is null or the source has not changed`',
+      '—— 节点号一直是 1920，**视频根本没重建** ⇒ 倍速没生效。',
+      '根因：用 `.id(\'mediaVideo\' + this.videoGen)` 想强制重建，但 `.id()` 只是组件标识',
+      '（给 inspector / animateTo 定位用），**不参与重建判定**。',
+      '`VideoOptions.currentProgressRate` 又是构造参数（`video.d.ts:380`），',
+      '不重建就永远用旧值。',
+      '修法（两处必须同时改）：',
+      '`Video` 包进 `ForEach([this.videoGen], …, (gen) => \'mediaVideo\' + gen)`',
+      'key 变化 ⇒ ArkUI 销毁旧节点、建新节点 ⇒ 新构造参数生效。',
+      '`applyRate()` 里**连 `VideoController` 一起换新**：',
+      '旧 Video 已销毁，沿用它的 controller 指向已释放播放器 ⇒ 全屏/跳转全失效。',
+      '修后真机日志（MatePad Pro MRO-W00）：',
+      '`AceVideo: Video[648] duration: 3, loop: 0, muted: 0, Speed: 2.000000`',
+      '← 节点号由 1920 变 648（确实重建），且 `Speed: 2.0`（倍速真的生效）。',
+      '重建会丢位置 ⇒ 沿用既有兜底：`onPrepared` 里 `setCurrentTime(this.vPosSec)` 续播',
+      '（`vPosSec` 由 `onUpdate` 持续写，未改动）。',
       '用户原话：「gif播放组件的关闭在右上角，好难碰到，最少顶部一行不要直接压到',
       '状态栏那一行，往下一点」。',
       '根因：`@Prop topInset` 声明了、宿主也传了 `readerTopInset()`，',
