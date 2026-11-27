@@ -639,14 +639,27 @@ export default struct ReaderPage3 {
    *   ⚠️ 折叠屏 `deviceType` 恒为 `phone`（官方 FAQ `faqs-arkui-340`：「手机设备
    *     （包括普通手机和折叠屏手机）的 DeviceTypes 接口均返回 phone」）
    *     ⇒ 只加 deviceType 判定，三折叠永远看不到这个按钮。
-   *   ⇒ 追加 `FoldForm.isTrifoldFullyExpanded()`（= `FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED`
-   *     = 11，SDK `@ohos.display.d.ts:754`，@since 15）。
    *
-   *   ⚠️【待验证】无折叠屏真机，本分支未实测。回退：`FoldForm.ENABLED = false`
-   *     ⇒ `isTrifoldFullyExpanded()` 恒 false，退回纯 `deviceType === 'tablet'`。
+   * ── 2026-11-27 重做：按"单屏/双屏/三屏"三档形态判定 ────────────────────────
+   *   用户追认的完整口径（原话见 `FoldForm` 头注释）：
+   *     · 单屏 —— **没有**横竖屏按钮；
+   *     · 双屏 —— 除 **PuraX Max** 外都没有；
+   *     · 三屏 —— **有**（对齐平板）。
+   *   ⇒ 判定统一收口到 `FoldForm.hasOrientationButton()`（单一通路），
+   *     本文件不再自己拼 deviceType / foldStatus 的组合条件。
+   *
+   * ⚠️ 2026-11-27 修：这里原来是 `private readonly useManualOrientation`（实例化时
+   *   求值一次）。折叠屏的形态会在**页面存活期间**变化（开合设备），readonly 字段
+   *   永远停在进页那一刻的值 ⇒ 展开/折起后按钮不跟着变。
+   *   改成方法后每次求值都读当前形态。回退：`FoldForm.ENABLED = false`
+   *   ⇒ 退回纯 `deviceType === 'tablet'`（与改版前一致）。
    */
-  private readonly useManualOrientation: boolean = deviceInfo.deviceType === 'tablet'
-    || FoldForm.isTrifoldFullyExpanded();
+  private useManualOrientation(): boolean {
+    // 窗口尺寸用于 PuraX Max 的宽高比识别（见 FoldForm.PURAX_MAX_RATIO）
+    const w: number = this.windowWidth > 0 ? this.windowWidth : this.settingState.viewPortWidth;
+    const h: number = this.windowHeight > 0 ? this.windowHeight : this.settingState.viewPortHeight;
+    return FoldForm.hasOrientationButton(deviceInfo.deviceType, w, h);
+  }
   /** 当前是否横屏（切换按钮的图标与目标方向都依赖它） */
   @State readerLandscape: boolean = false;
   // ⚠️ 亮暗色重构（2026-09-23）：`colorMode` 从 `@StorageLink('colorMode')`（与系统深浅色
@@ -5126,7 +5139,7 @@ oAnimInitNode 配套） */
     //   **2in1**：自由窗口设备，**不锁方向**（窗口宽高由用户拖拽决定，锁方向等于
     //     强行改窗口方向，官方推荐是跟随窗口），排版由 `applyViewportNow()` 跟随窗口尺寸。
     //   退出阅读页时在 `aboutToDisappear()` 恢复 `AUTO_ROTATION`。
-    if (this.useManualOrientation) {
+    if (this.useManualOrientation()) {
       // ── 2026-10-24 修：方向判定改用**应用窗口**宽高，不再用 display ──────────
       //   旧实现 `display.getDefaultDisplaySync()` 的 width/height 是**屏幕**属性，
       //   2in1 窗口化时窗口可以是"竖长条"而屏幕是横的 ⇒ 判反 ⇒ 锁反方向 ⇒
@@ -7194,7 +7207,7 @@ oAnimInitNode 配套） */
    *   "没有切换按钮"（此时阅读页仍锁定方向，只是没法手动转）。
    */
   private toggleReaderOrientation(): void {
-    if (!this.useManualOrientation) {
+    if (!this.useManualOrientation()) {
       return;
     }
     Haptics.tap();
@@ -7603,7 +7616,7 @@ oAnimInitNode 配套） */
     // ★ 仅**平板**：退出阅读页恢复**自由旋转**（2026-10-23；2026-10-24 收窄为仅平板）。
     //   进入阅读页时锁了方向（见 `aboutToAppear`），这里必须还原，
     //   否则书架等页面也会被锁死。2in1 从未锁方向 ⇒ 无需还原。
-    if (this.useManualOrientation) {
+    if (this.useManualOrientation()) {
       WindowAbility.getInstance().setOrientationDirect(window.Orientation.AUTO_ROTATION);
     }
     // 2026-11-03（R3 收尾）：`PDF_ZOOM_ACTIVE` 已不存在（PDF 放大体系删除）
@@ -9759,8 +9772,8 @@ oAnimInitNode 配套） */
               // 为什么要这个按钮：平板阅读页**锁定了方向**（禁止自动旋转）——
               //   因为 ReaderKit 原生 surface 在自动旋转后不重新分配，会出现挤压/空白；
               //   改由本按钮手动切换，切换时机可控，可主动重建组件。
-              // 回退：删掉这个 `if (this.useManualOrientation) { … }` 整块即可。
-              if (this.useManualOrientation) {
+              // 回退：删掉这个 `if (this.useManualOrientation()) { … }` 整块即可。
+              if (this.useManualOrientation()) {
                 SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
                   .fontSize(22)
                   .fontColor([this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)'])

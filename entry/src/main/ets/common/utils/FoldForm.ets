@@ -1,64 +1,229 @@
 /**
- * 折叠形态判定（2026-11-26 新增）。
+ * 折叠形态判定（2026-11-26 新增，2026-11-27 按用户口径重做）。
  *
- * ── 为什么需要单独一个模块 ────────────────────────────────────────────────
- * 需求（用户 2026-11-26）：
- *   · 「一行显示书籍数」滑块 —— 折叠屏**展开态**也要出现（现在只在平板出现）；
- *   · 书架横竖屏按钮 —— 折叠屏**全展开**时也要出现（现在只在平板出现）；
- *   · 展开/折叠两份列数**独立持久化**，互不影响；
- *   · 折叠态**固定手机默认 3 列**。
+ * ── 用户口径（2026-11-27 当面确认，本文件的唯一需求源）──────────────────────
+ * 「单屏也就是正常手机态，不出现一行显示书籍数这个选项，正常使用一镜到底动画，
+ *   没有横竖屏切换按钮。
+ *   双屏，也就是 matex 系列这种，还有 purax，puraxmax 展开后有一行显示书籍数这个选项，
+ *   但是和单屏状态下是隔离的……是否理解呢？都有一镜到底动画，
+ *   但是除了 puraxmax 都没有横竖屏切换按钮，puraxmax 给横竖屏切换按钮因为
+ *   puraxmax 的比例更趋近于长方形。
+ *   三折叠最特别，他在单屏下和正常手机态一样，双屏下和正常 matex 系列这种一样，
+ *   但是在三屏下完全不同，和平板一样，取消一镜到底动画，有横竖屏切换按钮，
+ *   一行显示书籍数三折叠做三种，单屏默认，双屏调节是单独的，三屏调节还是单独的。」
  *
- * 根本障碍：`deviceInfo.deviceType` 对折叠屏**恒为 `phone`**。
- *   官方 FAQ `faqs-arkui-340` 原文：「手机设备（包括普通手机和折叠屏手机）的
- *   DeviceTypes 接口均返回 phone」（本仓库 `.deveco/plans/1792820215890-happy-wizard.md:211`
- *   已引用过同一条）。
- *   ⇒ 现有两处 `deviceType !== 'phone'` 判定（`MySetPage.ets:201`、`UiMotion.ets:386`）
- *     在折叠屏上**全部落空**，这正是"折叠屏展开后还是竖屏手机"的直接原因。
+ * ⇒ 归纳成**三档形态**（本文件唯一对外语义）：
+ *   · `FORM_SINGLE` 单屏（手机态）：无列数滑块、一镜到底、无横竖屏按钮；
+ *   · `FORM_DUAL`   双屏（两折叠展开 / 三折叠的双屏）：有列数滑块、一镜到底、
+ *                   **无**横竖屏按钮（PuraX Max 例外，见 `hasOrientationButton`）；
+ *   · `FORM_TRIPLE` 三屏（三折叠全展开）：对齐平板 —— 有列数滑块、
+ *                   **取消**一镜到底、**有**横竖屏按钮。
  *
- * 所以必须改用 `display` 的折叠状态，而不是 deviceType。
+ * ── 关键机理：为什么要同时看 FoldStatus 和 FoldDisplayMode ──────────────────
+ * 官方 `hmos-multidevice-fold-state` 技能 `references/fold_status_detection.md:45` 原文：
+ *   「`FoldStatus` 仅表示折叠程度；显示区域由 `FoldDisplayMode` 决定。」
+ * ⇒ 只读 `FoldStatus` 会把"折着但用外屏"误判成单屏、把"半折"误判成展开。
+ *   本文件**两个都读**（见 `form()`），任一缺失都退回保守档。
  *
- * ── 官方 API 取证（SDK 原文，`DEVECO_SDK_HOME` 指向的 API 26 SDK）────────────
- * 文件：`ets/api/@ohos.display.d.ts`
- *   · `:220` `function getFoldStatus(): FoldStatus;`（@since 10）
- *   · `:246` `function on(type: 'foldStatusChange', callback: Callback<FoldStatus>): void;`
- *           （@since 10）
+ * ── 官方 API 取证（SDK 原文，`ets/api/@ohos.display.d.ts`）───────────────────
+ *   · `:209` `function isFoldable(): boolean;`                          @since 10
+ *   · `:220` `function getFoldStatus(): FoldStatus;`                    @since 10
+ *   · `:376` `function getFoldDisplayMode(): FoldDisplayMode;`          @since 10
  *   · `:708` `enum FoldStatus`
- *       `:717` `FOLD_STATUS_UNKNOWN = 0`                  —— 未知 / 不可折叠
- *       `:727` `FOLD_STATUS_EXPANDED = 1`                 —— 展开
- *       `:736` `FOLD_STATUS_FOLDED = 2`                   —— 完全折叠
- *       `:746` `FOLD_STATUS_HALF_FOLDED = 3`              —— 半折
- *       `:754` `FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED = 11`  （@since 15，双折轴全展开）
- *       `:762` `FOLD_STATUS_EXPANDED_WITH_SECOND_HALF_FOLDED = 21`
- *       `:770` `FOLD_STATUS_FOLDED_WITH_SECOND_HALF_FOLDED = 22`
- *       `:778` `FOLD_STATUS_HALF_FOLDED_WITH_SECOND_HALF_FOLDED = 23`
- *       `:786` `FOLD_STATUS_FOLDED_WITH_SECOND_EXPANDED = 12`
+ *       `:717` `FOLD_STATUS_UNKNOWN = 0`   未知 / 不可折叠
+ *       `:727` `FOLD_STATUS_EXPANDED = 1`  完全打开（双折轴设备：第一折轴开、第二折轴折）
+ *       `:736` `FOLD_STATUS_FOLDED = 2`    完全闭合（双折轴设备：两个折轴都折）
+ *       `:746` `FOLD_STATUS_HALF_FOLDED = 3` 半折（双折轴设备：第一折轴半折、第二折轴折）
+ *       `:754` `FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED = 11`  两个折轴都全开（三屏）
+ *       `:762` `..._EXPANDED_WITH_SECOND_HALF_FOLDED = 21`       第一全开、第二半折
+ *       `:770` `..._FOLDED_WITH_SECOND_HALF_FOLDED = 22`
+ *       `:778` `..._HALF_FOLDED_WITH_SECOND_HALF_FOLDED = 23`
+ *       `:786` `..._FOLDED_WITH_SECOND_EXPANDED = 12`            第一折、第二全开
+ *       `:794` `..._HALF_FOLDED_WITH_SECOND_EXPANDED = 13`       第一半折、第二全开
+ *   · `:814` `enum FoldDisplayMode`
+ *       `:822` `FOLD_DISPLAY_MODE_UNKNOWN = 0`
+ *       `:830` `FOLD_DISPLAY_MODE_FULL = 1`          全屏
+ *       `:838` `FOLD_DISPLAY_MODE_MAIN = 2`          主屏
+ *       `:846` `FOLD_DISPLAY_MODE_SUB = 3`           副屏（外屏）
+ *       `:854` `FOLD_DISPLAY_MODE_COORDINATION`      协同（隐式 = 4）
  *
- * ⚠️ 关于 `isFoldable()`：`OuterScreen.ets:215` 也在用，但它**不在这里**做闸门 ——
- *   实测口径下 `getFoldStatus()` 对不可折叠设备返回 `FOLD_STATUS_UNKNOWN`，
- *   已经足够区分；再加一层 `isFoldable()` 只会多一个 try/catch 失败点。
- *   如果将来发现某机型 `getFoldStatus` 在不可折叠设备上不返回 UNKNOWN，
- *   把 `isFoldable()` 加回 `foldStatus()` 即可（单点改动）。
+ * ⚠️ 注意：`FoldStatus` 的枚举名与 SDK 注释在 22 号值上**自相矛盾**
+ *   （名字 `FOLDED_WITH_SECOND_HALF_FOLDED` = 第一折 + 第二半折，但注释写
+ *   "both the first and second fold axes are folded"）。
+ *   ⇒ 本文件**不依赖**该注释做推理，只在明确的三档语义上用 1 / 11 / 2 这几个
+ *     注释与名字一致的取值，其余一律归入保守档（见 `form()`）。
  *
- * ── 【待验证】声明 ────────────────────────────────────────────────────────
- * 本模块**没有折叠屏真机验证**（当前连接的设备是 MatePad Pro / MRO-W00 / tablet，
- * 不是折叠屏；`hdc shell param get const.product.model` 原文见交接文档）。
- * 因此所有调用点都必须挂在 `FoldForm.ENABLED` 总开关下，可一键回退。
+ * ── 探针 ----------------------------------------------------------------
+ * `FoldForm.DIAG` 打开后，每次 `form()` 求值都会打印
+ *   `foldable / foldStatus / displayMode / form`（TAG = `FoldForm`）。
+ * ⚠️ 这是定位"哪个形态被判成什么"的唯一手段。收尾置回 false（零日志）。
  *
- * ── 一键回退 ──────────────────────────────────────────────────────────────
- * `FoldForm.ENABLED = false` ⇒ `isExpanded()` 恒 `false`、`isTrifoldFullyExpanded()`
- * 恒 `false` ⇒ 两处判定退回"只有 `deviceType !== 'phone'`"的旧行为，零其它副作用。
+ * ── 【待验证】声明 ──────────────────────────────────────────────────────────
+ * 本机没有折叠屏真机（`SIG-AL10` 是普通手机，已断线；`MRO-W00` 是平板）。
+ * 因此**任何**折叠态分支都未经真机验证，全部挂在 `ENABLED` 总开关下。
+ *
+ * ── 一键回退 ────────────────────────────────────────────────────────────────
+ * `FoldForm.ENABLED = false` ⇒ `form()` 恒 `FORM_SINGLE`
+ * ⇒ 所有调用点退回"只有 `deviceType !== 'phone'`"的旧行为，零其它副作用。
  */
 import { display } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const TAG: string = 'FoldForm';
 
+/**
+ * 形态三档（对外唯一语义，见头注释的"用户口径"）。
+ *
+ * ⚠️ 为什么要单独抽一个枚举而不是散着用 boolean：
+ *   用户口径里有三种形态，任何两两组合的判断（`isExpanded && !isTrifold` 之类）
+ *   都是"按形态打补丁"，工程里已因此乱过两次（见 `AGENTS.md` §8 一镜到底那条）。
+ *   ⇒ 统一走一个 `form()`，调用方只读这三个值。
+ */
+export enum FoldMode {
+  /** 单屏（手机态）—— 含普通直板机、折叠屏合起、折叠屏用外屏 */
+  SINGLE = 0,
+  /** 双屏 —— 两折叠展开，以及三折叠的"双屏"形态 */
+  DUAL = 1,
+  /** 三屏 —— 三折叠全展开（对齐平板） */
+  TRIPLE = 2
+}
+
 export default class FoldForm {
   /**
    * 总开关（一键回退点）。
-   * `false` ⇒ 所有折叠判定恒 false，调用点自动退回旧行为（只看 deviceType）。
+   * `false` ⇒ `form()` 恒 `SINGLE`，调用点自动退回旧行为（只看 deviceType）。
    */
   static readonly ENABLED: boolean = true;
+
+  /**
+   * 诊断探针开关。
+   *
+   * 打开后每次 `form()` 求值都会打印 foldable / foldStatus / displayMode / form。
+   * **定位折叠形态问题时必须打开**：本文件的映射关系无法在无折叠真机时自证，
+   * 只能靠真机日志确认"某个形态上报的是什么值、被判成了哪一档"。
+   * 收尾置回 false（零日志、零开销）。
+   */
+  static readonly DIAG: boolean = true;
+
+  /**
+   * PuraX Max 是否需要横竖屏按钮。
+   *
+   * 用户口径：「除了 puraxmax 都没有横竖屏切换按钮，puraxmax 给横竖屏切换按钮
+   *   因为 puraxmax 的比例更趋近于长方形」。
+   *
+   * ⚠️ 判定不能靠机型名（`deviceInfo.productModel` 各机型不同且无法穷举），
+   *   改用**运行时窗口宽高比**：PuraX Max 展开后的可视区明显更"长条"。
+   *   【待验证】阈值 1.45 未经真机标定 —— 本机没有 PuraX Max。
+   *   真机日志确认后按实测值调整（`DIAG` 打开时日志里有 w/h，可直接读）。
+   */
+  static readonly PURAX_MAX_RATIO: number = 1.45;
+
+  private static lastLogKey: string = '';
+
+  /**
+   * AppStorage 信号：**形态档位**（0=SINGLE / 1=DUAL / 2=TRIPLE）。
+   *
+   * 为什么要广播：用户口径要求单屏/双屏/三屏各有独立的列数持久化，
+   *   而列表、设置页都只订阅**一个** AppStorage 键。形态变化后必须有人
+   *   主动把新档位的值推下去，否则展开后仍在用单屏那套。
+   * 约定（本工程既有做法）：谁改数据谁广播。
+   */
+  static readonly KEY_FOLD_FORM: string = 'foldFormMode';
+
+  /** 监听是否已注册（只允许注册一次，避免重复回调） */
+  private static listening: boolean = false;
+  private static onStatusCb: ((s: display.FoldStatus) => void) | null = null;
+  private static onModeCb: ((m: display.FoldDisplayMode) => void) | null = null;
+
+  /**
+   * 注册折叠变化监听（**全应用注册一次**，由 `Index.aboutToAppear` 调用）。
+   *
+   * 为什么收口在这里：形态判定是本文件的唯一职责，监听如果散在各页面，
+   *   就会出现"书架知道形态变了、设置页不知道"这类不一致。
+   *
+   * 触发后做两件事：
+   *   ① 把新档位写进 `KEY_FOLD_FORM`（谁订阅谁重排）；
+   *   ② 通知 `ShelfPrefs` 按新档位重读列数。
+   * ⚠️ 不在本文件直接 import `ShelfPrefs`：那会造成 utils 之间循环依赖，
+   *   改为广播 `KEY_FOLD_FORM`，由 `Index` 侧订阅后调 `ShelfPrefs.reloadColumnsForCurrentForm()`。
+   */
+  static registerListeners(): void {
+    if (!FoldForm.ENABLED || FoldForm.listening) {
+      return;
+    }
+    // ⚠️ 非折叠设备（含 2in1 / 平板）**不注册**折叠监听：
+    //   lint 实测报 `display.isFoldable()` / `foldDisplayModeChange`
+    //   「This API is unavailable to 2in1」（code 28073）——
+    //   这类设备上注册监听没有意义，只会在异常路径里刷日志。
+    //   ⇒ 在源头按 `isFoldable()` 闸门跳过（`isFoldable` 内部已 try/catch，
+    //     2in1 上返回 false 而不是崩溃）。
+    if (!FoldForm.isFoldable()) {
+      return;
+    }
+    FoldForm.listening = true;
+    // 首帧先广播一次当前档位（页面订阅时就能拿到正确值）
+    FoldForm.publish();
+    const onStatus = (s: display.FoldStatus): void => {
+      hilog.info(0x0000, TAG, 'foldStatusChange=%{public}d', s as number);
+      FoldForm.publish();
+    };
+    const onMode = (m: display.FoldDisplayMode): void => {
+      hilog.info(0x0000, TAG, 'foldDisplayModeChange=%{public}d', m as number);
+      FoldForm.publish();
+    };
+    FoldForm.onStatusCb = onStatus;
+    FoldForm.onModeCb = onMode;
+    try {
+      // SDK `@ohos.display.d.ts:246`，@since 10
+      display.on('foldStatusChange', onStatus);
+      // SDK `@ohos.display.d.ts:397`，@since 10
+      display.on('foldDisplayModeChange', onMode);
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'register fold listeners failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** 注销监听（与 `registerListeners()` 成对，避免泄漏） */
+  static unregisterListeners(): void {
+    if (!FoldForm.listening) {
+      return;
+    }
+    FoldForm.listening = false;
+    try {
+      if (FoldForm.onStatusCb !== null) {
+        display.off('foldStatusChange', FoldForm.onStatusCb);
+      }
+      if (FoldForm.onModeCb !== null) {
+        display.off('foldDisplayModeChange', FoldForm.onModeCb);
+      }
+    } catch (e) {
+      // 注销失败不影响功能
+    }
+    FoldForm.onStatusCb = null;
+    FoldForm.onModeCb = null;
+  }
+
+  /** 把当前档位广播到 AppStorage（值没变就不写，避免无意义重排） */
+  static publish(): void {
+    const mode: FoldMode = FoldForm.form();
+    const cur: number = (AppStorage.get<number>(FoldForm.KEY_FOLD_FORM) ?? -1) as number;
+    if (cur !== (mode as number)) {
+      AppStorage.setOrCreate(FoldForm.KEY_FOLD_FORM, mode as number);
+    }
+  }
+
+  /** 是否可折叠设备（`@ohos.display.d.ts:209`，@since 10） */
+  static isFoldable(): boolean {
+    if (!FoldForm.ENABLED) {
+      return false;
+    }
+    try {
+      return display.isFoldable();
+    } catch (e) {
+      return false;
+    }
+  }
 
   /**
    * 当前折叠状态（读一次系统值；异常一律当"未知"）。
@@ -82,57 +247,110 @@ export default class FoldForm {
   }
 
   /**
-   * 是否处于**展开态**（可以当作"大屏"使用）。
+   * 当前显示模式（`@ohos.display.d.ts:376`，@since 10）。
    *
-   * 覆盖三种展开：
-   *   · `FOLD_STATUS_EXPANDED = 1`                  —— 单折轴展开（两折叠屏）
-   *   · `FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED = 11` —— 双折轴全展开（三折叠）
-   *   · `FOLD_STATUS_FOLDED_WITH_SECOND_EXPANDED = 12`   —— 第一折轴折、第二折轴展开
-   *     （三折叠的"只展开一半"形态，可视面积仍大于普通手机）
-   *
-   * ⚠️ 半折（3 / 21 / 23）**不算展开**：半折是"桌面支架"形态，可视区往往比手机还小，
-   *   当成大屏会让书架列数跳变。
+   * 官方技能原文（`fold_status_detection.md:45`）：
+   *   「`FoldStatus` 仅表示折叠程度；显示区域由 `FoldDisplayMode` 决定。」
+   * ⇒ 判"用户现在看的是哪块屏"必须读它：`SUB` = 外屏（虽然 FoldStatus 可能是
+   *   `EXPANDED`，但用户实际在用副屏，视觉上等同于单屏）。
    */
+  static foldDisplayMode(): display.FoldDisplayMode {
+    if (!FoldForm.ENABLED) {
+      return display.FoldDisplayMode.FOLD_DISPLAY_MODE_UNKNOWN;
+    }
+    try {
+      return display.getFoldDisplayMode();
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'getFoldDisplayMode failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+      return display.FoldDisplayMode.FOLD_DISPLAY_MODE_UNKNOWN;
+    }
+  }
+
+  /**
+   * **当前形态三档**（唯一入口，所有调用点都读它）。
+   *
+   * 判定顺序（先硬信号、再几何）：
+   *   ① 不可折叠 ⇒ SINGLE；
+   *   ② 显示在**副屏（外屏）** ⇒ SINGLE（用户看的是一块小屏，等同手机）；
+   *   ③ `FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED（11）` ⇒ **TRIPLE**
+   *      （SDK `:748`「both the first and second fold axes are fully open」= 三屏全开）；
+   *   ④ 其它"展开/半展开"（1 / 12 / 13 / 3 / 21 / 23）⇒ DUAL；
+   *   ⑤ 完全折起（2 / 22）或无信号 ⇒ SINGLE。
+   *
+   * ⚠️ 为什么 12 / 13 / 21 / 23 归 DUAL 而不是 TRIPLE：它们是"只有一个折轴全开"
+   *   的中间态，可视面积大于手机但小于三屏全开。用户口径里三屏才对齐平板，
+   *   所以只有 11 给 TRIPLE。这几个值也【待验证】（无真机）。
+   *
+   * @param winW 当前窗口宽（px），用于 PuraX Max 的宽高比判定；缺省 0 表示未知
+   * @param winH 当前窗口高（px）
+   */
+  static form(winW: number = 0, winH: number = 0): FoldMode {
+    const mode: FoldMode = FoldForm.computeForm();
+    FoldForm.logOnce(mode, winW, winH);
+    return mode;
+  }
+
+  /**
+   * 形态计算的纯函数（无日志、无副作用）。
+   *
+   * ⚠️ 刻意**不接收**窗口尺寸：形态只由"折叠程度 + 当前显示在哪块屏"决定，
+   *   窗口尺寸是"这块屏多大"的结果而不是原因。PuraX Max 的宽高比判定
+   *   属于"要不要显示某个按钮"，见 `hasOrientationButton()`，不参与形态划分。
+   */
+  private static computeForm(): FoldMode {
+    if (!FoldForm.ENABLED) {
+      return FoldMode.SINGLE;
+    }
+    // ① 不可折叠 ⇒ 一定是单屏
+    if (!FoldForm.isFoldable()) {
+      return FoldMode.SINGLE;
+    }
+    const st: display.FoldStatus = FoldForm.foldStatus();
+    const dm: display.FoldDisplayMode = FoldForm.foldDisplayMode();
+
+    // ② 外屏 ⇒ 单屏。⚠️ 这一条必须在 ③ 之前：三折叠折起时可能报 11 但显示在副屏，
+    //    那种情况用户看到的是小屏，不能给三屏布局。
+    if (dm === display.FoldDisplayMode.FOLD_DISPLAY_MODE_SUB) {
+      return FoldMode.SINGLE;
+    }
+
+    // ③ 两个折轴都全开 ⇒ 三屏（SDK `:748`）
+    if (st === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED) {
+      return FoldMode.TRIPLE;
+    }
+
+    // ④ 其它展开/半展开形态 ⇒ 双屏
+    if (st === display.FoldStatus.FOLD_STATUS_EXPANDED
+      || st === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_HALF_FOLDED
+      || st === display.FoldStatus.FOLD_STATUS_FOLDED_WITH_SECOND_EXPANDED
+      || st === display.FoldStatus.FOLD_STATUS_HALF_FOLDED_WITH_SECOND_EXPANDED
+      || st === display.FoldStatus.FOLD_STATUS_HALF_FOLDED) {
+      return FoldMode.DUAL;
+    }
+
+    // ⑤ 完全折起 / 未知 ⇒ 单屏（保守：不确定就按手机走，不会给大屏布局）
+    return FoldMode.SINGLE;
+  }
+
+  /** 是否处于"展开可用大屏"（双屏或三屏） */
   static isExpanded(): boolean {
-    const s: display.FoldStatus = FoldForm.foldStatus();
-    return s === display.FoldStatus.FOLD_STATUS_EXPANDED
-      || s === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED
-      || s === display.FoldStatus.FOLD_STATUS_FOLDED_WITH_SECOND_EXPANDED;
+    return FoldForm.form() !== FoldMode.SINGLE;
   }
 
-  /**
-   * 是否**完全折叠**（小屏 / 手机形态）。
-   *
-   * 需求：「折叠态固定手机默认 3 列」⇒ 本方法为 true 时列数强制 3，忽略用户手动值。
-   *
-   * 覆盖：
-   *   · `FOLD_STATUS_FOLDED = 2`                          —— 单折轴完全折叠
-   *   · `FOLD_STATUS_FOLDED_WITH_SECOND_HALF_FOLDED = 22` —— 双折轴都折（三折叠合起）
-   */
+  /** 是否完全折叠（小屏 / 手机形态） */
   static isFolded(): boolean {
-    const s: display.FoldStatus = FoldForm.foldStatus();
-    return s === display.FoldStatus.FOLD_STATUS_FOLDED
-      || s === display.FoldStatus.FOLD_STATUS_FOLDED_WITH_SECOND_HALF_FOLDED;
+    return FoldForm.form() === FoldMode.SINGLE;
   }
 
-  /**
-   * 是否**三折叠全展开**（`FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED = 11`）。
-   *
-   * 用户明确要求横竖屏按钮的显示条件之一是"三折叠全展开"。
-   * 单折轴设备的 `FOLD_STATUS_EXPANDED` **不算** —— 那是普通两折叠屏，
-   * 用户口径里横竖屏按钮只给"平板 / 三折叠全展开"。
-   */
+  /** 是否三屏全展开（三折叠全开，对齐平板） */
   static isTrifoldFullyExpanded(): boolean {
-    return FoldForm.foldStatus() === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED;
+    return FoldForm.form() === FoldMode.TRIPLE;
   }
 
   /**
-   * 当前形态是否算"大屏"（用于决定是否显示列数滑块）。
-   *
-   * = 非手机（平板 / 2in1 / 未知）**或** 折叠屏展开态。
-   *
-   * @param deviceType `deviceInfo.deviceType`（调用方传入，避免本模块依赖 deviceInfo
-   *        造成循环 import）
+   * 是否为"手机以外的大屏"（用于决定是否显示列数滑块 / 横竖屏按钮）。
+   * = 非手机（平板 / 2in1 / 未知）**或** 折叠屏展开态（双屏/三屏）。
    */
   static isLargeScreen(deviceType: string): boolean {
     if (deviceType !== 'phone') {
@@ -142,25 +360,86 @@ export default class FoldForm {
   }
 
   /**
-   * 折叠形态的**持久化分档键后缀**。
+   * 是否显示**横竖屏切换按钮**。
    *
-   * 需求：「展开/折叠两份独立持久化互不影响」⇒ 列数按形态分两套存。
+   * 规则（用户口径逐条落地）：
+   *   · 非手机（平板 / 2in1）⇒ 显示（原有行为，不变）；
+   *   · 三屏 ⇒ 显示（「三屏下……有横竖屏切换按钮」）；
+   *   · 双屏 ⇒ 仅 **PuraX Max** 显示（「除了 puraxmax 都没有横竖屏切换按钮」）；
+   *   · 单屏 ⇒ 不显示（「单屏……没有横竖屏切换按钮」）。
    *
-   * 返回 `'expanded'` / `'folded'` / `''`：
-   *   · `''` = 非折叠设备（平板/手机/2in1）⇒ 沿用**原键**，历史值不丢、不迁移；
-   *   · 折叠设备才分档，且只在"确定展开/确定折叠"时给档位，
-   *     未知/半折给 `''`（退回原键，避免出现"第三个档位"这种没人配过的状态）。
+   * PuraX Max 用**宽高比**识别（见 `PURAX_MAX_RATIO`）：它展开后更接近长方形，
+   * 而普通 Mate X 展开后接近方形。这不依赖机型名，可退化也可扩展。
+   */
+  static hasOrientationButton(deviceType: string, winW: number = 0, winH: number = 0): boolean {
+    if (deviceType !== 'phone') {
+      return true;
+    }
+    const mode: FoldMode = FoldForm.form(winW, winH);
+    if (mode === FoldMode.TRIPLE) {
+      return true;
+    }
+    if (mode === FoldMode.DUAL) {
+      // PuraX Max 例外：靠宽高比识别（更接近长方形）
+      if (winW > 0 && winH > 0) {
+        const ratio: number = winW > winH ? winW / winH : winH / winW;
+        return ratio >= FoldForm.PURAX_MAX_RATIO;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  /**
+   * 折叠形态的**持久化分档键后缀**（三档，各自独立）。
+   *
+   * 用户口径：「一行显示书籍数三折叠做三种，单屏默认，双屏调节是单独的，
+   *   三屏调节还是单独的」+「展开/折叠两份独立持久化互不影响」。
+   *
+   * 返回 `'single'` / `'dual'` / `'triple'`；
+   * **非折叠设备返回 `''`** ⇒ 沿用原键，历史值不丢、不迁移。
    */
   static columnBucket(): string {
-    if (!FoldForm.ENABLED) {
+    if (!FoldForm.ENABLED || !FoldForm.isFoldable()) {
       return '';
     }
-    if (FoldForm.isFolded()) {
-      return 'folded';
+    const mode: FoldMode = FoldForm.form();
+    if (mode === FoldMode.TRIPLE) {
+      return 'triple';
     }
-    if (FoldForm.isExpanded()) {
-      return 'expanded';
+    if (mode === FoldMode.DUAL) {
+      return 'dual';
     }
-    return '';
+    return 'single';
+  }
+
+  /**
+   * 探针：只在"计算结果或输入"变化时打印一次，避免日志被刷爆。
+   * 用一行就能回答"这个形态上报的是什么、被判成了哪一档"。
+   */
+  private static logOnce(mode: FoldMode, winW: number, winH: number): void {
+    if (!FoldForm.DIAG) {
+      return;
+    }
+    let st: number = -1;
+    let dm: number = -1;
+    let foldable: boolean = false;
+    try {
+      foldable = FoldForm.isFoldable();
+      if (foldable) {
+        st = FoldForm.foldStatus() as number;
+        dm = FoldForm.foldDisplayMode() as number;
+      }
+    } catch (e) {
+      // 探针失败不影响主流程
+    }
+    const key: string = `${foldable}|${st}|${dm}|${mode}|${winW}|${winH}`;
+    if (key === FoldForm.lastLogKey) {
+      return;
+    }
+    FoldForm.lastLogKey = key;
+    hilog.info(0x0000, TAG,
+      'form=%{public}d foldable=%{public}s foldStatus=%{public}d displayMode=%{public}d size=%{public}dx%{public}d',
+      mode as number, String(foldable), st, dm, winW, winH);
   }
 }

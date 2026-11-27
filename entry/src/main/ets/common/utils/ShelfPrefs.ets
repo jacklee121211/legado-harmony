@@ -178,6 +178,33 @@ export default class ShelfPrefs {
     return 3;
   }
 
+  /**
+   * **形态变化后重新载入列数**（2026-11-27 新增）。
+   *
+   * 背景：用户口径要求「单屏默认、双屏单独、三屏还是单独」三套独立持久化，
+   *   而书架 `BookContent` 是用 `@StorageProp(KEY_GRID_COLUMNS_STORAGE)` 订阅
+   *   **一个** AppStorage 键的。折叠形态一变，这个键里存的仍是**上一形态**的值
+   *   ⇒ 展开后还在用单屏的 3 列，三屏时也读不到自己那套设置。
+   *
+   * 为什么需要本方法：`columnsKey()` 是按当前形态算的，只有**重新读一次**才会
+   *   落到新档位上。启动和设置页保存时都会走 `setUserColumns` / `getUserColumns`，
+   *   但"开合设备"这个动作**没有任何调用点**触发重读 ⇒ 必须由折叠监听显式调它。
+   *
+   * 调用点：`FoldForm` 的形态变化监听（书架页类型 `Index` 的生命周期里）。
+   * 回退：删掉调用点即可（本方法无副作用，不调就回到"只在启动时算一次"的旧行为）。
+   */
+  static reloadColumnsForCurrentForm(): void {
+    if (!ShelfPrefs.ENABLED) {
+      return;
+    }
+    try {
+      const v: number = ShelfPrefs.getUserColumns();
+      AppStorage.setOrCreate(ShelfPrefs.KEY_GRID_COLUMNS_STORAGE, v);
+    } catch (e) {
+      // 读失败就保持原值（不把书架列数打成 0）
+    }
+  }
+
   /** 读取用户手动设定的列数；`<= 0` 表示"自动"（默认 0） */
   static getUserColumns(): number {
     if (!ShelfPrefs.ENABLED) {
@@ -241,7 +268,12 @@ export default class ShelfPrefs {
    */
   static effectiveColumns(userCols: number, bp: string): number {
     // 折叠态：固定手机默认 3 列（与 `autoColumns` 的 sm 基线同值，绝不回归）
-    if (FoldForm.isFolded()) {
+    //
+    // ⚠️ 2026-11-27 修：必须**同时**要求"是可折叠设备"。
+    //   改版后 `FoldForm.isFolded()` 的语义是"当前形态是单屏"，而**不可折叠的
+    //   平板/2in1 也被归入 SINGLE** ⇒ 只判 `isFolded()` 会把平板也钉死在 3 列，
+    //   直接毁掉平板的多列布局。加 `isFoldable()` 才是原意（"折叠屏合起来时固定 3 列"）。
+    if (FoldForm.isFoldable() && FoldForm.isFolded()) {
       return 3;
     }
     if (userCols > 0) {

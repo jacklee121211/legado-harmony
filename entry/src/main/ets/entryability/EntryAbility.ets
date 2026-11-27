@@ -23,6 +23,7 @@ import { OfflineMode } from '../common/utils/OfflineMode';
 // 设置常量表（2026-11-07）：「阅读器信息窗」主开关的启动灌值需要键名与真源默认值
 import MySetConstants from '../common/constants/MySetConstants';
 import { PreferencesUtil } from '@pura/harmony-utils';
+import FoldForm from '../common/utils/FoldForm';
 // 音量键翻页默认值一次性迁移（2026-10-19）：新装默认开、老用户保持关（见该文件头）
 import { KeyVolDefaultMigration, HapticsDefaultMigration } from '../common/utils/KeyVolDefaultMigration';
 // 标定模式全局信号（2026-10-10）：冷启动回填到 AppStorage
@@ -773,7 +774,18 @@ export default class EntryAbility extends UIAbility {
     //   回退：改回 `if (deviceInfo.deviceType === 'tablet') { … AUTO_ROTATION_RESTRICTED }`
     //        即恢复改造前行为（手机会重新变成可旋转）。
     if (deviceInfo.deviceType === 'phone') {
-      WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.PORTRAIT);
+      // ⚠️ 2026-11-27：折叠屏（含三折叠）的 `deviceType` **也是 `phone`**
+      //   （官方 FAQ `faqs-arkui-340`），若这里无条件锁 PORTRAIT，三屏态就被钉成竖屏，
+      //   而三屏要对齐平板（可自由旋转 + 手动横竖屏按钮）。
+      //   【待验证】无折叠真机：这里只做"可折叠设备不锁竖屏"这一层放开，
+      //   具体形态判定交给阅读页的 `useManualOrientation()`（每次求值，能跟随开合）。
+      //   回退：把 `!FoldForm.isFoldable()` 去掉即恢复"所有 phone 锁竖屏"。
+      if (!FoldForm.isFoldable()) {
+        WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.PORTRAIT);
+      } else {
+        // 折叠设备：跟随桌面（与平板同口径的自由旋转类策略）
+        WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.AUTO_ROTATION);
+      }
     } else {
       // tablet / 2in1 / 其它宽屏设备：自由旋转
       WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.AUTO_ROTATION);

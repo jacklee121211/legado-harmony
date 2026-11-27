@@ -28,6 +28,8 @@ import ReaderPage3 from './view/Reader/ReaderPage3'
 import PdfViewerPage from './view/Reader/PdfViewerPage'
 // 应用接续（无缝流转，2026-10-24）：消费对端恢复标记
 import { ContinueBridge, ContinuePayload } from '../common/utils/ContinueBridge'
+import ShelfPrefs from '../common/utils/ShelfPrefs'
+import FoldForm from '../common/utils/FoldForm'
 import ContinueBookmarks from '../common/reader/ContinueBookmarks'
 import SkinContinuity, { SkinAlignResult } from '../common/theme/SkinContinuity'
 // 设置包（2026-11-13）：设置页开关/档位的接续（信息窗整套 / 左右点按互换 / 音量键 / 状态栏 / 扩展名 / App 主题色）
@@ -154,6 +156,14 @@ struct Main {
    * 必须主动从 Preferences 拉一次，否则已解锁用户冷启动后看不到入口。
    */
   @StorageLink('listenEntryUnlocked') listenUnlocked: boolean = false
+  /**
+   * 折叠形态档位（0=单屏 / 1=双屏 / 2=三屏），由 `FoldForm` 广播。
+   *
+   * 订阅它的唯一目的：形态一变就**按新档位重读列数**并推给书架
+   * （书架订阅的是单一 AppStorage 键，不重读就还在用上一形态的值）。
+   * 见 `ShelfPrefs.reloadColumnsForCurrentForm()`。
+   */
+  @StorageLink('foldFormMode') @Watch('onFoldFormChanged') foldFormMode: number = 0;
   /** 听书 dock 是否展开（HDS MiniBar 的 EXPAND 态） */
   @StorageLink('listenExpanded') @Watch('onListenExpandedChanged') listenExpanded: boolean = false
   /** HDS 最近一次回报的迷你栏样式（`onBarStyleChange` 里更新；只作闸门，不驱动 UI） */
@@ -1348,9 +1358,25 @@ struct Main {
    * 初始化搬到本方法开头：早于首次 `build()`，书架不会先渲染成空；
    * 页面上下文里 `getContext()` 可用（与原来在欢迎页调用等价）。
    */
+  /**
+   * 折叠形态变化 ⇒ 按新档位重读列数（2026-11-27）。
+   *
+   * 为什么必须走这一步：单屏/双屏/三屏的列数是**三套独立持久化**，
+   *   而书架只订阅一个 AppStorage 键。不主动重读，展开后仍是单屏那套列数
+   *   —— 用户会看到"展开后列数没变"。
+   */
+  private onFoldFormChanged(): void {
+    ShelfPrefs.reloadColumnsForCurrentForm()
+  }
+
   aboutToAppear(): void {
     // ★ 启动数据初始化（原来在 welcomePage 里做）
     initAppData();
+    // ── 折叠形态监听（2026-11-27）：全应用注册**一次** ────────────────────────
+    // 用户口径：单屏 / 双屏 / 三屏各有独立的列数与按钮显示规则，形态一变
+    //   必须让书架和设置页都跟着更新（否则展开后还在用单屏那套列数）。
+    // `FoldForm` 负责判定 + 广播 `KEY_FOLD_FORM`，这里只负责注册。
+    FoldForm.registerListeners();
     // 现在**不存在** `router.clear()`（欢迎页已删）⇒ 这个"等清栈"标记不再有竞态，
     // 直接置位；`consumeQuickAction()` 首次调用即可通过（原来要等欢迎页 replaceUrl）。
     AppStorage.setOrCreate('startupStackCleared', true);
