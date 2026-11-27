@@ -409,6 +409,35 @@ export default class FoldForm {
   }
 
   /**
+   * 不可折叠的「阔直板」手机是否按大屏处理（2026-11-28 新增，服务列数滑块）。
+   *
+   * 需求口径（用户 2026-11-27）：「purax view……他可能需要一个一行显示书籍数开关，
+   *   但是横竖屏开关、关闭一镜到底动画他不需要」。官方规格：Pura X View =
+   *   440×744vp、竖屏、宽/高 = 0.591（阔折叠/阔直板应用开发 documentId）。
+   * 判据：**竖屏 且 宽/高 ≥ `WIDE_PORTRAIT_RATIO`(0.55)** ——
+   *   Pura X View 0.591 ✓、Pura X 展开 0.622 ✓（但它是折叠设备，走 DUAL 档），
+   *   标准直板机 ~0.45 ✗。**比例判据与单位无关**（px/vp 同值），调用方传 px 即可。
+   *
+   * ⚠️ 只对**不可折叠**设备生效（`isFoldable()` 排除）：折叠设备的单屏态
+   *   （含 PuraX Max 矮胖外屏 0.684、Pura X 方外屏 1.0）一律不给滑块 ——
+   *   用户口径「折叠态固定 3 列、独一档精简适配」，这里若不放行会把它们误放进来。
+   */
+  static readonly WIDE_PORTRAIT_RATIO: number = 0.55;
+
+  static isWidePortraitPhone(winW: number, winH: number): boolean {
+    if (!FoldForm.ENABLED) {
+      return false;
+    }
+    if (FoldForm.isFoldable()) {
+      return false;
+    }
+    if (winW <= 0 || winH <= 0 || winW >= winH) {
+      return false;
+    }
+    return winW / winH >= FoldForm.WIDE_PORTRAIT_RATIO;
+  }
+
+  /**
    * 是否显示**横竖屏切换按钮**（2026-11-28 按真机标定数据重做）。
    *
    * 规则（用户口径逐条落地）：

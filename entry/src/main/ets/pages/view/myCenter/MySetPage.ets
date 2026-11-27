@@ -193,20 +193,33 @@ export default struct MySetPage{
   @StorageProp('currentBreakpoint') currentBreakpoint: string = 'sm'
 
   /**
+   * 窗口尺寸（px，`WindowAbility` 的 windowSizeChange 实时维护）+ 折叠形态档。
+   * 2026-11-28：三者共同驱动 `showGridColumnsRow()` —— ① 阔直板手机（Pura X View）
+   * 靠窗口比例识别；② `foldFormMode` 让"设置页开着的时候开合设备"也能立即
+   * 刷新滑块可见性（此前形态变化后本页不重渲，滑块显示滞后，见交接文档 P2-1）。
+   */
+  @StorageProp('windowWidth') windowWpx: number = 0
+  @StorageProp('windowHeight') windowHpx: number = 0
+  @StorageProp('foldFormMode') foldFormModeForRender: number = 0
+
+  /**
    * 是否显示「一行显示书籍数」滑块。
    *
    * 用户原话（2026-10-23）：「我们在手机以外的设备的设置页，布局这一区域可以增加
    *   一个调整滑块，手动调整一行显示的书籍数，也给用户一个自己定义的机会。」
    *
    * 2026-11-26 折叠屏：用户补充口径「折叠屏展开态也要出现」。
-   * 判定交给 `FoldForm.isLargeScreen()` —— 单一通路：
+   * 2026-11-28 阔直板：用户口径「purax view……可能需要一个一行显示书籍数开关」。
+   * 判定单一通路在 `FoldForm`：
    *   · 非手机（平板 / 2in1 / 未知）⇒ true（旧行为不变）；
-   *   · 手机形态但折叠屏**展开** ⇒ true（新增）。
+   *   · 手机形态但折叠屏**展开** ⇒ true；
+   *   · 不可折叠的「阔直板比例」手机（竖屏且宽/高 ≥0.55，Pura X View 0.591）⇒ true。
    * ⚠️ 折叠屏 `deviceType` 恒为 `phone`（官方 FAQ `faqs-arkui-340`），
    *   所以只靠 `deviceType !== 'phone'` 永远看不到这个滑块 —— 这正是用户反馈的问题。
    */
   private showGridColumnsRow(): boolean {
     return FoldForm.isLargeScreen(deviceInfo.deviceType)
+      || FoldForm.isWidePortraitPhone(this.windowWpx, this.windowHpx)
   }
 
   /** 滑块当前应显示的列数：用户手动值优先，否则取自动档（跟随断点） */
