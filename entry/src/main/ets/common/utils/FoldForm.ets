@@ -12,6 +12,19 @@
  *   但是在三屏下完全不同，和平板一样，取消一镜到底动画，有横竖屏切换按钮，
  *   一行显示书籍数三折叠做三种，单屏默认，双屏调节是单独的，三屏调节还是单独的。」
  *
+ * ── 用户口径（2026-11-28 第三次修正，**当前有效**；上面引文作历史记录保留）──────
+ * 「只有标准形态，purax 展开态，purax view，matex 系列的折叠态也就是单屏保持有
+ *   一镜到底，其他的全都取消」+「平板/2n1 默认横屏，其他都是默认竖屏，
+ *   所有的形态都不能自动旋转只能靠手动」。
+ * ⇒ 一镜到底保留 = SINGLE 档 ∪（DUAL 档 ∧ 竖屏 ∧ 宽<600vp）——见
+ *   `UiMotion.longTakeAllowed()`（唯一判定源）；
+ * ⇒ 横竖屏按钮 = 平板/2in1 ∪ 三屏 ∪（DUAL 档 ∧ 短边≥600vp ∧ 长短比≥1.3）——见
+ *   `hasOrientationButton()`；
+ * ⇒ 方向策略 = 全应用无自动旋转，手机全形态默认竖屏、平板/2in1 默认横屏
+ *   （`EntryAbility.initWindowProcess` 启动设一次，阅读页按钮手动切换）。
+ *   本文件不再承载方向判定（2026-11-27 版 `hasOrientationButton` 的"比例定向"逻辑
+ *   已按真机标定数据重做，见该方法注释）。
+ *
  * ⇒ 归纳成**三档形态**（本文件唯一对外语义）：
  *   · `FORM_SINGLE` 单屏（手机态）：无列数滑块、一镜到底、无横竖屏按钮；
  *   · `FORM_DUAL`   双屏（两折叠展开 / 三折叠的双屏）：有列数滑块、一镜到底、
@@ -346,6 +359,45 @@ export default class FoldForm {
   /** 是否三屏全展开（三折叠全开，对齐平板） */
   static isTrifoldFullyExpanded(): boolean {
     return FoldForm.form() === FoldMode.TRIPLE;
+  }
+
+  /**
+   * 「手机像手机」的窗口宽度上限（vp，2026-11-28 新增）。
+   *
+   * 600 = sm/md 横向断点边界（`EntryAbility.updateBreakpoint` 同源），
+   * 也是 HDS miniBarStyle「宽窄」的官方分界值（API 参考原文：
+   * 「仅 HdsTabs 宽度小于 600vp 生效设置……宽度大于 600vp 则为展开样式」）。
+   * 标定数据（官方规格 + 真机日志）：
+   *   · 窄侧（应保留一镜到底）：Pura X 展开 440vp、Pura X View 440vp、
+   *     各机型单屏态 ≤ ~480vp（XT2 外屏 447 / XTs F 350.6）；
+   *   · 宽侧（应取消）：M 态 712vp、XT2 双屏 ≥803vp、PuraX Max 展开 939.6vp、G 态 ≥875vp。
+   */
+  static readonly WIDE_WINDOW_VP: number = 600;
+
+  /**
+   * 当前窗口是否是「阔直板比例的窄竖窗」（2026-11-28 新增）。
+   *
+   * 判据：**竖屏 且 宽 < `WIDE_WINDOW_VP`(600vp)**。服务于"一镜到底保留名单"里的
+   * 「Pura X 展开态」——它展开后是 440×707vp 的窄竖屏，阅读体验与阔直板一致。
+   * 数据源用 `display.getDefaultDisplaySync()`（手机上 display≈window，全屏应用等价）；
+   * px→vp 用 `scaledDensity` 折算（工程既有口径：`ReaderPage3:3463` 同款；
+   * SDK `@ohos.display.d.ts:1340`）。
+   * 取不到数据时保守返回 false（= 取消，不给动画）。
+   */
+  static isNarrowPortraitWindow(): boolean {
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      if (d.width <= 0 || d.height <= 0) {
+        return false;
+      }
+      if (d.width >= d.height) {
+        return false;
+      }
+      const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
+      return (d.width / den) < FoldForm.WIDE_WINDOW_VP;
+    } catch (e) {
+      return false;
+    }
   }
 
   /**

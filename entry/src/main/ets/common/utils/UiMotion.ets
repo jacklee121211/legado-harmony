@@ -1,6 +1,6 @@
 import { curves } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import FoldForm from './FoldForm';
+import FoldForm, { FoldMode } from './FoldForm';
 
 /**
  * UI 动效统一参数（2026-09-21，2026-09-23 增补弹簧令牌）。
@@ -359,45 +359,35 @@ export default class UiMotion {
   static readonly LT_BOX_FOLLOW_WINDOW: boolean = true
 
   /**
-   * 一镜到底「当前是否允许」—— **全工程唯一的设备闸门**（2026-10-23 用户最终拍板）。
+   * 一镜到底「当前是否允许」—— **全工程唯一的设备闸门**。
    *
-   * ── 用户口径（原话）──────────────────────────────────────────────────────
-   *   「除了手机以外的设备，都不再使用一镜到底，而是改用系统原生。
-   *     手机完全不受影响，但是手机以外都恢复成系统默认方案，天然舒服，
-   *     没有任何乱七八糟的罗乱。」
+   * ── 口径演进（三轮，当前以 2026-11-28 为准）──────────────────────────────
+   *   ① 2026-10-23：「手机以外都改用系统原生」（设备级隔离，结构性原因见下）；
+   *   ② 2026-11-27：追加「三折叠全展开（G 态）向平板对齐，取消一镜到底」；
+   *   ③ 2026-11-28 用户最终原话：「只有标准形态，purax 展开态，purax view，
+   *      matex 系列的折叠态也就是单屏保持有一镜到底，其他的全都取消」。
    *
-   * ── 为什么是"按设备"而不是"按横竖屏"（结构性原因，有代码证据）──────────────
-   *   `CardLongTakeDelegate.build()` 把阅读页包进一层**写死尺寸的裁切盒**
-   *   （`common/ezlt/CustomTransition/CardLongTakeDelegate.ets:160-215`）：
-   *     `Stack{ Stack{ ReaderPage3 } .width(winWvp).height(winHvp).scale(...) }`
-   *     `.width(bookW).height(bookH).clip(true)`
-   *   而 `winWvp/winHvp` 只在 `LongTakeSession` 初始化时算一次
-   *   （`common/ezlt/sessions/LongTakeSession.ets:175-176`），
-   *   `onSizeChange` 里只写 `this.navDestSize = newSize`，
-   *   **没有任何地方重算盒子尺寸**。
-   *   ⇒ 走一镜到底时，阅读页始终住在一个"不随窗口变化"的盒子里；
-   *     平板旋转 / 2in1 拖窗口后，`ReadPageComponent` 的排版尺寸与
-   *     XComponent surface 的分配尺寸必然分叉 ⇒ 内容被压进错尺寸的 surface
-   *     （真机现象：竖屏进书切横屏 ⇒ 内容占左侧 65.7%、右侧空白）。
-   *   ⇒ 所以拦截点必须是**设备级**的：只要是非手机，就根本不能让阅读页进那个盒子。
-   *     这与"横屏时才拦"相比是从结构上隔离，而不是运行时修补。
-   *
-   * ── 判定规则（唯一一条）──────────────────────────────────────────────────
+   * ── 当前判定规则（唯一一条，`ezCustomTransition.isLongTakeEnabledDevice()`
+   *    直接委托本方法，两处永远同源）──────────────────────────────────────────
    *   ① 总开关 `LONGTAKE_ENABLED` 关 → 不允许（一键回退语义）；
    *   ② `deviceType !== 'phone'`（tablet / 2in1 / 未知）→ **一律不允许**；
-   *   ③ 手机 → 允许（`EntryAbility` 已锁 PORTRAIT，窗口尺寸恒定，盒子不会与窗口分叉）。
+   *   ③ 手机 → 形态三档判定：
+   *      · `SINGLE`（标准直板机 / 一切折叠态 / 外屏态 / 阔直板 Pura X View）→ 允许；
+   *      · `DUAL` 且**竖屏且宽 <600vp**（`FoldForm.isNarrowPortraitWindow()`，
+   *        即 Pura X 展开 440vp 一类"阔直板比例"窄窗）→ 允许；
+   *      · 其余（M 态 712vp、G 态、XT2 双屏、PuraX Max 展开 939.6vp、一切横屏）
+   *        → **取消**（"展开的大屏 = 平板族"）。
    *
-   * ⚠️ 2026-10-24 补充：上面 ③ 里"窗口尺寸恒定"这个前提**对折叠屏手机不成立**
-   *   （PuraX 折叠/展开会让窗口 440×707vp ↔ 326×326vp 剧变）。
-   *   但**不要**因此把折叠机型也拦掉 —— 那会让 PuraX Max / Mate X / XT 全部失去一镜到底。
-   *   正确做法是让盒子跟上窗口：见 `LT_BOX_FOLLOW_WINDOW` 与
-   *   `LongTakeSession.syncBoxToWindow()`。本方法的判定规则保持不变。
-   *
-   * ⚠️ 曾经这里还有「2in1 不允许」「横屏不允许」两条 —— 已删除：
-   *   它们是"按形态/方向打补丁"，与 `ezCustomTransition.isLongTakeEnabledDevice()`
-   *   形成**两套并存的判断**，且并不等价（平板竖屏一个放行一个拦），
-   *   正是用户说的"乱七八糟的罗乱"。现在两边同源
-   *   （`ezCustomTransition.isLongTakeEnabledDevice()` 与本方法判定完全一致）。
+   * ── 为什么设备级隔离仍然成立（结构性原因，有代码证据）────────────────────
+   *   `CardLongTakeDelegate.build()` 把阅读页包进一层**写死尺寸的裁切盒**
+   *   （`common/ezlt/CustomTransition/CardLongTakeDelegate.ets`）：
+   *     `Stack{ Stack{ ReaderPage3 } .width(winWvp).height(winHvp).scale(...) }`
+   *     `.width(bookW).height(bookH).clip(true)`
+   *   平板旋转 / 2in1 拖窗口后，排版尺寸与 surface 分配尺寸必然分叉
+   *   （真机现象：竖屏进书切横屏 ⇒ 内容占左侧 65.7%、右侧空白）。
+   *   折叠屏的窗口剧变由 `LongTakeSession.syncBoxToWindow()` 跟随
+   *   （`LT_BOX_FOLLOW_WINDOW`，2026-10-24），但"展开的大屏形态"按 2026-11-28
+   *   口径本来就不给一镜到底 ⇒ 双保险。
    *
    * 回退：把本方法改成 `return UiMotion.LONGTAKE_ENABLED`
    *       ⇒ 恢复"所有设备所有方向都尝试开合动画"的旧行为。
@@ -406,23 +396,21 @@ export default class UiMotion {
     if (!UiMotion.LONGTAKE_ENABLED) {
       return false;
     }
-    // ── 三折叠**全展开**：向平板对齐，不走一镜到底（2026-11-27 用户要求）────────
-    // 用户原话：「理论上来说三折叠全展开下，应该和平板以及 2n1 一样，
-    //   取消仿真模式，并且不再使用一镜到底打开方式」。
-    //
-    // 为什么这里要单独拦：折叠屏的 `deviceInfo.deviceType` **恒为 `phone`**
-    //   （官方 FAQ `faqs-arkui-340`，见 `FoldForm` 头注释），所以下面的
-    //   `deviceType === 'phone'` 闸门对三折叠全展开**完全落空** ⇒ 会继续走一镜到底。
-    //
-    // ⚠️ 只拦「全展开」（`FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED = 11`），
-    //   **不拦**普通两折叠 / 三折叠的其它形态 —— 下面 389-393 行那条告诫仍然有效：
-    //   把折叠机型整体拦掉会让 PuraX Max / Mate X / XT 全部失去一镜到底。
-    //   用户要的只是"全展开 ≈ 平板"这一种形态。
-    if (FoldForm.isTrifoldFullyExpanded()) {
+    // 唯一设备闸门：平板 / 2in1 / 未知设备一律不用一镜到底（2026-10-23 拍板，不变）
+    if (deviceInfo.deviceType !== 'phone') {
       return false;
     }
-    // 唯一设备闸门：只有手机用一镜到底（原因见上方头注释）
-    return deviceInfo.deviceType === 'phone';
+    // 手机按形态三档判定（2026-11-28 用户最终口径，见方法头注释）：
+    // SINGLE 档全保留；DUAL 档仅"阔直板比例窄竖窗"（Pura X 展开一类）保留；
+    // TRIPLE（G 态）与一切大窗/横窗一律取消。
+    const mode: FoldMode = FoldForm.form();
+    if (mode === FoldMode.SINGLE) {
+      return true;
+    }
+    if (mode === FoldMode.DUAL && FoldForm.isNarrowPortraitWindow()) {
+      return true;
+    }
+    return false;
   }
 
   /**
