@@ -433,13 +433,27 @@ export default class FoldForm {
     } catch (e) {
       // 探针失败不影响主流程
     }
-    const key: string = `${foldable}|${st}|${dm}|${mode}|${winW}|${winH}`;
+    // 2026-11-28 探针增强：把 display 的 px 与密度一并打出来 —— 真机核对形态映射时，
+    //   必须"px + 密度"两样齐全才能换算 vp（XT2 实测密度 2.55，与官方 vp 表的 3.0 标称不一致，
+    //   见 docs/折叠屏多形态适配-需求-验证-隐患-交接-20261127.md §6.4）。
+    let dispW: number = -1;
+    let dispH: number = -1;
+    let den: number = -1;
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      dispW = d.width;
+      dispH = d.height;
+      den = d.scaledDensity;
+    } catch (e) {
+      // 探针失败不影响主流程
+    }
+    const key: string = `${foldable}|${st}|${dm}|${mode}|${winW}|${winH}|${dispW}|${dispH}|${den}`;
     if (key === FoldForm.lastLogKey) {
       return;
     }
     FoldForm.lastLogKey = key;
     hilog.info(0x0000, TAG,
-      'form=%{public}d foldable=%{public}s foldStatus=%{public}d displayMode=%{public}d size=%{public}dx%{public}d',
-      mode as number, String(foldable), st, dm, winW, winH);
+      'form=%{public}d foldable=%{public}s foldStatus=%{public}d displayMode=%{public}d size=%{public}dx%{public}d disp=%{public}dx%{public}d density=%{public}s',
+      mode as number, String(foldable), st, dm, winW, winH, dispW, dispH, String(den));
   }
 }
