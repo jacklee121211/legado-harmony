@@ -42,6 +42,13 @@ export struct ListenDock {
   @StorageLink('listenEntryUnlocked') unlocked: boolean = false;
   @StorageLink('listenExpanded') expanded: boolean = false;
   @StorageLink('listenPlaying') playing: boolean = false;
+  /**
+   * 当前横向断点（`EntryAbility.updateBreakpoint` 维护）。
+   * 2026-11-28：大屏对称布局（md 及以上）下 minibar **常驻展开** ——
+   * X 按钮不渲染、`collapse()` 直接返回（用户口径「直接展开就完了，不再收缩」；
+   * 大屏左右布局里收回的圆点不可点击，真机报障）。与 `Index.isWideLayout()` 同口径。
+   */
+  @StorageProp('currentBreakpoint') currentBp: string = 'sm';
   @StorageProp(ThemeStorageKey.THEME) theme: ThemeItem = {} as ThemeItem;
   /**
    * App 级夜间开关（2026-10-22 新增，**图标日夜切换的必要条件**）。
@@ -144,6 +151,11 @@ export struct ListenDock {
     //   API 20 设备上 `HdsBarStyle` 是 undefined ⇒ 取值即抛 TypeError。
     //   ⇒ 23 以下直接跳过：迷你栏本来就不存在（没有悬浮样式），无需折叠。
     if (!HdsCompat.supportsFloatingBar()) {
+      return;
+    }
+    // ── 大屏对称布局：minibar 常驻展开，不收缩（2026-11-28 用户口径）────────────
+    //   X 按钮在大屏已不渲染（见 `controls()`），这里再闸一层防未来调用点漏判。
+    if (this.currentBp === 'md' || this.currentBp === 'lg' || this.currentBp === 'xl') {
       return;
     }
     this.controller.applyMiniBarStyle(HdsBarStyle.COLLAPSE);
@@ -252,13 +264,18 @@ export struct ListenDock {
             this.seekChapter(1);
           })
 
-        SymbolGlyph($r('sys.symbol.xmark'))
-          .fontSize(18)
-          .fontColor([this.idleColor()])
-          .padding(10)
-          .onClick(() => {
-            this.collapse();
-          })
+        // ── X：收回入口。大屏对称布局（md+）**不渲染**（2026-11-28 用户口径）──────
+        //   「只要是在这种对称布局下，minibar 直接展开就完了，不再收缩」——
+        //   收回后的圆在大屏左右布局里不可点击（真机报障），干脆不给收缩入口。
+        if (this.currentBp === 'sm' || this.currentBp === 'xs') {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(18)
+            .fontColor([this.idleColor()])
+            .padding(10)
+            .onClick(() => {
+              this.collapse();
+            })
+        }
       }
       .width('100%')
       .height('100%')

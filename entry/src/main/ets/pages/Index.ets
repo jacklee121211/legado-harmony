@@ -166,6 +166,24 @@ struct Main {
   @StorageLink('foldFormMode') @Watch('onFoldFormChanged') foldFormMode: number = 0;
   /** 听书 dock 是否展开（HDS MiniBar 的 EXPAND 态） */
   @StorageLink('listenExpanded') @Watch('onListenExpandedChanged') listenExpanded: boolean = false
+  /**
+   * 当前横向断点（`EntryAbility.updateBreakpoint` 维护，sm/md/lg/xl）。
+   * 2026-11-28 新增：驱动 `isWideLayout()` —— 大屏对称布局下 minibar 常驻展开。
+   */
+  @StorageProp('currentBreakpoint') currentBp: string = 'sm'
+
+  /**
+   * 是否"大屏对称布局"（断点 md 及以上，即窗口宽 ≥600vp）（2026-11-28 新增）。
+   *
+   * 用户口径：「只要是在这种对称布局下，minibar 直接展开就完了，不再收缩」
+   * （大屏下 minibar 与页签左右并排，收回的圆点在页签旁占位却点不到 —— 真机反馈）。
+   * 600vp 恰是 HDS minibar 官方宽窄分界（API 参考：「宽度大于 600vp 则为展开样式」），
+   * 也是 M 态（712vp）起步的位置 —— 与用户列举的出问题形态
+   * （双折叠展开 / 三折叠展开 / 平板 / 2in1）完全重合。
+   */
+  private isWideLayout(): boolean {
+    return this.currentBp === 'md' || this.currentBp === 'lg' || this.currentBp === 'xl';
+  }
   /** HDS 最近一次回报的迷你栏样式（`onBarStyleChange` 里更新；只作闸门，不驱动 UI） */
   // ⚠️ 2026-10-23 向下兼容鸿蒙6（API 20）：**这里不能写 `HdsBarStyle.COLLAPSE`**。
   //   字段初始化器是**无条件执行**的，而 `HdsBarStyle` 是 6.1.0(23) 才有的枚举
@@ -2125,6 +2143,13 @@ struct Main {
     if (!HdsCompat.supportsFloatingBar()) {
       return;
     }
+    // ── 大屏对称布局：minibar 常驻展开（2026-11-28 用户口径）────────────────────
+    //   「listenExpanded 变 false（停播/退出阅读页）⇒ 收回几何」这条通路在大屏
+    //   不再执行 —— 收回去的圆在大屏左右布局里点不到（用户报障点）。
+    //   状态位照常改（ListenSession），只是几何保持展开。
+    if (this.isWideLayout()) {
+      return;
+    }
     if (!this.listenExpanded && this.lastHdsMiniBar === HdsBarStyle.EXPAND) {
       this.tabController.applyMiniBarStyle(HdsBarStyle.COLLAPSE);
     }
@@ -2280,6 +2305,16 @@ struct Main {
           miniBarWidth: number, tabBarWidth: number, mode: HdsTabsBarChangeMode): void => {
           this.lastHdsMiniBar = miniBarStyle
           ListenSession.setExpanded(miniBarStyle === HdsBarStyle.EXPAND)
+          // ── 大屏对称布局：系统收回 ⇒ 立即拉回展开（2026-11-28 用户口径）──────────
+          //   SDK 注释（@hms.hds.hdsBaseComponent.d.ets:5150）：NORMAL 模式
+          //   「including screen rotation and screen opening and closing」——
+          //   旋转/开合折叠都会把 minibar 收回；大屏上收回的圆点不可点击（用户报障）。
+          //   防回环：我们拉回的 EXPAND 会以 APP_TRIGGER 模式再进本回调 ⇒
+          //   只拦 NORMAL（系统触发），APP_TRIGGER/USER_CLICK 不拦 ⇒ 不会自我循环。
+          if (this.isWideLayout() && miniBarStyle === HdsBarStyle.COLLAPSE
+            && mode === HdsTabsBarChangeMode.NORMAL) {
+            this.tabController.applyMiniBarStyle(HdsBarStyle.EXPAND)
+          }
         }
       };
     }
