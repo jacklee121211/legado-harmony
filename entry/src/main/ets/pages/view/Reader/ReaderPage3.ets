@@ -660,6 +660,34 @@ export default struct ReaderPage3 {
     const h: number = this.windowHeight > 0 ? this.windowHeight : this.settingState.viewPortHeight;
     return FoldForm.hasOrientationButton(deviceInfo.deviceType, w, h);
   }
+
+  /**
+   * 折叠形态变化（阅读页存活期间开合设备）⇒ 方向回到**新形态的默认**（2026-11-28）。
+   *
+   * 场景：G 态/双屏横屏阅读中把设备折回单屏 —— 若保持横屏锁，单屏外屏就会横屏
+   *   （真机实证：xt2.log 11:48:28 外屏 Bounds 2442×1140 / Rotation 90 的回归视觉）。
+   *   新口径「手机全形态默认竖屏」⇒ 形态一切换就把横屏阅读拉回竖屏。
+   *
+   * 为什么复用 `toggleReaderOrientation()`：那是全工程唯一的"方向翻转 + 等翻转
+   *   + 排版重建"通路（单一通路原则）；这里只负责判定"该不该翻"，不另起第二条
+   *   setPreferredOrientation 通路。
+   * 回退：删掉本字段与本方法即可。
+   */
+  @StorageProp('foldFormMode') @Watch('onReaderFoldFormChanged') readerFoldFormMode: number = 0;
+
+  private onReaderFoldFormChanged(): void {
+    if (!this.useManualOrientation()) {
+      return;
+    }
+    // 手机所有形态默认竖屏（2026-11-28 口径）⇒ 只要当前是横屏就切回去；
+    // 竖屏（含 G 态竖屏默认态）无需动作。
+    const curW: number = (AppStorage.get<number>('windowWidth') ?? 0) as number;
+    const curH: number = (AppStorage.get<number>('windowHeight') ?? 0) as number;
+    const curLandscape: boolean = (curW > 0 && curH > 0) ? (curW > curH) : this.readerLandscape;
+    if (curLandscape) {
+      this.toggleReaderOrientation();
+    }
+  }
   /** 当前是否横屏（切换按钮的图标与目标方向都依赖它） */
   @State readerLandscape: boolean = false;
   // ⚠️ 亮暗色重构（2026-09-23）：`colorMode` 从 `@StorageLink('colorMode')`（与系统深浅色
@@ -7613,11 +7641,17 @@ oAnimInitNode 配套） */
         });
       this.avoidAreaCb = null;
     }
-    // ★ 仅**平板**：退出阅读页恢复**自由旋转**（2026-10-23；2026-10-24 收窄为仅平板）。
-    //   进入阅读页时锁了方向（见 `aboutToAppear`），这里必须还原，
-    //   否则书架等页面也会被锁死。2in1 从未锁方向 ⇒ 无需还原。
+    // ★ 退出阅读页恢复**设备默认方向**（2026-11-28 新口径）。
+    //   旧实现恢复 AUTO_ROTATION（自动旋转）；2026-11-28 用户拍板
+    //   「所有的形态都不能自动旋转只能靠手动」⇒ 全应用不再出现 AUTO_ROTATION，
+    //   恢复目标 = `EntryAbility.initWindowProcess` 的启动默认同源：
+    //   平板 / 2in1 = 横屏，手机（含折叠屏全形态）= 竖屏。
+    //   回退：把 restore 改回 `window.Orientation.AUTO_ROTATION` 即恢复旧行为。
     if (this.useManualOrientation()) {
-      WindowAbility.getInstance().setOrientationDirect(window.Orientation.AUTO_ROTATION);
+      const restoreOrientation: window.Orientation = deviceInfo.deviceType === 'phone'
+        ? window.Orientation.PORTRAIT
+        : window.Orientation.LANDSCAPE;
+      WindowAbility.getInstance().setOrientationDirect(restoreOrientation);
     }
     // 2026-11-03（R3 收尾）：`PDF_ZOOM_ACTIVE` 已不存在（PDF 放大体系删除）
     // ★ 同理清掉「无动画档」标志（2026-10-26）：它决定 `Index.onBackPress()` 要不要

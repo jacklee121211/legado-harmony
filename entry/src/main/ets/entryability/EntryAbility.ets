@@ -23,7 +23,6 @@ import { OfflineMode } from '../common/utils/OfflineMode';
 // 设置常量表（2026-11-07）：「阅读器信息窗」主开关的启动灌值需要键名与真源默认值
 import MySetConstants from '../common/constants/MySetConstants';
 import { PreferencesUtil } from '@pura/harmony-utils';
-import FoldForm from '../common/utils/FoldForm';
 // 音量键翻页默认值一次性迁移（2026-10-19）：新装默认开、老用户保持关（见该文件头）
 import { KeyVolDefaultMigration, HapticsDefaultMigration } from '../common/utils/KeyVolDefaultMigration';
 // 标定模式全局信号（2026-10-10）：冷启动回填到 AppStorage
@@ -760,36 +759,30 @@ export default class EntryAbility extends UIAbility {
     });
     WindowAbility.getInstance().setWindowLayoutFullScreen(true);
     // ══════════════════════════════════════════════════════════════════════════
-    // 屏幕方向策略（2026-10-23 用户拍板）
+    // 屏幕方向策略（2026-11-28 用户拍板，第三版；推翻 2026-10-23「自由旋转」与
+    //   2026-11-27「折叠设备跟随桌面」两版）
     // ══════════════════════════════════════════════════════════════════════════
-    //   · **手机：锁竖屏**（用户原话「手机不支持横屏」）。
-    //     旧实现手机**完全没设方向** ⇒ 走系统默认（多数手机可自由旋转）
-    //     ⇒ 横屏下布局没做过适配 = 用户看到的"横竖屏切换很烂"。
-    //   · **平板 / 2in1（笔记本模式）：自由旋转**（用户原话「自由旋转」）。
-    //     旧实现只有 tablet 设了 `AUTO_ROTATION_RESTRICTED`（受限旋转，部分方向不可用），
-    //     2in1 完全没处理。
+    //   用户原话：「平板/2n1 默认横屏，其他都是默认竖屏，所有的都靠按钮切换，
+    //     所有的形态都不能自动旋转只能靠手动」。
+    //   ⇒ 本方法**只在启动时设一次默认方向**，此后全应用没有任何自动旋转；
+    //     方向变更只有一条通路 = 阅读页顶栏横竖屏按钮（`ReaderPage3.toggleReaderOrientation`）。
+    //   · **手机（含折叠屏 F/M/G 全形态）：默认竖屏** —— G 态也竖屏起步，
+    //     要横屏由阅读页按钮切（按钮只在 平板/2in1/三屏G态/PuraXMax展开 显示，
+    //     见 `FoldForm.hasOrientationButton`）。
+    //     这样折叠屏 F 态外屏不会再出现"启动即横屏"
+    //     （真机实证：xt2.log 11:48:28 外屏 Bounds 2442×1140 / Rotation 90）。
+    //   · **平板 / 2in1：默认横屏**（阅读为主的大屏，横屏是主形态）。
+    //     ⚠️ 2in1 是自由窗口设备，锁横屏会把窗口拽成横长条 —— 若真机与多窗口手势冲突，
+    //     回退点：把 `2in1` 从本分支挪到"不设方向"。
     //   依据：`setPreferredOrientation(orientation: Orientation): Promise<void>`
-    //        见 `…\ets\api\@ohos.window.d.ts`，`@since 9`；枚举 `window.Orientation`
-    //        含 `PORTRAIT` / `AUTO_ROTATION` / `AUTO_ROTATION_RESTRICTED` 等。
-    //   回退：改回 `if (deviceInfo.deviceType === 'tablet') { … AUTO_ROTATION_RESTRICTED }`
-    //        即恢复改造前行为（手机会重新变成可旋转）。
+    //        见 `…\ets\api\@ohos.window.d.ts`，`@since 9`。
+    //   回退：恢复上一版「折叠设备 AUTO_ROTATION」分支即回 2026-11-27 行为。
     if (deviceInfo.deviceType === 'phone') {
-      // ⚠️ 2026-11-27：折叠屏（含三折叠）的 `deviceType` **也是 `phone`**
-      //   （官方 FAQ `faqs-arkui-340`），若这里无条件锁 PORTRAIT，三屏态就被钉成竖屏，
-      //   而三屏要对齐平板（可自由旋转 + 手动横竖屏按钮）。
-      //   【待验证】无折叠真机：这里只做"可折叠设备不锁竖屏"这一层放开，
-      //   具体形态判定交给阅读页的 `useManualOrientation()`（每次求值，能跟随开合）。
-      //   回退：把 `!FoldForm.isFoldable()` 去掉即恢复"所有 phone 锁竖屏"。
-      if (!FoldForm.isFoldable()) {
-        WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.PORTRAIT);
-      } else {
-        // 折叠设备：跟随桌面（与平板同口径的自由旋转类策略）
-        WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.AUTO_ROTATION);
-      }
-    } else {
-      // tablet / 2in1 / 其它宽屏设备：自由旋转
-      WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.AUTO_ROTATION);
+      WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.PORTRAIT);
+    } else if (deviceInfo.deviceType === 'tablet' || deviceInfo.deviceType === '2in1') {
+      WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.LANDSCAPE);
     }
+    // 其它未知 deviceType：不设方向（跟随窗口/系统默认，不引入自动旋转）。
     WindowAbility.getInstance().initWindowSize();
   }
 
