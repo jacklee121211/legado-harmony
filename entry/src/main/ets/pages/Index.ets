@@ -3225,6 +3225,15 @@ struct Main {
           : Array<NavDestinationTransition> | undefined => {
           return this.ltDelegate(op, isEnter, param as ReaderRouteParam)
         })
+        // ── 媒体播放器打开时，返回键 = 关闭播放器（2026-11-26 用户反馈）──────────
+        // 与另一分支同口径；机理与分支说明见上面 `onBackPressed` 那处注释。
+        .onBackPressed((): boolean => {
+          if (AppStorage.get<boolean>('MEDIA_VIEWER_OPEN') === true) {
+            AppStorage.setOrCreate('MEDIA_VIEWER_CLOSE_REQ', Date.now())
+            return true
+          }
+          return false
+        })
         // ⚠️ 通用事件名是 `onDisAppear`（common.d.ts:20001，组件移出树时触发 ⇒ 返回转场之后）；
         //    NavDestinationAttribute 上没有 onDisappear 拼法（编译器实测纠正）。
         // ★ 配色还原·主还原点（2026-09-24 屏闪修复第三轮）：
@@ -3318,6 +3327,22 @@ struct Main {
           if ((param as ReaderRouteParam).longTakeTransitionParam !== undefined) {
             this.readerLtSession.setNewSize(nv)
           }
+        })
+        // ── 媒体播放器打开时，返回键 = 关闭播放器（2026-11-26 用户反馈）──────────
+        // 用户原话：「播放组件的返回手势是直接关闭该书籍，而不是关闭播放组件…
+        //   返回手势应该是关闭该播放组件」。
+        // 机理：播放器是 ReaderPage3 内部的 overlay，**不是** NavDestination
+        //   ⇒ 返回事件被本层默认消费并 pop 整个阅读页。全工程原先没有一处注册
+        //   `onBackPressed`（只有注释），所以必须在**这里**拦。
+        // 返回值 true = 消费本次返回（SDK `nav_destination.d.ts:720`，@since 10）。
+        // 具体"关播放器/回列表/回书籍"的分支由阅读页自己按进入来源决定。
+        .onBackPressed((): boolean => {
+          if (AppStorage.get<boolean>('MEDIA_VIEWER_OPEN') === true) {
+            // 置这个信号 ⇒ 阅读页 @StorageLink 收到后走 closeMediaViewer()
+            AppStorage.setOrCreate('MEDIA_VIEWER_CLOSE_REQ', Date.now())
+            return true
+          }
+          return false
         })
         // ★★ 2026-10-02 关键修复：一镜到底分支**必须关掉系统转场（NONE）** ★★
         //   根因（用户 2026-10-02 反馈 2 条现象一次解释）：

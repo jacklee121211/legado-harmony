@@ -54,6 +54,22 @@ export struct CardLongTakeDelegate {
    */
   @StorageLink('READER_READ_MODE') readModeFlag: string = '';
 
+  /**
+   * 媒体播放器是否打开（2026-11-26 用户反馈「右滑会误触一镜到底返回书架」）。
+   *
+   * 用户要求：播放器里左右滑应当在**同页素材间切换**，不该退回书架。
+   * 机理与上面两条完全一致 —— 抢手势的就是本类 `ExitGestureStyle()` 的
+   * `PanGesture(direction: Right)`，`onActionStart` 里直接 `options?.pop()`。
+   * ⇒ 只能在**这里**关（`Index.onBackPress()` 收不到，系统侧滑也不是元凶）。
+   *
+   * 关法与无动画档 / PDF 放大态**同一套**（工程已验证）：
+   *   `gestureFingers()` 返回 9（注册期就不识别） + `isGestureDisabled()` 兜底（回调期）。
+   *   只改其中一处不够：手势一旦被识别就会吞掉本次触摸，播放器的滑动就收不到事件。
+   *
+   * ⚠️ 键由 `ReaderPage3` 的 mediaViewer 开关**唯一写入**（单一通路），不要别处写。
+   */
+  @StorageLink('MEDIA_VIEWER_OPEN') mediaViewerOpen: boolean = false;
+
   private rectWidth: number = 0;
   private scaleValue: number = 0;
   private animationCount: number = 0;
@@ -78,6 +94,11 @@ export struct CardLongTakeDelegate {
     if (this.readModeFlag === 'none') {
       return true;
     }
+    // ── 媒体播放器打开：右滑要给"切换上一个素材"，不能退回书架（2026-11-26）──────
+    // 机理同无动画档，见 `mediaViewerOpen` 字段注释。退出仍走播放器的关闭按钮。
+    if (this.mediaViewerOpen) {
+      return true;
+    }
     return (((this.longTakeSession.getTransitionParam().options?.isGestureEnabled != undefined)
       && (!this.longTakeSession.getTransitionParam().options?.isGestureEnabled))
       || (this.longTakeSession.getTransitionParam().snapShotComponentId != undefined))
@@ -92,6 +113,10 @@ export struct CardLongTakeDelegate {
    */
   private gestureFingers(): number {
     if (this.readModeFlag === 'none') {
+      return 9;
+    }
+    // 媒体播放器打开 ⇒ 同样从源头关闭（只判回调不够，见本方法注释）
+    if (this.mediaViewerOpen) {
       return 9;
     }
     return 1;

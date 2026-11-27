@@ -1187,6 +1187,31 @@ oAnimInitNode 配套） */
   @State mediaViewerUri: string = ''
   @State mediaViewerPath: string = ''
   /**
+   * 当前播放的素材在同页清单里的下标（0 基；-1 = 无）。
+   * 播放器里左右滑切换用它做环比计算（见 `switchMedia()`）。
+   */
+  @State mediaViewerIndex: number = -1
+  /**
+   * 播放器的**进入来源**（2026-11-26 用户要求区分返回目标）。
+   *
+   * 0 = 从右下角/顶栏图标**直达**（单素材章）⇒ 关闭回书籍；
+   * 1 = 从「本章媒体」列表进入 ⇒ 关闭回列表。
+   * 用户原话：「如果是从点击图标进入的播放组件则返回到书籍，
+   *   如果是从本章资源列表进入的播放组件，则返回本章资源列表」。
+   */
+  @State mediaOpenFrom: number = 1
+  /**
+   * 「关闭播放器」请求信号（2026-11-26）。
+   *
+   * 来源：`Index` 两个 NavDestination 的 `onBackPressed`（用户按返回/侧滑手势）。
+   * 播放器是**本页内部的 overlay**，不是 NavDestination，返回事件原本会被
+   * NavDestination 默认消费并 pop 掉整本书（用户原话：「返回手势直接关闭该书籍，
+   * 而不是关闭播放组件，这个不对」）。
+   * ⇒ 由 Index 消费返回并置一个时间戳，这里 `@Watch` 收到后只关播放器、不动书籍。
+   * 为什么用时间戳而不是布尔：连点返回要每次都能生效（布尔第二次不变就不触发 @Watch）。
+   */
+  @StorageLink('MEDIA_VIEWER_CLOSE_REQ') @Watch('onMediaCloseReq') mediaCloseReq: number = 0
+  /**
    * 字体就绪代数（2026-10-20 新增）。
    *
    * ArkUI 侧的自定义字体是**异步注册**的（`Font.registerFont` 返回 void、无完成回调，
@@ -10242,6 +10267,12 @@ oAnimInitNode 配套） */
           // 复用本页**唯一**的顶部安全区口径 `readerTopInset()`（沉浸态冻结值的完整说明见
           // `PdfViewerPage.ets:568-581`），不要在播放器内部自己读 AppStorage。
           topInset: this.readerTopInset(),
+          // 同页素材切换（2026-11-26 用户要求）：当前章 items 的总数与下标（1 基显示）
+          totalInChapter: this.bookMedia.length > 0 ? this.bookMedia[0].items.length : 0,
+          indexInChapter: this.mediaViewerIndex + 1,
+          onSwitch: (delta: number): void => {
+            this.switchMedia(delta)
+          },
           onClose: (): void => {
             this.closeMediaViewer()
           }
@@ -10852,6 +10883,20 @@ oAnimInitNode 配套） */
       return
     }
     Haptics.tap()
+    // ── 单素材直达（2026-11-26 用户要求）────────────────────────────────────
+    // 用户原话：「如果该页面只有一个资源，点击图标，进入本章媒体列表，然后选择播放，
+    //   是不是多此一举？如果本章媒体列表只有一个，点击直接就进入播放组件就很舒服，
+    //   如果有多个媒体，则进入本章媒体列表供用户选择」。
+    // ⇒ 只有 1 条时跳过列表直接播；>=2 条才列表。
+    // ⚠️ 直达时 `showMediaPanel` 保持 false（压根没进过列表），
+    //   关闭播放器才回书籍 —— 与"从列表进入则回列表"的分支见 `closeMediaViewer()`。
+    const items: MediaItem[] = this.bookMedia[0].items
+    if (items.length === 1) {
+      this.mediaOpenFrom = 0  // 0 = 图标直达
+      void this.openMedia(items[0])
+      return
+    }
+    this.mediaOpenFrom = 1  // 1 = 从列表进入
     this.showMediaPanel = true
   }
 
@@ -10873,9 +10918,68 @@ oAnimInitNode 配套） */
     this.mediaViewerLabel = item.label
     this.mediaViewerPath = path
     this.mediaViewerUri = MediaCache.uriOf(path)
+    // ⚠️ 不能用 `bookMedia.indexOf(item)`：`MediaItem` 是 class，
+    //   ArkTS 不支持 structural typing（编译报 `arkts-no-structural-typing`）。
+    //   匹配口径用 (kind, href) —— 同一章内这两者唯一（`MediaIndex` 已按此去重）。
+    // ⚠️ 索引是**章内 items 下标**，不是 `bookMedia`（章数组）的下标：
+    //   用户说的"同页有三个素材"= 当前这一章的 `items` 有三个（见 `switchMedia`）。
+    const items: MediaItem[] = this.bookMedia.length > 0 ? this.bookMedia[0].items : []
+    let idx: number = 0
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].kind === item.kind && items[i].href === item.href) {
+        idx = i
+        break
+      }
+    }
+    this.mediaViewerIndex = idx
     this.showMediaViewer = true
+    // 播放器打开 ⇒ 关掉一镜到底的右滑返回，把左右滑让给"切换同页素材"
+    // （消费端 `CardLongTakeDelegate.mediaViewerOpen`，双保险：fingers=9 + 回调期禁）
+    AppStorage.setOrCreate('MEDIA_VIEWER_OPEN', true)
     hilog.info(0x0000, 'MediaPanel', 'open: kind=%{public}d label=%{public}s uri=%{public}s',
       item.kind, item.label, this.mediaViewerUri)
+  }
+
+  /**
+   * 播放器里左右滑 ⇒ 在同页素材间**循环**切换。
+   *
+   * 用户原话：「本页有三个素材，我点击第二个，然后左滑会切换第三个，右滑会切换第一个」
+   *   ⇒ 语义是环比，不是到边界停。
+   * ⚠️ 切换必须**重建播放器元数据**（kind/uri/label 都变）：只改 uri 会让
+   *   视频节点继续用旧 src（`VideoOptions.src` 也是构造参数），
+   *   所以复用 `openMedia()` 那条"取字节→落盘→置状态"的完整链路，而不是就地改字段。
+   * 回退：删掉本方法与播放器里的 `PanGesture` 即回到"只有关闭按钮"。
+   */
+  private switchMedia(delta: number): void {
+    // ⚠️ 切换范围是**当前章的 items**（同页素材），不是 `bookMedia`（章数组）
+    if (this.bookMedia.length === 0) {
+      return
+    }
+    const items: MediaItem[] = this.bookMedia[0].items
+    const n: number = items.length
+    if (n <= 1) {
+      return
+    }
+    const next: number = (this.mediaViewerIndex + delta + n) % n
+    hilog.info(0x0000, 'MediaPanel', 'switch: %{public}d -> %{public}d (of %{public}d)',
+      this.mediaViewerIndex, next, n)
+    void this.openMedia(items[next])
+  }
+
+  /**
+   * 返回键/侧滑 ⇒ **只关播放器**（2026-11-26 用户要求）。
+   *
+   * 入口是 `Index` 两个 NavDestination 的 `onBackPressed`：它在播放器打开时
+   * 消费返回并置 `MEDIA_VIEWER_CLOSE_REQ`，本方法收到后走正常的关闭链路
+   * （按进入来源决定回书籍还是回列表）。
+   * ⚠️ 不能在这里顺手收面板：`closeMediaViewer()` 已经处理了面板与来源分流。
+   */
+  private onMediaCloseReq(): void {
+    if (!this.showMediaViewer) {
+      return
+    }
+    hilog.info(0x0000, 'MediaViewer', 'close by back gesture');
+    this.closeMediaViewer()
   }
 
   /**
@@ -10892,9 +10996,18 @@ oAnimInitNode 配套） */
     this.showMediaViewer = false
     this.mediaViewerUri = ''
     this.mediaViewerPath = ''
-    // 回到列表：本章仍有媒体才重新打开面板（防"媒体在播放期间被清空"时弹一个空面板）
-    if (this.bookMedia.length > 0) {
+    this.mediaViewerIndex = -1
+    // 播放器关闭 ⇒ 放开一镜到底的右滑返回（否则退出阅读时右滑永远不生效）
+    AppStorage.setOrCreate('MEDIA_VIEWER_OPEN', false)
+    // ── 返回目标按**进入来源**分流（2026-11-26 用户要求）─────────────────────
+    // 用户原话：「如果是从点击图标进入的播放组件则返回到书籍，
+    //   如果是从本章资源列表进入的播放组件，则返回本章资源列表」。
+    // 0 = 图标直达 ⇒ 压根没进过列表 ⇒ 直接回书籍（不能弹一个用户从没见过的列表）；
+    // 1 = 列表进入 ⇒ 回列表继续选。
+    if (this.mediaOpenFrom === 1 && this.bookMedia.length > 0) {
       this.showMediaPanel = true
+    } else {
+      this.showMediaPanel = false
     }
   }
 
