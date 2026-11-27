@@ -8,6 +8,7 @@ import { LongTakeTransitionParam } from './utils/LongTakeTransitionParam';
 import { CustomTransitionOptions, LongTakeTransitionOptions } from './utils/Options';
 import { SnapShotImage } from './utils/SnapShotImage';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import FoldForm from '../utils/FoldForm';
 
 const TAG: string = 'ezCustomTransition';
 
@@ -52,6 +53,17 @@ export class ezCustomTransition {
    */
   private static isLongTakeEnabledDevice(): boolean {
     const type: string = deviceInfo.deviceType;
+    // ── 三折叠**全展开**：向平板对齐，不走一镜到底（2026-11-27 用户要求）────────
+    // ⚠️ 必须与 `UiMotion.longTakeAllowed()` **完全同源**（那边的注释明确警告过
+    //   "两套并存的判断"是历史坑）。折叠屏 `deviceType` 恒为 `phone`，
+    //   所以下面那条闸门对它落空，这里要单独拦。
+    //   只拦全展开（`FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED = 11`），
+    //   普通两折叠 / 三折叠其它形态仍保留一镜到底。
+    if (FoldForm.isTrifoldFullyExpanded()) {
+      hilog.info(0x00, TAG,
+        'longtake disabled on trifold fully-expanded (aligned with tablet), fallback to system transition');
+      return false;
+    }
     const on: boolean = type === 'phone';
     if (!on) {
       hilog.info(0x00, TAG,

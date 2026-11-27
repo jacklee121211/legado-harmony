@@ -5409,6 +5409,29 @@ oAnimInitNode 配套） */
     // 必须在 `migrateReaderSetting()` **之后**（滚动档不改 flipMode，但分页两档要把它
     // 对齐成 '0'/'1'）、在 `startPlay()` **之前**（首帧就要决定渲染谁）。
     this.loadReadMode();
+    // ── 进书时校正档位（2026-11-27，三折叠全展开对齐平板）─────────────────────
+    // 背景：三折叠全展开时 `readModeOptions()` 会去掉仿真档（见 `isNonPhoneLandscape`），
+    //   但 `loadReadMode()` 是**直接**按书持久化值赋值的，不检查"这一档在当前形态下还合不合法"。
+    //   ⇒ 用户上次在手机形态用仿真、这次全展开进书，会带着一个不可用的档位进来
+    //     （设置面板里选不中它、页面却还在仿真）。
+    //   原来只有"窗口尺寸变化"那条路径会校正（`onViewportChanged` → `ensureReadModeAvailable`），
+    //   进书这条路径漏了。
+    //
+    // ⚠️⚠️ **不要在这里调 `ensureReadModeAvailable()` / `switchReadMode()`**：
+    //   · `switchReadMode()` 副作用很重（存盘、重建渲染层、`applyReaderSystemBar`），
+    //     而且它会读 `session.pageRange` 算初始位置 —— 此刻还没 `startPlay()`，
+    //     `pageRange` 是 null ⇒ 会落到"上次读到的章首"而不是本次的落点，
+    //     等于**用一次静默切档把接续/进度落点搞丢**。
+    //   · 这里只需要"把值校正到合法档"，**不该触发任何切档动作** ——
+    //     因为紧接着的 `startPlay()` 本来就会按这个值初始化渲染，不存在"要重建"的问题。
+    //   ⇒ 直接改 `readMode`（不调 save/session/系统栏），语义是"本次会话的合法档位"。
+    //     不写盘：用户下次回到手机形态时仍是他自己选的仿真，符合"按形态各用各的"。
+    if (!this.outerMinimal && !this.readModeOptions().includes(this.readMode)) {
+      hilog.info(0x0000, 'testTag',
+        'loadReadMode: mode %{public}d unavailable in this form, fallback to flip-slide',
+        this.readMode);
+      this.readMode = READ_MODE_FLIP_SLIDE;
+    }
     // ── 2026-11-06 外屏：**首帧**就落在外屏允许的档位（自绘两档）─────────────
     //   放在 `loadReadMode()` 之后、`startPlay()` 之前：`loadReadMode()` 会按书持久化值
     //   恢复内屏档位（可能是仿真/横滑 = ReaderKit），不改的话 ReaderKit 会先在
@@ -11667,9 +11690,22 @@ oAnimInitNode 配套） */
   /**
    * 手机以外的设备是否处于横屏（平板 / 2in1 / 折叠屏展开）。
    * 用 AppStorage 的窗口 px 宽高比较（两者同一时刻写入），窗口未就绪时回退 viewPort。
+   *
+   * ── 三折叠全展开按**平板**对待（2026-11-27 用户要求）────────────────────────
+   * 用户原话：「三折叠全展开下，应该和平板以及 2n1 一样，**取消仿真模式**」。
+   * 为什么原来没生效：折叠屏的 `deviceInfo.deviceType` **恒为 `phone`**
+   *   （官方 FAQ `faqs-arkui-340`，见 `FoldForm` 头注释），所以下面那条
+   *   `deviceType === 'phone'` 直接 `return false` ⇒ 全展开时仍被当成手机，
+   *   仿真档照旧出现在「阅读方式」里。
+   *
+   * ⚠️ 注意本方法**还要求横屏**（`w > h`）。用户口径是"三折叠全展开 = 平板"，
+   *   而平板上仿真档的取消也只在**横屏**发生（见上方 `readModeOptions` 的
+   *   2026-10-31 拍板）。两者对齐 ⇒ 全展开但竖屏时仍保留仿真档，与平板竖屏一致。
+   *   这样不会引入"折叠屏比平板更激进"的新口径。
    */
   private isNonPhoneLandscape(): boolean {
-    if (deviceInfo.deviceType === 'phone') {
+    // 三折叠全展开 ⇒ 视同非手机（再走下面的横屏判定）
+    if (deviceInfo.deviceType === 'phone' && !FoldForm.isTrifoldFullyExpanded()) {
       return false;
     }
     const w: number = this.windowWidth > 0 ? this.windowWidth : this.settingState.viewPortWidth;

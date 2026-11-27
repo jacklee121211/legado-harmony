@@ -1,5 +1,6 @@
 import { curves } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import FoldForm from './FoldForm';
 
 /**
  * UI 动效统一参数（2026-09-21，2026-09-23 增补弹簧令牌）。
@@ -403,6 +404,21 @@ export default class UiMotion {
    */
   static longTakeAllowed(): boolean {
     if (!UiMotion.LONGTAKE_ENABLED) {
+      return false;
+    }
+    // ── 三折叠**全展开**：向平板对齐，不走一镜到底（2026-11-27 用户要求）────────
+    // 用户原话：「理论上来说三折叠全展开下，应该和平板以及 2n1 一样，
+    //   取消仿真模式，并且不再使用一镜到底打开方式」。
+    //
+    // 为什么这里要单独拦：折叠屏的 `deviceInfo.deviceType` **恒为 `phone`**
+    //   （官方 FAQ `faqs-arkui-340`，见 `FoldForm` 头注释），所以下面的
+    //   `deviceType === 'phone'` 闸门对三折叠全展开**完全落空** ⇒ 会继续走一镜到底。
+    //
+    // ⚠️ 只拦「全展开」（`FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED = 11`），
+    //   **不拦**普通两折叠 / 三折叠的其它形态 —— 下面 389-393 行那条告诫仍然有效：
+    //   把折叠机型整体拦掉会让 PuraX Max / Mate X / XT 全部失去一镜到底。
+    //   用户要的只是"全展开 ≈ 平板"这一种形态。
+    if (FoldForm.isTrifoldFullyExpanded()) {
       return false;
     }
     // 唯一设备闸门：只有手机用一镜到底（原因见上方头注释）
