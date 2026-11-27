@@ -119,17 +119,14 @@ export default class FoldForm {
   static readonly DIAG: boolean = true;
 
   /**
-   * PuraX Max 是否需要横竖屏按钮。
+   * 「横屏长方形大屏」识别比例（长边/短边，2026-11-28 真机标定）。
    *
-   * 用户口径：「除了 puraxmax 都没有横竖屏切换按钮，puraxmax 给横竖屏切换按钮
-   *   因为 puraxmax 的比例更趋近于长方形」。
-   *
-   * ⚠️ 判定不能靠机型名（`deviceInfo.productModel` 各机型不同且无法穷举），
-   *   改用**运行时窗口宽高比**：PuraX Max 展开后的可视区明显更"长条"。
-   *   【待验证】阈值 1.45 未经真机标定 —— 本机没有 PuraX Max。
-   *   真机日志确认后按实测值调整（`DIAG` 打开时日志里有 w/h，可直接读）。
+   * 旧值 1.45 是未标定的猜测 —— 真机 puraxmax.log 实测 PuraX Max 展开 =
+   * 939.64/664.73 = **1.4137** < 1.45 ⇒ 按钮永远不出现（P1 缺陷，已修）。
+   * 阈值取 **1.3**：与 M 态（1.09 一带）、XT2 双屏 LM（1.049）保持安全间距。
+   * 证据：官方《阔折叠/阔直板应用开发》939*664vp + puraxmax.log ReaderKit 配置。
    */
-  static readonly PURAX_MAX_RATIO: number = 1.45;
+  static readonly PURAX_MAX_RATIO: number = 1.3;
 
   private static lastLogKey: string = '';
 
@@ -412,32 +409,45 @@ export default class FoldForm {
   }
 
   /**
-   * 是否显示**横竖屏切换按钮**。
+   * 是否显示**横竖屏切换按钮**（2026-11-28 按真机标定数据重做）。
    *
    * 规则（用户口径逐条落地）：
-   *   · 非手机（平板 / 2in1）⇒ 显示（原有行为，不变）；
-   *   · 三屏 ⇒ 显示（「三屏下……有横竖屏切换按钮」）；
-   *   · 双屏 ⇒ 仅 **PuraX Max** 显示（「除了 puraxmax 都没有横竖屏切换按钮」）；
-   *   · 单屏 ⇒ 不显示（「单屏……没有横竖屏切换按钮」）。
+   *   · 平板 / 2in1 ⇒ 显示（原有行为，不变）；
+   *   · 三屏（G 态）⇒ 显示；
+   *   · 双屏 ⇒ 仅"PuraX Max 一类长方形大屏"显示 —— **双门槛**：
+   *       短边 ≥ `WIDE_WINDOW_VP`(600vp) 且 长短比 ≥ `PURAX_MAX_RATIO`(1.3)。
+   *   · 单屏 ⇒ 不显示。
    *
-   * PuraX Max 用**宽高比**识别（见 `PURAX_MAX_RATIO`）：它展开后更接近长方形，
-   * 而普通 Mate X 展开后接近方形。这不依赖机型名，可退化也可扩展。
+   * ── 为什么是"双门槛"且**不区分横竖屏**（2026-11-28 修正记录）──────────────
+   *   · 旧版只看 max/min 比例 ≥1.45：真机标定 1.4137 < 1.45 ⇒ PuraX Max 按钮消失；
+   *     且 Pura X 展开（440×707 竖屏，比例 1.607）会**误中**给按钮（口径要求不给）。
+   *   · 若改成"只在横屏判"：新方向口径下 PuraX Max 默认竖屏起步，竖屏看不到按钮
+   *     就永远进不了横屏 ⇒ 必须竖屏也能看到按钮。
+   *   · 短边 ≥600vp 恰好分开 Pura X 展开（440）与 PuraX Max（664.7）；
+   *     比例 ≥1.3 恰好分开 PuraX Max（1.4137）与 M 态（1.09）/XT2 LM（1.049）。
+   *     两个门槛同时约束两种方向 ⇒ 默认竖屏与切横后都稳定显示。
+   *
+   * ⚠️ 入参单位是 **vp**（2026-11-28 从 px 改）：短边门槛需要真实 vp。
+   *   调用方（`ReaderPage3.useManualOrientation`）负责用 `display.scaledDensity` 折算。
+   *   窗口数据取不到（≤0）时：平板/2in1/三屏仍可判，双屏保守返回 false（不给按钮）。
    */
-  static hasOrientationButton(deviceType: string, winW: number = 0, winH: number = 0): boolean {
+  static hasOrientationButton(deviceType: string, winWvp: number = 0, winHvp: number = 0): boolean {
     if (deviceType !== 'phone') {
       return true;
     }
-    const mode: FoldMode = FoldForm.form(winW, winH);
+    const mode: FoldMode = FoldForm.form();
     if (mode === FoldMode.TRIPLE) {
       return true;
     }
     if (mode === FoldMode.DUAL) {
-      // PuraX Max 例外：靠宽高比识别（更接近长方形）
-      if (winW > 0 && winH > 0) {
-        const ratio: number = winW > winH ? winW / winH : winH / winW;
-        return ratio >= FoldForm.PURAX_MAX_RATIO;
+      // PuraX Max 一类"长方形大屏"：双门槛识别（见方法头注释）
+      if (winWvp <= 0 || winHvp <= 0) {
+        return false;
       }
-      return false;
+      const longSide: number = winWvp > winHvp ? winWvp : winHvp;
+      const shortSide: number = winWvp > winHvp ? winHvp : winWvp;
+      return shortSide >= FoldForm.WIDE_WINDOW_VP
+        && longSide / shortSide >= FoldForm.PURAX_MAX_RATIO;
     }
     return false;
   }

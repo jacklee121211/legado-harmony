@@ -655,10 +655,28 @@ export default struct ReaderPage3 {
    *   ⇒ 退回纯 `deviceType === 'tablet'`（与改版前一致）。
    */
   private useManualOrientation(): boolean {
-    // 窗口尺寸用于 PuraX Max 的宽高比识别（见 FoldForm.PURAX_MAX_RATIO）
+    // 窗口尺寸用于 PuraX Max 一类"长方形大屏"的几何识别
+    // （见 FoldForm.PURAX_MAX_RATIO / WIDE_WINDOW_VP）。
+    // ⚠️ 2026-11-28：`hasOrientationButton` 入参从 px 改为 **vp**
+    //   （短边 ≥600vp 门槛需要真实 vp），这里按工程既有口径用
+    //   `display.scaledDensity` 折算（SDK `@ohos.display.d.ts:1340`；
+    //   本文件 `:3463` 居中起手区判定同款换算）。
     const w: number = this.windowWidth > 0 ? this.windowWidth : this.settingState.viewPortWidth;
     const h: number = this.windowHeight > 0 ? this.windowHeight : this.settingState.viewPortHeight;
-    return FoldForm.hasOrientationButton(deviceInfo.deviceType, w, h);
+    if (w > 0 && h > 0) {
+      let den: number = 1;
+      try {
+        const d: display.Display = display.getDefaultDisplaySync();
+        if (d.scaledDensity > 0) {
+          den = d.scaledDensity;
+        }
+      } catch (e) {
+        // 取不到密度：den=1 按 px 传 —— 比例门槛仍准确，宽度门槛会失真（保守方向）
+      }
+      return FoldForm.hasOrientationButton(deviceInfo.deviceType, w / den, h / den);
+    }
+    // 极早期窗口数据缺失：只能判 deviceType / 形态档，双屏几何门槛走不了（保守不给）
+    return FoldForm.hasOrientationButton(deviceInfo.deviceType);
   }
 
   /**
