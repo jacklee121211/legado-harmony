@@ -87,11 +87,13 @@ export default class ShelfPrefs {
   /** 宫格一行显示几本（2026-10-23；0 = 自动跟随断点，见 autoColumns 注释） */
   private static readonly K_GRID_COLUMNS: string = 'shelf_grid_columns';
   /**
-   * 折叠形态分档键前缀（2026-11-26）。
+   * 折叠形态分档键前缀（2026-11-26，2026-11-28 修正注释）。
    *
-   * 需求：「展开/折叠两份独立持久化互不影响」。
-   * 实际键 = `shelf_grid_columns_expanded` / `shelf_grid_columns_folded`；
-   * **非折叠设备继续用上面的原键**（`FoldForm.columnBucket()` 返回 `''`），
+   * 需求：「单屏/双屏/三屏三套独立持久化互不影响」（用户 2026-11-27 口径，
+   * 替换掉更早的"展开/折叠两份"版本）。
+   * 实际键 = `shelf_grid_columns_single` / `_dual` / `_triple`
+   * （后缀来自 `FoldForm.columnBucket()` 的三档返回值）；
+   * **非折叠设备继续用上面的原键**（`columnBucket()` 返回 `''`），
    * ⇒ 平板/手机的历史值不丢、不需要迁移。
    */
   private static readonly K_GRID_COLUMNS_BUCKET_PREFIX: string = 'shelf_grid_columns_';

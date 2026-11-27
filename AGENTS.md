@@ -260,6 +260,16 @@ V2.0.2 封面圆角对齐 + 进场更顺
   4. **别再犯**：曾经出现过"只在横屏时禁用"（`isLandscapeWideDevice()`）与
      "2in1 + 横屏禁用"（旧 `longTakeAllowed()`）**两套并存且不等价**的判断，
      正是这类"按形态打补丁"造成了排查混乱。**形态/方向类问题一律回到设备级隔离**。
+  ⚠️ **2026-11-28 修订（读这条时注意时序）**：上面第 1 点写的"没有任何地方重算盒子"
+     是 2026-10-23 当时的事实；**2026-10-24 已补** `LongTakeSession.syncBoxToWindow()`
+     （提交 1aabcf0 / V2.2.4B 起）：`onSizeChange → setNewSize → syncBoxToWindow()`
+     会在"已落定阅读态"重算 `winWvp/winHvp` 并 `applyReadingFull()`，开关 =
+     `UiMotion.LT_BOX_FOLLOW_WINDOW`（当前 true，随 3.2.2 上线）。
+     ⇒ 折叠屏"进书后开合窗口"的盒子分叉已有跟随机制；但 xts 真机（3.2.2，2026-11-27
+     日志）仍观察到展开后内容约 1/3 宽 —— 剩余嫌疑是 **ReaderKit 原生 surface 对
+     窗口剧变/旋转的重分配**（平板旋转 65.7% 同款机理）或部署时序，待探针轮定位
+     （`FoldForm.DIAG` 已加 display px/密度字段）。判定口径也演进到第三版
+     （单屏档+窄竖窗保留、展开大屏全取消），见 `UiMotion.longTakeAllowed()` 头注释。
 - **`ReaderSetting.viewPortWidth/Height` 不会自己跟着窗口走 —— 进书前必须主动校准**（2026-10-23 真机实证）：
   - 全工程只有两处赋值：`applyViewportNow()`（由 `@Watch('onViewportChanged')` 驱动）与
     `windowSizeCb`（由 `WindowAbility.onWindowSizeChange` 的 150ms 防抖驱动）。
