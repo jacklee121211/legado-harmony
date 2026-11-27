@@ -25,10 +25,12 @@
  *   本文件不再承载方向判定（2026-11-27 版 `hasOrientationButton` 的"比例定向"逻辑
  *   已按真机标定数据重做，见该方法注释）。
  *
- * ⇒ 归纳成**三档形态**（本文件唯一对外语义）：
- *   · `FORM_SINGLE` 单屏（手机态）：无列数滑块、一镜到底、无横竖屏按钮；
- *   · `FORM_DUAL`   双屏（两折叠展开 / 三折叠的双屏）：有列数滑块、一镜到底、
- *                   **无**横竖屏按钮（PuraX Max 例外，见 `hasOrientationButton`）；
+ * ⇒ 归纳成**三档形态**（本文件唯一对外语义，行为以 2026-11-28 口径为准）：
+ *   · `FORM_SINGLE` 单屏（手机态）：无列数滑块、**有**一镜到底、无横竖屏按钮；
+ *     覆盖普通直板机 / 一切折叠态 / 外屏态 / 阔直板 Pura X View；
+ *   · `FORM_DUAL`   双屏（两折叠展开 / 三折叠的双屏 / XT2 LM·RM / PuraX Max 展开）：
+ *                   有列数滑块；一镜到底仅"窄竖窗（<600vp，即 Pura X 展开）"保留；
+ *                   横竖屏按钮仅"长方形大屏（短边≥600vp 且比≥1.3，即 PuraX Max）"显示；
  *   · `FORM_TRIPLE` 三屏（三折叠全展开）：对齐平板 —— 有列数滑块、
  *                   **取消**一镜到底、**有**横竖屏按钮。
  *
@@ -292,8 +294,9 @@ export default class FoldForm {
    *   的中间态，可视面积大于手机但小于三屏全开。用户口径里三屏才对齐平板，
    *   所以只有 11 给 TRIPLE。这几个值也【待验证】（无真机）。
    *
-   * @param winW 当前窗口宽（px），用于 PuraX Max 的宽高比判定；缺省 0 表示未知
-   * @param winH 当前窗口高（px）
+   * @param winW 调用方随手传入的窗口宽（仅进 DIAG 探针日志，**不参与判定**）；
+   *             形态只由"折叠程度 + 显示在哪块屏"决定（见 `computeForm`）
+   * @param winH 同上
    */
   static form(winW: number = 0, winH: number = 0): FoldMode {
     const mode: FoldMode = FoldForm.computeForm();

@@ -686,9 +686,9 @@ export default struct ReaderPage3 {
    *   （真机实证：xt2.log 11:48:28 外屏 Bounds 2442×1140 / Rotation 90 的回归视觉）。
    *   新口径「手机全形态默认竖屏」⇒ 形态一切换就把横屏阅读拉回竖屏。
    *
-   * 为什么复用 `toggleReaderOrientation()`：那是全工程唯一的"方向翻转 + 等翻转
-   *   + 排版重建"通路（单一通路原则）；这里只负责判定"该不该翻"，不另起第二条
-   *   setPreferredOrientation 通路。
+   * 复用 `rotateReaderTo()`（从按钮 `toggleReaderOrientation` 抽出的无震动翻转通路）
+   *   —— 全工程唯一的"方向翻转 + 等翻转 + 排版重建"机械（单一通路原则），
+   *   这里只负责判定"该不该翻"，不另起第二条 setPreferredOrientation 通路。
    * 回退：删掉本字段与本方法即可。
    */
   @StorageProp('foldFormMode') @Watch('onReaderFoldFormChanged') readerFoldFormMode: number = 0;
@@ -697,13 +697,16 @@ export default struct ReaderPage3 {
     if (!this.useManualOrientation()) {
       return;
     }
-    // 手机所有形态默认竖屏（2026-11-28 口径）⇒ 只要当前是横屏就切回去；
-    // 竖屏（含 G 态竖屏默认态）无需动作。
+    // 手机所有形态默认竖屏（2026-11-28 口径）⇒ 只要当前是横屏就**静默**切回
+    // （`rotateReaderTo` 不带 Haptics；震动只属于用户点按钮）。
+    // 为什么可以用窗口宽高判断：只要方向锁还是 LANDSCAPE，窗口就不可能是竖的
+    // （方向锁未变 ⇒ display/window 不会先翻成竖屏），两种事件到达顺序下
+    // curW>curH 都成立 ⇒ 判定可靠。
     const curW: number = (AppStorage.get<number>('windowWidth') ?? 0) as number;
     const curH: number = (AppStorage.get<number>('windowHeight') ?? 0) as number;
     const curLandscape: boolean = (curW > 0 && curH > 0) ? (curW > curH) : this.readerLandscape;
     if (curLandscape) {
-      this.toggleReaderOrientation();
+      this.rotateReaderTo(false);
     }
   }
   /** 当前是否横屏（切换按钮的图标与目标方向都依赖它） */
@@ -5176,15 +5179,16 @@ oAnimInitNode 配套） */
       'avoid snapshot: top=%{public}s bottom=%{public}s',
       this.topRectHeight.toFixed(2), this.bottomRectHeight.toFixed(2));
 
-    // ── 仅**平板**：阅读页锁定当前方向，禁止自动旋转（2026-10-23 方案 B；2026-10-24 收窄为仅平板）──
+    // ── 锁定当前方向，禁用自动旋转（2026-10-23 方案 B；2026-11-28 口径第三版）────
     //   根因：ReaderKit 原生 surface 在自动旋转后不重新分配 ⇒ 挤压/空白/行距异常
     //   （截图实证：文字占宽度 65.7% = 竖屏 1840px ÷ 横屏 2800px）。
-    //   对策：自动旋转一律禁止，改由顶栏「横竖屏」按钮手动切换 —— 那样切换时机
-    //   完全由我们控制（见 `toggleReaderOrientation()`）。
-    //   手机（phone）：`EntryAbility` 已把它锁成 PORTRAIT，不走这里。
-    //   **2in1**：自由窗口设备，**不锁方向**（窗口宽高由用户拖拽决定，锁方向等于
-    //     强行改窗口方向，官方推荐是跟随窗口），排版由 `applyViewportNow()` 跟随窗口尺寸。
-    //   退出阅读页时在 `aboutToDisappear()` 恢复 `AUTO_ROTATION`。
+    //   对策：自动旋转全应用禁用（2026-11-28），方向只由顶栏「横竖屏」按钮手动切换
+    //   （见 `toggleReaderOrientation()`）；进书瞬间把方向**钉在当前窗口方向**上，
+    //   保证阅读期间 ReaderKit surface 与窗口不分叉。
+    //   适用面：平板 / 2in1 / 折叠屏的按钮形态（三屏 G 态、PuraX Max 展开）
+    //   —— 即 `useManualOrientation()` 为真的全部设备。手机单屏态
+    //   `EntryAbility` 已锁 PORTRAIT，进这里也只会把 PORTRAIT 再设一遍（幂等）。
+    //   退出阅读页时在 `aboutToDisappear()` 恢复**设备默认方向**（不再恢复自动旋转）。
     if (this.useManualOrientation()) {
       // ── 2026-10-24 修：方向判定改用**应用窗口**宽高，不再用 display ──────────
       //   旧实现 `display.getDefaultDisplaySync()` 的 width/height 是**屏幕**属性，
@@ -7267,7 +7271,19 @@ oAnimInitNode 配套） */
     const curW: number = (AppStorage.get<number>('windowWidth') ?? 0) as number;
     const curH: number = (AppStorage.get<number>('windowHeight') ?? 0) as number;
     const curLandscape: boolean = (curW > 0 && curH > 0) ? (curW > curH) : this.readerLandscape;
-    const targetLandscape: boolean = !curLandscape;
+    this.rotateReaderTo(!curLandscape);
+  }
+
+  /**
+   * 无感转向通路（2026-11-28 从 `toggleReaderOrientation` 抽出）。
+   *
+   * 为什么单独抽：阅读页存活期间**折叠形态变化**也要自动把方向拉回竖屏
+   *   （`onReaderFoldFormChanged`），那是系统事件驱动的转向 —— 用户没点按钮，
+   *   **不该震一下**（Haptics 属于按钮交互）。抽出后按钮=震动+翻转，形态变化=静默翻转，
+   *   翻转机械（乐观状态 + 清轮询 + setOrientationDirect + waitForOrientationFlip）
+   *   两处完全同一条通路，不出现第二条方向变更实现。
+   */
+  private rotateReaderTo(targetLandscape: boolean): void {
     // 乐观更新图标状态（`syncReaderLandscape()` 会在尺寸真正翻转后再校正一次）
     this.readerLandscape = targetLandscape;
     // 清掉上一次可能还在跑的轮询
@@ -7283,7 +7299,7 @@ oAnimInitNode 配套） */
       // ② 轮询等「窗口尺寸真的翻过来」，翻到了才同步尺寸与排版参数
       this.waitForOrientationFlip(targetLandscape);
     }).catch((e: Error): void => {
-      hilog.warn(0x0000, 'testTag', 'toggleReaderOrientation failed: %{public}s', e.message);
+      hilog.warn(0x0000, 'testTag', 'rotateReaderTo failed: %{public}s', e.message);
       this.syncReaderLandscape();
     });
   }
