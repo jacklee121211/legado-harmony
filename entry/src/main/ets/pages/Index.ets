@@ -169,8 +169,15 @@ struct Main {
   /**
    * 当前横向断点（`EntryAbility.updateBreakpoint` 维护，sm/md/lg/xl）。
    * 2026-11-28 新增：驱动 `isWideLayout()` —— 大屏对称布局下 minibar 常驻展开。
+   * ★ MYPROBE 探针：断点变化时打一行（minibar 闸门是否生效直接取决于它，
+   *   云真机旋转/开合后若断点没跟上，闸门会静默失效——探针用于排除这一嫌疑）。
    */
-  @StorageProp('currentBreakpoint') currentBp: string = 'sm'
+  @StorageProp('currentBreakpoint') @Watch('onBpChangedProbe') currentBp: string = 'sm'
+
+  private onBpChangedProbe(): void {
+    hilog.info(0x0000, 'MYPROBE', 'breakpoint -> %{public}s (wideLayout=%{public}s)',
+      this.currentBp, String(this.isWideLayout()));
+  }
 
   /**
    * 是否"大屏对称布局"（断点 md 及以上，即窗口宽 ≥600vp）（2026-11-28 新增）。
@@ -2149,6 +2156,12 @@ struct Main {
     //   「listenExpanded 变 false（停播/退出阅读页）⇒ 收回几何」这条通路在大屏
     //   不再执行 —— 收回去的圆在大屏左右布局里点不到（用户报障点）。
     //   状态位照常改（ListenSession），只是几何保持展开。
+    //   ★ MYPROBE 探针：记录本闸门每次走到时的判定结果（排除"断点没跟上导致
+    //     闸门静默失效"的嫌疑——minibar 收缩问题直接取决于这一判定）。
+    hilog.info(0x0000, 'MYPROBE',
+      'minibar onListenExpandedChanged expanded=%{public}s wide=%{public}s lastHds=%{public}s',
+      String(this.listenExpanded), String(this.isWideLayout()),
+      this.lastHdsMiniBar === null ? 'null' : String(this.lastHdsMiniBar as number));
     if (this.isWideLayout()) {
       return;
     }
@@ -2307,7 +2320,7 @@ struct Main {
           miniBarWidth: number, tabBarWidth: number, mode: HdsTabsBarChangeMode): void => {
           // ★ 探针（2026-11-28 真机"minibar 点击播放键收缩后失灵"排查）：记录每次样式
           //   变化的目标与模式，下轮日志直接看到收缩事件的来源与时机。收尾可关。
-          hilog.info(0x0000, 'HdsMiniBar',
+          hilog.info(0x0000, 'MYPROBE',
             'onBarStyleChange mini=%{public}d tab=%{public}d mode=%{public}d miniW=%{public}f tabW=%{public}f',
             miniBarStyle as number, tabBarStyle as number, mode as number, miniBarWidth, tabBarWidth);
           this.lastHdsMiniBar = miniBarStyle

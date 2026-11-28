@@ -20,6 +20,7 @@
  *   否则圆四周空一圈（用户反馈"图标没撑满按钮"）。
  */
 import { HdsBarStyle, HdsTabsController } from '@kit.UIDesignKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import HdsCompat from '../../common/utils/HdsCompat';
 import { Haptics } from '../../common/utils/Haptics';
 import { NightMode } from '../../common/utils/NightMode';
@@ -155,6 +156,11 @@ export struct ListenDock {
     }
     // ── 大屏对称布局：minibar 常驻展开，不收缩（2026-11-28 用户口径）────────────
     //   X 按钮在大屏已不渲染（见 `controls()`），这里再闸一层防未来调用点漏判。
+    //   ★ MYPROBE 探针：记录闸门判定（与 Index.onListenExpandedChanged 的闸门日志
+    //     互相印证，排除"断点没跟上导致闸门失效"的嫌疑）。
+    hilog.info(0x0000, 'MYPROBE', 'dock collapse gate bp=%{public}s wide=%{public}s',
+      this.currentBp,
+      String(this.currentBp === 'md' || this.currentBp === 'lg' || this.currentBp === 'xl'));
     if (this.currentBp === 'md' || this.currentBp === 'lg' || this.currentBp === 'xl') {
       return;
     }

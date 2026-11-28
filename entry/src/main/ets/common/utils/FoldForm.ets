@@ -70,8 +70,9 @@
  *
  * ── 探针 ----------------------------------------------------------------
  * `FoldForm.DIAG` 打开后，每次 `form()` 求值都会打印
- *   `foldable / foldStatus / displayMode / form`（TAG = `FoldForm`）。
- * ⚠️ 这是定位"哪个形态被判成什么"的唯一手段。收尾置回 false（零日志）。
+ *   `foldable / foldStatus / displayMode / form`（TAG = `MYPROBE`，全工程探针统一标签）。
+ * ⚠️ 这是定位"哪个形态被判成什么"的唯一手段。云真机日志有 24501 行导出上限，
+ *   系统日志会把冷启动探针滚掉 ⇒ 面板用关键词 `MYPROBE` 过滤后再导出。收尾置回 false。
  *
  * ── 【待验证】声明 ──────────────────────────────────────────────────────────
  * 本机没有折叠屏真机（`SIG-AL10` 是普通手机，已断线；`MRO-W00` 是平板）。
@@ -84,7 +85,7 @@
 import { display } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
-const TAG: string = 'FoldForm';
+const TAG: string = 'MYPROBE';
 
 /**
  * 形态三档（对外唯一语义，见头注释的"用户口径"）。
@@ -173,6 +174,9 @@ export default class FoldForm {
       return;
     }
     FoldForm.listening = true;
+    // ★ 探针（统一标签 MYPROBE，云真机 HiLog 面板关键词过滤用）：注册即打一行，
+    //   证明"冷启动探针在线"，与后续 form= 行互相印证。
+    hilog.info(0x0000, TAG, 'listeners registered (foldable=%{public}s), probe online', String(FoldForm.isFoldable()));
     // 首帧先广播一次当前档位（页面订阅时就能拿到正确值）
     FoldForm.publish();
     const onStatus = (s: display.FoldStatus): void => {

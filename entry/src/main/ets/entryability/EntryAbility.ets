@@ -23,6 +23,7 @@ import { OfflineMode } from '../common/utils/OfflineMode';
 // 设置常量表（2026-11-07）：「阅读器信息窗」主开关的启动灌值需要键名与真源默认值
 import MySetConstants from '../common/constants/MySetConstants';
 import { PreferencesUtil } from '@pura/harmony-utils';
+import FoldForm from '../common/utils/FoldForm';
 // 音量键翻页默认值一次性迁移（2026-10-19）：新装默认开、老用户保持关（见该文件头）
 import { KeyVolDefaultMigration, HapticsDefaultMigration } from '../common/utils/KeyVolDefaultMigration';
 // 标定模式全局信号（2026-10-10）：冷启动回填到 AppStorage
@@ -151,6 +152,10 @@ export default class EntryAbility extends UIAbility {
       this.curBp = newBp
       // 使用状态变量记录当前断点值
       AppStorage.setOrCreate('currentBreakpoint', this.curBp)
+      // ★ MYPROBE 探针：断点变化与来源像素宽（minibar 大屏闸门/列数滑块都吃这个值，
+      //   云真机旋转/开合后断点没跟上会静默失效——探针用于排除这一嫌疑）。
+      hilog.info(0x0000, 'MYPROBE', 'breakpoint -> %{public}s (width %{public}fpx / %{public}fvp)',
+        this.curBp, windowWidthPx, windowWidthVp);
     }
   }
 
@@ -777,6 +782,14 @@ export default class EntryAbility extends UIAbility {
     //   依据：`setPreferredOrientation(orientation: Orientation): Promise<void>`
     //        见 `…\ets\api\@ohos.window.d.ts`，`@since 9`。
     //   回退：恢复上一版「折叠设备 AUTO_ROTATION」分支即回 2026-11-27 行为。
+    //   ★ MYPROBE 探针：启动方向决策一行（deviceType / 是否可折叠 / 选了哪个默认方向），
+    //     云真机核对方向策略第一步就看它。
+    hilog.info(0x0000, 'MYPROBE',
+      'startup orientation policy: deviceType=%{public}s foldable=%{public}s -> %{public}d',
+      deviceInfo.deviceType, String(FoldForm.isFoldable()),
+      deviceInfo.deviceType === 'phone' ? window.Orientation.PORTRAIT
+        : (deviceInfo.deviceType === 'tablet' || deviceInfo.deviceType === '2in1')
+          ? window.Orientation.LANDSCAPE : -1);
     if (deviceInfo.deviceType === 'phone') {
       WindowAbility.getInstance().setOrientation(windowStage, window.Orientation.PORTRAIT);
     } else if (deviceInfo.deviceType === 'tablet' || deviceInfo.deviceType === '2in1') {

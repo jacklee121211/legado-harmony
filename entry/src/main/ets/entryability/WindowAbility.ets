@@ -6,7 +6,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
-const TAG = 'WindowAbility';
+const TAG = 'WindowAbility'; // (非探针日志仍用本 TAG；方向相关探针已统一 MYPROBE)
 
 export class WindowAbility {
   private static readonly INSTANCE: WindowAbility = new WindowAbility();
@@ -243,12 +243,12 @@ export class WindowAbility {
   setOrientationDirect(orientation: window.Orientation): Promise<void> {
     return window.getLastWindow(this.context).then((win: window.Window): Promise<void> => {
       return win.setPreferredOrientation(orientation).then((): void => {
-        hilog.info(0x0000, TAG, 'setOrientationDirect ok, orientation=' + orientation);
+        hilog.info(0x0000, 'MYPROBE', 'setOrientationDirect ok, orientation=' + orientation);
       }).catch((err: Error): void => {
-        hilog.error(0x0000, TAG, 'setOrientationDirect failed: ' + JSON.stringify(err));
+        hilog.error(0x0000, 'MYPROBE', 'setOrientationDirect failed: ' + JSON.stringify(err));
       });
     }).catch((err: Error): void => {
-      hilog.error(0x0000, TAG, 'setOrientationDirect getLastWindow failed: ' + JSON.stringify(err));
+      hilog.error(0x0000, 'MYPROBE', 'setOrientationDirect getLastWindow failed: ' + JSON.stringify(err));
     });
   }
 

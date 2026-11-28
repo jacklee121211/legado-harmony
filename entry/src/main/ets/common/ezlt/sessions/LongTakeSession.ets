@@ -557,7 +557,9 @@ export class LongTakeSession {
     if (Math.abs(wVp - this.winWvp) < 0.5 && Math.abs(hVp - this.winHvp) < 0.5) {
       return; // 尺寸没变（去重，避免无谓重排）
     }
-    hilog.info(0x0000, TAG,
+    // ★ MYPROBE 探针：盒子跟随窗口的每一次重算（折叠展开后阅读页是否还压在
+    //   旧尺寸，直接看这条日志的前后值）。
+    hilog.info(0x0000, 'MYPROBE',
       `syncBoxToWindow: ${this.winWvp}x${this.winHvp} -> ${wVp}x${hVp}`);
     this.winWvp = wVp;
     this.winHvp = hVp;
