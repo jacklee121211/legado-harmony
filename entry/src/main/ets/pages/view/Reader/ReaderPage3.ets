@@ -7260,6 +7260,16 @@ oAnimInitNode 配套） */
     if (!this.useManualOrientation()) {
       return;
     }
+    // ── 防抖：上一次旋转还在"轮询确认"中 ⇒ 忽略本次点击（2026-11-28 真机修复）──
+    //   首轮真机日志（XTS）实证：用户连续快速点击产生 PORTRAIT/LANDSCAPE 两个方向
+    //   的请求**在同一秒内打架**，最终窗口停在不确定的方向 = 用户看到的"点不动"。
+    //   轮询期间 `rotatePollTimer >= 0`（每次轮询回调开头清 -1，结束/超时归 -1），
+    //   以它为"旋转进行中"信号最准确；窗口上限 1.2s，防抖窗口自然收敛。
+    //   回退：删掉本 if 即恢复可连点。
+    if (this.rotatePollTimer !== -1) {
+      hilog.info(0x0000, 'RotateProbe', 'toggle ignored: rotation in progress');
+      return;
+    }
     Haptics.tap();
     // ── 2026-10-24 重做：目标方向取「**真实窗口**宽高比」的反面 ────────────────
     //   旧实现用 `!this.readerLandscape` 做目标 —— 而 `readerLandscape` 只在
@@ -7292,16 +7302,33 @@ oAnimInitNode 配套） */
       this.rotatePollTimer = -1;
     }
     this.rotatePollAttempt = 0;
-    // ① 切方向 —— **等它 resolve 再确认**（旧实现发完就 sleep 420ms，纯猜）
-    WindowAbility.getInstance().setOrientationDirect(
-      targetLandscape ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT
-    ).then((): void => {
-      // ② 轮询等「窗口尺寸真的翻过来」，翻到了才同步尺寸与排版参数
-      this.waitForOrientationFlip(targetLandscape);
-    }).catch((e: Error): void => {
-      hilog.warn(0x0000, 'testTag', 'rotateReaderTo failed: %{public}s', e.message);
-      this.syncReaderLandscape();
-    });
+    // ★ 探针（2026-11-28 真机"横竖屏按钮点不动"排查）：
+    //   首轮云真机日志显示 XT 上点击后系统只有 PORTRAIT 请求、从无 LANDSCAPE ——
+    //   无探针无法区分"onClick 没触发 / useManualOrientation 静默 return / 系统拒绝"。
+    //   本行 + 下面的两步法日志，下轮真机日志可直接定位失效环节。收尾可关。
+    hilog.info(0x0000, 'RotateProbe',
+      'rotateReaderTo target=%{public}s window=%{public}dx%{public}d form=%{public}d',
+      String(targetLandscape), this.windowWidth, this.windowHeight, FoldForm.form() as number);
+    // ① **两步法**：先 UNSPECIFIED 解锁、再锁目标方向（2026-11-28 真机修复）──────
+    //   真机（XT 三折叠 G 态）发现：app 处于 PORTRAIT 锁、窗口被系统限成 M 态竖窗时，
+    //   直接 setPreferredOrientation(LANDSCAPE) **系统不响应**（WMSRotation 无 LANDSCAPE
+    //   记录，窗口纹丝不动 = 用户看到的"点了没反应"）；从 LOCKED 态切换到另一个 LOCKED
+    //   态在三折叠 G 态上存在系统限制。先发 UNSPECIFIED 解除当前锁、紧接锁目标，
+    //   绕过"锁态→锁态"直达限制；UNSPECIFIED 与目标之间无用户可感知的时间窗。
+    //   回退：删掉 UNSPECIFIED 前置调用即恢复单步直锁。
+    WindowAbility.getInstance().setOrientationDirect(window.Orientation.UNSPECIFIED)
+      .then((): Promise<void> => {
+        return WindowAbility.getInstance().setOrientationDirect(
+          targetLandscape ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT);
+      })
+      .then((): void => {
+        // ② 轮询等「窗口尺寸真的翻过来」，翻到了才同步尺寸与排版参数
+        this.waitForOrientationFlip(targetLandscape);
+      })
+      .catch((e: Error): void => {
+        hilog.warn(0x0000, 'RotateProbe', 'rotateReaderTo failed: %{public}s', e.message);
+        this.syncReaderLandscape();
+      });
   }
 
   /**
@@ -11769,28 +11796,35 @@ oAnimInitNode 配套） */
   }
 
   /**
-   * 手机以外的设备是否处于横屏（平板 / 2in1 / 折叠屏展开）。
-   * 用 AppStorage 的窗口 px 宽高比较（两者同一时刻写入），窗口未就绪时回退 viewPort。
+   * 「平板族形态」的 TXT 阅读方式是否**去掉仿真档**。
    *
-   * ── 三折叠全展开按**平板**对待（2026-11-27 用户要求）────────────────────────
-   * 用户原话：「三折叠全展开下，应该和平板以及 2n1 一样，**取消仿真模式**」。
-   * 为什么原来没生效：折叠屏的 `deviceInfo.deviceType` **恒为 `phone`**
-   *   （官方 FAQ `faqs-arkui-340`，见 `FoldForm` 头注释），所以下面那条
-   *   `deviceType === 'phone'` 直接 `return false` ⇒ 全展开时仍被当成手机，
-   *   仿真档照旧出现在「阅读方式」里。
+   * ── 口径演进 ──────────────────────────────────────────────────────────────
+   *   · 2026-10-31：非手机 + **横屏** 时去仿真（平板竖屏保留）；
+   *   · 2026-11-27：三折叠全展开（G 态）视同非手机，再走横屏判定；
+   *   · 2026-11-28 **真机口径升级（当前有效）**：G 态与 PuraX Max 类长方形展开态
+   *     **任何方向**都去仿真 —— 首轮真机验证发现旧口径在 G 态**竖持/竖屏默认态**
+   *     仍露出仿真（用户原话：「三折叠全展开下不应该有仿真翻页方式」，
+   *     PuraX Max 展开竖屏默认态同样残留）。
    *
-   * ⚠️ 注意本方法**还要求横屏**（`w > h`）。用户口径是"三折叠全展开 = 平板"，
-   *   而平板上仿真档的取消也只在**横屏**发生（见上方 `readModeOptions` 的
-   *   2026-10-31 拍板）。两者对齐 ⇒ 全展开但竖屏时仍保留仿真档，与平板竖屏一致。
-   *   这样不会引入"折叠屏比平板更激进"的新口径。
+   * ── 判定单一通路 ──────────────────────────────────────────────────────────
+   *   手机上"平板族形态"直接复用**横竖屏按钮的显示形态集合**
+   *   （`FoldForm.hasOrientationButton('phone', …)` = G 态 ∪ PuraXMax 类双门槛）——
+   *   按钮出现在哪、仿真就去到哪，两个口径天然一致，不另造第二套判定。
+   *   平板 / 2in1 保持 2026-10-31 口径（横屏才去，竖屏保留），用户未要求变更。
    */
   private isNonPhoneLandscape(): boolean {
-    // 三折叠全展开 ⇒ 视同非手机（再走下面的横屏判定）
-    if (deviceInfo.deviceType === 'phone' && !FoldForm.isTrifoldFullyExpanded()) {
-      return false;
-    }
     const w: number = this.windowWidth > 0 ? this.windowWidth : this.settingState.viewPortWidth;
     const h: number = this.windowHeight > 0 ? this.windowHeight : this.settingState.viewPortHeight;
+    if (deviceInfo.deviceType === 'phone') {
+      // 手机：平板族形态（G 态 / PuraX Max 类）⇒ 任何方向去仿真；其余（单屏/M 态窄窗）保留
+      if (!(w > 0 && h > 0)) {
+        return false;
+      }
+      const d: display.Display = display.getDefaultDisplaySync();
+      const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
+      return FoldForm.hasOrientationButton(deviceInfo.deviceType, w / den, h / den);
+    }
+    // 平板 / 2in1：横屏才去仿真（2026-10-31 拍板，不变）
     return w > 0 && h > 0 && w > h;
   }
 

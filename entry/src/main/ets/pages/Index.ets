@@ -191,6 +191,8 @@ struct Main {
   //   ⇒ API 20 设备上该枚举是 undefined，取 `.COLLAPSE` 即抛 TypeError ⇒ 页面构造就崩。
   //   ⇒ 改成可空 + 只有 23+ 分支（`onBarStyleChange` 回调）才会赋值。
   private lastHdsMiniBar: HdsBarStyle | null = null
+  /** 上次把 minibar 拉回展开的时间戳（大屏拦截的 500ms 节流用，2026-11-28） */
+  private lastMiniBarPullbackAt: number = 0
   /** hdsFloatingStyle() 的缓存（防止切页签重建迷你栏 ⇒ 圆形闪一帧） */
   private cachedFloatStyle: HdsTabsFloatingStyle | null = null
   private cachedFloatKey: string = ''
@@ -2303,17 +2305,28 @@ struct Main {
          */
         onBarStyleChange: (miniBarStyle: HdsBarStyle, tabBarStyle: HdsBarStyle,
           miniBarWidth: number, tabBarWidth: number, mode: HdsTabsBarChangeMode): void => {
+          // ★ 探针（2026-11-28 真机"minibar 点击播放键收缩后失灵"排查）：记录每次样式
+          //   变化的目标与模式，下轮日志直接看到收缩事件的来源与时机。收尾可关。
+          hilog.info(0x0000, 'HdsMiniBar',
+            'onBarStyleChange mini=%{public}d tab=%{public}d mode=%{public}d miniW=%{public}f tabW=%{public}f',
+            miniBarStyle as number, tabBarStyle as number, mode as number, miniBarWidth, tabBarWidth);
           this.lastHdsMiniBar = miniBarStyle
           ListenSession.setExpanded(miniBarStyle === HdsBarStyle.EXPAND)
-          // ── 大屏对称布局：系统收回 ⇒ 立即拉回展开（2026-11-28 用户口径）──────────
-          //   SDK 注释（@hms.hds.hdsBaseComponent.d.ets:5150）：NORMAL 模式
-          //   「including screen rotation and screen opening and closing」——
-          //   旋转/开合折叠都会把 minibar 收回；大屏上收回的圆点不可点击（用户报障）。
-          //   防回环：我们拉回的 EXPAND 会以 APP_TRIGGER 模式再进本回调 ⇒
-          //   只拦 NORMAL（系统触发），APP_TRIGGER/USER_CLICK 不拦 ⇒ 不会自我循环。
-          if (this.isWideLayout() && miniBarStyle === HdsBarStyle.COLLAPSE
-            && mode === HdsTabsBarChangeMode.NORMAL) {
-            this.tabController.applyMiniBarStyle(HdsBarStyle.EXPAND)
+          // ── 大屏对称布局：**任何来源**的收缩都拉回展开（2026-11-28 真机升级）────────
+          //   首轮真机（XTS / PuraX Max）：点击播放键起播 → 状态/避让变化 →
+          //   `hdsFloatingStyle()` 样式对象重建 → HDS 把 minibar **重置回折叠态**
+          //   （重建引发的收缩 mode 不确定，此前只拦 NORMAL 拦不全）→ 大屏上圆点
+          //   不可点击 = "失灵"。大屏下我们自己从不发 COLLAPSE（
+          //   `onListenExpandedChanged` 与 `ListenDock.collapse` 均已闸、X 不渲染）
+          //   ⇒ 这里的 COLLAPSE 只可能来自 HDS 重建/系统，拉回不会与自己打架；
+          //   拉回的 EXPAND 回声是 EXPAND，不进本分支 ⇒ 无自循环。
+          //   节流：500ms 内不重复拉（防"重建→收缩→拉回→再重建"抖动放大）。
+          if (this.isWideLayout() && miniBarStyle === HdsBarStyle.COLLAPSE) {
+            const now: number = Date.now();
+            if (now - this.lastMiniBarPullbackAt > 500) {
+              this.lastMiniBarPullbackAt = now;
+              this.tabController.applyMiniBarStyle(HdsBarStyle.EXPAND);
+            }
           }
         }
       };
