@@ -1,8 +1,9 @@
 import { window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
-// 2026-11-04（P2 收尾）：原 `import { display } from '@kit.ArkUI'` 已删 ——
-//   P2 批次 1 删掉 statusBarHeight / navigationAiBarHeight 的死写与 defaultDisplay/scaledDensity 之后，
-//   本文件再无 any `display.*` 使用（MCP check 6133 已确认）。
+// 2026-11-29 重新引入 display：方向常量自适应换位（`applyOrientationSwap`）需要读
+// `display.getDefaultDisplaySync()` 判"当前窗口是否展开大屏"。P2 批次 1 曾删掉本 import
+// （当时确无 display 使用），本次是新增用途，不是复辟死代码。
+import { display } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -219,6 +220,55 @@ export class WindowAbility {
   }
 
   /**
+   * ── 方向常量自适应换位（2026-11-29 三折叠真机实测取证）────────────────────────
+   *
+   * 现象（xt.log 10:18:42/45/46 三次点击完全同模式，MYPROBE + WMSRotation 双侧原文）：
+   *   · 发 `UNSPECIFIED(0)` → 系统跟随桌面 → **横屏成功**（`notifyRotation: 0, (3184,2232)`）；
+   *   · 紧接着发 `LANDSCAPE(2)` → 系统却转成**竖屏**（`notifyRotation: 270, (2232,3184)`）；
+   *   · 发 `PORTRAIT(1)`（启动策略）→ 屏幕停在横屏 rotation 0，无竖屏效果。
+   * ⇒ 这批三折叠的 WMS 把方向常量映射**与 SDK 相反**（SDK `@ohos.window.d.ets`：
+   *   PORTRAIT=1 / LANDSCAPE=2；真机实测 1→横屏结果、2→竖屏结果；面板原生竖屏 +
+   *   G 态桌面横屏 + `DefaultDeviceRotationOffset: 270`，DMS dump 原文）。
+   *   用户看到的"横竖屏按钮有动画但被打断"= 我们自己的 LANDSCAPE 常量把
+   *   UNSPECIFIED 刚转成功的横屏又掰了回去 —— 不是系统不让转，是自己转回去的。
+   *
+   * 机制：`rotateReaderTo` 轮询确认后发现"终态与意图相反"⇒ `markOrientationSwapped()`
+   *   置位 → 本后此后所有方向请求在**展开大屏**上自动把 PORTRAIT/LANDSCAPE 换位。
+   * 普通设备（PuraX Max 等）首轮即成功、永不置位 ⇒ 行为与旧版完全一致（零回归面）。
+   * 换位只在"当前窗口是展开大屏（短边 ≥600vp）"时生效：手机/外屏窄窗保持原生语义。
+   */
+  private static orientationSwapForWide: boolean = false;
+
+  /** 当前窗口是否"展开大屏"（短边 ≥600vp，与 `FoldForm.WIDE_WINDOW_VP` 同一门槛） */
+  private static currentWindowIsWide(): boolean {
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      if (d.width <= 0 || d.height <= 0) {
+        return false;
+      }
+      const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
+      const wvp: number = d.width / den;
+      const hvp: number = d.height / den;
+      const shortSide: number = wvp > hvp ? hvp : wvp;
+      return shortSide >= 600;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 旋转验证发现"终态与意图相反"时置位（`ReaderPage3.waitForOrientationFlip` 调用） */
+  static markOrientationSwapped(): void {
+    if (!WindowAbility.orientationSwapForWide) {
+      WindowAbility.orientationSwapForWide = true;
+      hilog.warn(0x0000, 'MYPROBE', 'orientation mapping marked SWAPPED (wide window)');
+    }
+  }
+
+  static isOrientationSwapped(): boolean {
+    return WindowAbility.orientationSwapForWide;
+  }
+
+  /**
    * 直接设置窗口方向（2026-10-23 新增：阅读页内锁定方向 / 手动横竖屏切换用）。
    *
    * 与上面 `setOrientation(windowStage, …)` 的区别：阅读页（NavDestination）里拿不到
@@ -241,9 +291,22 @@ export class WindowAbility {
    *          失败已在内部记日志；调用方需自行校验窗口尺寸是否真的变了）
    */
   setOrientationDirect(orientation: window.Orientation): Promise<void> {
+    let req: window.Orientation = orientation;
+    if (req === window.Orientation.PORTRAIT || req === window.Orientation.LANDSCAPE) {
+      const wide: boolean = WindowAbility.currentWindowIsWide();
+      if (wide && WindowAbility.orientationSwapForWide) {
+        req = req === window.Orientation.PORTRAIT
+          ? window.Orientation.LANDSCAPE
+          : window.Orientation.PORTRAIT;
+      }
+      // ★ 探针：换位判定全量记录（req=最终发给系统的值；意图在调用方探针里）
+      hilog.warn(0x0000, 'MYPROBE',
+        'setOrientationDirect req=%{public}d swapped=%{public}s wide=%{public}s',
+        req as number, String(req !== orientation), String(wide));
+    }
     return window.getLastWindow(this.context).then((win: window.Window): Promise<void> => {
-      return win.setPreferredOrientation(orientation).then((): void => {
-        hilog.warn(0x0000, 'MYPROBE', 'setOrientationDirect ok, orientation=' + orientation);
+      return win.setPreferredOrientation(req).then((): void => {
+        hilog.warn(0x0000, 'MYPROBE', 'setOrientationDirect ok, orientation=' + req);
       }).catch((err: Error): void => {
         hilog.error(0x0000, 'MYPROBE', 'setOrientationDirect failed: ' + JSON.stringify(err));
       });

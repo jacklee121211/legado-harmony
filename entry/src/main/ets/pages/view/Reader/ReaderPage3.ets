@@ -7203,6 +7203,10 @@ oAnimInitNode 配套） */
   /** 手动切方向后「等真实尺寸翻转」的轮询计数（见 `waitForOrientationFlip()`） */
   private rotatePollTimer: number = -1;
   private rotatePollAttempt: number = 0;
+  /** 终态复核定时器（-1 = 空闲）：轮询结束后 600ms 再核一次稳定终态
+   *  （四轮真机实锤：换位设备上"UNSPECIFIED 先到横屏、LANDSCAPE(2) 迟到掰回竖屏"，
+   *   轮询可能恰好抓到横屏瞬间而提前判成功 ⇒ 必须复核稳定终态） */
+  private rotateSettleTimer: number = -1;
   /**
    * 注册到 `WindowAbility` 的尺寸变化回调句柄（2026-10-24 新增）。
    * 存成字段是为了在 `aboutToDisappear` 里用**同一个引用**精确注销
@@ -7293,13 +7297,17 @@ oAnimInitNode 配套） */
    *   翻转机械（乐观状态 + 清轮询 + setOrientationDirect + waitForOrientationFlip）
    *   两处完全同一条通路，不出现第二条方向变更实现。
    */
-  private rotateReaderTo(targetLandscape: boolean): void {
+  private rotateReaderTo(targetLandscape: boolean, isRetry: boolean = false): void {
     // 乐观更新图标状态（`syncReaderLandscape()` 会在尺寸真正翻转后再校正一次）
     this.readerLandscape = targetLandscape;
-    // 清掉上一次可能还在跑的轮询
+    // 清掉上一次可能还在跑的轮询与终态复核
     if (this.rotatePollTimer !== -1) {
       clearTimeout(this.rotatePollTimer);
       this.rotatePollTimer = -1;
+    }
+    if (this.rotateSettleTimer !== -1) {
+      clearTimeout(this.rotateSettleTimer);
+      this.rotateSettleTimer = -1;
     }
     this.rotatePollAttempt = 0;
     // ★ 探针（2026-11-28 真机"横竖屏按钮点不动"排查）：
@@ -7307,8 +7315,9 @@ oAnimInitNode 配套） */
     //   无探针无法区分"onClick 没触发 / useManualOrientation 静默 return / 系统拒绝"。
     //   本行 + 下面的两步法日志，下轮真机日志可直接定位失效环节。收尾可关。
     hilog.warn(0x0000, 'MYPROBE',
-      'rotateReaderTo target=%{public}s window=%{public}dx%{public}d form=%{public}d',
-      String(targetLandscape), this.windowWidth, this.windowHeight, FoldForm.form() as number);
+      'rotateReaderTo target=%{public}s window=%{public}dx%{public}d form=%{public}d retry=%{public}s',
+      String(targetLandscape), this.windowWidth, this.windowHeight, FoldForm.form() as number,
+      String(isRetry));
     // ① **两步法**：先 UNSPECIFIED 解锁、再锁目标方向（2026-11-28 真机修复）──────
     //   真机（XT 三折叠 G 态）发现：app 处于 PORTRAIT 锁、窗口被系统限成 M 态竖窗时，
     //   直接 setPreferredOrientation(LANDSCAPE) **系统不响应**（WMSRotation 无 LANDSCAPE
@@ -7316,14 +7325,19 @@ oAnimInitNode 配套） */
     //   态在三折叠 G 态上存在系统限制。先发 UNSPECIFIED 解除当前锁、紧接锁目标，
     //   绕过"锁态→锁态"直达限制；UNSPECIFIED 与目标之间无用户可感知的时间窗。
     //   回退：删掉 UNSPECIFIED 前置调用即恢复单步直锁。
+    // ② **错向自适应重试**（2026-11-29 四轮真机实锤，见 WindowAbility.swap 注释）──
+    //   三折叠 WMS 把 PORTRAIT/LANDSCAPE 常量映射反了：发 LANDSCAPE(2) 系统转竖屏
+    //   （用户看到"有动画但被打断"——打断者是我们自己的第二个请求）。
+    //   轮询终态与意图相反 ⇒ 置位 swap 并用换位后的常量**自动重试一次**（isRetry 防
+    //   无限循环）。普通设备首轮即成功，重试分支永不触发 ⇒ 零回归。
     WindowAbility.getInstance().setOrientationDirect(window.Orientation.UNSPECIFIED)
       .then((): Promise<void> => {
         return WindowAbility.getInstance().setOrientationDirect(
           targetLandscape ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT);
       })
       .then((): void => {
-        // ② 轮询等「窗口尺寸真的翻过来」，翻到了才同步尺寸与排版参数
-        this.waitForOrientationFlip(targetLandscape);
+        // 轮询等「窗口尺寸真的翻过来」，翻到了才同步尺寸与排版参数
+        this.waitForOrientationFlip(targetLandscape, isRetry);
       })
       .catch((e: Error): void => {
         hilog.warn(0x0000, 'MYPROBE', 'rotateReaderTo failed: %{public}s', e.message);
@@ -7344,7 +7358,7 @@ oAnimInitNode 配套） */
    * ── 上限 ─────────────────────────────────────────────────────────────────
    *   100ms × 12 = **1.2s**；超时也照样同步一次（拿当时的真实值），不会卡死状态。
    */
-  private waitForOrientationFlip(targetLandscape: boolean): void {
+  private waitForOrientationFlip(targetLandscape: boolean, isRetry: boolean = false): void {
     if (this.disposed) {
       return;
     }
@@ -7352,19 +7366,52 @@ oAnimInitNode 配套） */
     const h: number = (AppStorage.get<number>('windowHeight') ?? 0) as number;
     const nowLandscape: boolean = (w > 0 && h > 0) ? (w > h) : this.readerLandscape;
     if (nowLandscape === targetLandscape || this.rotatePollAttempt >= 12) {
-      if (this.rotatePollAttempt >= 12 && nowLandscape !== targetLandscape) {
-        hilog.warn(0x0000, 'testTag',
-          'waitForOrientationFlip: 超时未翻转（target=%{public}s, now=%{public}s），按当前真实尺寸同步',
-          String(targetLandscape), String(nowLandscape));
+      // ★ 错向自适应（2026-11-29 四轮真机实锤）：终态与意图**相反** ⇒ 本机 WMS 把
+      //   方向常量映射反了（三折叠展开态：发 LANDSCAPE(2) 系统转竖屏）。置位 swap 并
+      //   用换位后的常量自动重试一次；重试仍失败就按真实尺寸同步（不无限循环）。
+      //   普通设备终态必然与意图一致 ⇒ 本分支永不触发（零回归）。
+      const mismatched: boolean = nowLandscape !== targetLandscape;
+      if (mismatched) {
+        hilog.warn(0x0000, 'MYPROBE',
+          'orientation flip MISMATCH final: target=%{public}s now=%{public}s retry=%{public}s',
+          String(targetLandscape), String(nowLandscape), String(isRetry));
       }
       // 尺寸已翻转 ⇒ 一次性应用（内部含 180/450ms 两次幂等重推）
       this.applyViewportNow('afterRotate');
+      if (!isRetry) {
+        // ★ 终态复核（600ms 后）：轮询可能恰好抓到"UNSPECIFIED 先到的横屏"瞬间而
+        //   提前判成功，随后迟到的 LANDSCAPE(2) 再掰回竖屏（xt.log 10:18:43 实测时序）
+        //   ⇒ 稳定终态必须复核一次；不一致 ⇒ 置位 swap + 换位常量重试。
+        if (this.rotateSettleTimer !== -1) {
+          clearTimeout(this.rotateSettleTimer);
+        }
+        this.rotateSettleTimer = setTimeout((): void => {
+          this.rotateSettleTimer = -1;
+          if (this.disposed) {
+            return;
+          }
+          const sw: number = (AppStorage.get<number>('windowWidth') ?? 0) as number;
+          const sh: number = (AppStorage.get<number>('windowHeight') ?? 0) as number;
+          const stableLandscape: boolean = (sw > 0 && sh > 0) ? (sw > sh) : this.readerLandscape;
+          if (stableLandscape !== targetLandscape) {
+            hilog.warn(0x0000, 'MYPROBE',
+              'orientation settle MISMATCH -> swap + retry (target=%{public}s stable=%{public}s)',
+              String(targetLandscape), String(stableLandscape));
+            WindowAbility.markOrientationSwapped();
+            this.rotateReaderTo(targetLandscape, true);
+          }
+        }, 600);
+      } else if (mismatched) {
+        hilog.warn(0x0000, 'testTag',
+          'waitForOrientationFlip: 换位重试后仍未翻转（target=%{public}s, now=%{public}s），按当前真实尺寸同步',
+          String(targetLandscape), String(nowLandscape));
+      }
       return;
     }
     this.rotatePollAttempt++;
     this.rotatePollTimer = setTimeout(() => {
       this.rotatePollTimer = -1;
-      this.waitForOrientationFlip(targetLandscape);
+      this.waitForOrientationFlip(targetLandscape, isRetry);
     }, 100);
   }
 
@@ -8773,7 +8820,17 @@ oAnimInitNode 配套） */
     if (TtsEngine.getState() === 'stopped') {
       return;
     }
-    const target = Math.max(0, TtsEngine.currentChapter() + delta);
+    // ★ 上限钳位（2026-11-29 四轮真机实锤）：越界目标 = "全书朗读完毕"收尾链 =
+    //   会话终结。与 `ListenDock.seekChapter` 同一语义（单一通路见 TtsEngine.chapterCount）。
+    const cur: number = TtsEngine.currentChapter();
+    let target: number = Math.max(0, cur + delta);
+    const total: number = TtsEngine.chapterCount();
+    if (total > 0 && target > total - 1) {
+      target = total - 1;
+      if (delta > 0 && target === cur) {
+        return;
+      }
+    }
     TtsEngine.seekToChapter(target);
   }
 

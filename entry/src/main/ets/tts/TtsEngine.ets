@@ -1284,6 +1284,15 @@ export class TtsEngine {
     return TtsEngine.chapterIndex;
   }
 
+  /** 全书总章数（`spineCount` 的只读出口，2026-11-29 新增）。
+   *  UI 侧「上一章/下一章」钳位用：越界目标会让 `run()` 走"全书朗读完毕"收尾链
+   *  （`stopInternal` → `onState('stopped')` → `ListenSession.end()`），
+   *  四轮真机实锤（xt.log 10:18:17）：dock 点下一章 → 会话被整条终结 → minibar 收回。
+   *  取不到（0）时返回 -1：调用方钳位前必须判断负值，负值 = 不钳位（保持旧行为）。 */
+  static chapterCount(): number {
+    return TtsEngine.spineCount > 0 ? TtsEngine.spineCount : -1;
+  }
+
   /** 当前朗读位置（章节 + 块节点 + 节点内字符），供 UI 构造阅读器 domPos 回跳 */
   static currentSegment(): TtsSegmentPos | null {
     if (TtsEngine.state === 'stopped' || TtsEngine.playingSpine < 0 || TtsEngine.playingNode < 0) {
@@ -1889,7 +1898,17 @@ export class TtsEngine {
     if (TtsEngine.state === 'stopped') {
       return;
     }
-    const target = Math.max(0, TtsEngine.currentChapter() + delta);
+    // ★ 上限钳位（2026-11-29 四轮真机实锤）：与 UI 侧（dock / 面板）同一语义 ——
+    //   下一章越界会让 run() 走"全书朗读完毕"收尾链，会话被整条终结。
+    const cur: number = TtsEngine.currentChapter();
+    let target: number = Math.max(0, cur + delta);
+    const total: number = TtsEngine.chapterCount();
+    if (total > 0 && target > total - 1) {
+      target = total - 1;
+      if (delta > 0 && target === cur) {
+        return;
+      }
+    }
     TtsEngine.seekToChapter(target);
   }
 

@@ -126,7 +126,7 @@ export default class FoldForm {
    * 随 `form=` 与 `listeners registered` 探针行一起打出 —— 云真机上装包后冷启动
    * 看一眼这行，就能确认"装的是哪一版探针包"，彻底排除"平台缓存旧包/装错包"。
    */
-  static readonly PROBE_BUILD: string = 'p4-20261129';
+  static readonly PROBE_BUILD: string = 'p5-20261129';
 
   /**
    * 「横屏长方形大屏」识别比例（长边/短边，2026-11-28 真机标定）。
@@ -341,8 +341,14 @@ export default class FoldForm {
       return FoldMode.SINGLE;
     }
 
-    // ③ 两个折轴都全开 ⇒ 三屏（SDK `:748`）
-    if (st === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED) {
+    // ③ 两个折轴都全开 ⇒ 三屏（SDK `:748`）—— 前提是窗口真的是大屏 ──────────────
+    //    四轮真机实锤（xt2.log:5348 原文）：XT2 **外屏**窗口 380×814vp 时系统仍报
+    //    `foldStatus=11 displayMode=2`（注意 displayMode 是 MAIN 不是 SUB，
+    //    ②的外屏闸抓不到它）⇒ 无门槛会把三屏布局套在外屏小窗上（用户报"外屏不对劲"）。
+    //    门槛：短边 ≥ `WIDE_WINDOW_VP`(600vp) —— G 态 776vp ✓、XT2 外屏 380vp ✗。
+    //    门槛不过 → 落到 ④ / ④.5（外屏最终 SINGLE，符合"外屏=单屏"口径）。
+    if (st === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED
+      && FoldForm.displayShortSideVp() >= FoldForm.WIDE_WINDOW_VP) {
       return FoldMode.TRIPLE;
     }
 
@@ -377,27 +383,45 @@ export default class FoldForm {
   }
 
   /**
-   * 当前 display 是否"已经是展开大屏"（几何兜底判据，2026-11-29 新增）。
-   *
-   * 判据与 `hasOrientationButton()` 的 DUAL 双门槛**完全同源**：
-   *   短边 ≥ `WIDE_WINDOW_VP`(600vp) 且 长短比 ≥ `PURAX_MAX_RATIO`(1.3)。
-   * 数据源 `display.getDefaultDisplaySync()`（全屏应用 display≈window，工程既有口径），
-   * px→vp 用 `scaledDensity`（`ReaderPage3:3463` 同款）。
-   * 取不到数据（≤0 / 异常）保守返回 false —— 兜底逻辑绝不激进。
+   * 当前 display 的**短边**（vp）。数据源 `display.getDefaultDisplaySync()`
+   * （全屏应用 display≈window，工程既有口径），px→vp 用 `scaledDensity`
+   * （`ReaderPage3:3463` 同款）。取不到数据（≤0 / 异常）返回 -1（调用方自行保守处理）。
+   * 2026-11-29 从 `isGeometricallyWideDisplay` 抽出：步骤③的三屏门槛也要用它。
    */
-  private static isGeometricallyWideDisplay(): boolean {
+  private static displayShortSideVp(): number {
     try {
       const d: display.Display = display.getDefaultDisplaySync();
       if (d.width <= 0 || d.height <= 0) {
-        return false;
+        return -1;
       }
       const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
       const wvp: number = d.width / den;
       const hvp: number = d.height / den;
+      return wvp > hvp ? hvp : wvp;
+    } catch (e) {
+      return -1;
+    }
+  }
+
+  /**
+   * 当前 display 是否"已经是展开大屏"（几何兜底判据，2026-11-29 新增）。
+   *
+   * 判据与 `hasOrientationButton()` 的 DUAL 双门槛**完全同源**：
+   *   短边 ≥ `WIDE_WINDOW_VP`(600vp) 且 长短比 ≥ `PURAX_MAX_RATIO`(1.3)。
+   * 取不到数据（≤0 / 异常）保守返回 false —— 兜底逻辑绝不激进。
+   */
+  private static isGeometricallyWideDisplay(): boolean {
+    const shortSide: number = FoldForm.displayShortSideVp();
+    if (shortSide < FoldForm.WIDE_WINDOW_VP) {
+      return false;
+    }
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
+      const wvp: number = d.width / den;
+      const hvp: number = d.height / den;
       const longSide: number = wvp > hvp ? wvp : hvp;
-      const shortSide: number = wvp > hvp ? hvp : wvp;
-      return shortSide >= FoldForm.WIDE_WINDOW_VP
-        && longSide / shortSide >= FoldForm.PURAX_MAX_RATIO;
+      return longSide / shortSide >= FoldForm.PURAX_MAX_RATIO;
     } catch (e) {
       return false;
     }
@@ -603,10 +627,10 @@ export default class FoldForm {
       return;
     }
     FoldForm.lastLogKey = key;
-    // 2026-11-29 探针增强：geoWide = 几何兜底判据的命中情况 —— foldStatus 说谎时
-    //   （云真机 XTS 展开 st=2 而窗口 1107×776vp），看这列就能确认兜底是否接管。
+    // 2026-11-29 探针增强：geoWide = 几何判据命中情况（折叠设备恒算，含 st=11 场景 ——
+    //   步骤③的"短边≥600vp"门槛与 ④.5 的双门槛都依赖它，外屏小窗 st=11 一眼可见）。
     let geoWide: string = 'n/a';
-    if (foldable && st !== display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED) {
+    if (foldable) {
       geoWide = String(FoldForm.isGeometricallyWideDisplay());
     }
     hilog.warn(0x0000, TAG,

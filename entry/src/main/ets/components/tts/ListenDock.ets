@@ -126,7 +126,18 @@ export struct ListenDock {
     if (TtsEngine.getState() === 'stopped') {
       return;
     }
-    const target = Math.max(0, TtsEngine.currentChapter() + delta);
+    const cur: number = TtsEngine.currentChapter();
+    // ★ 上限钳位（2026-11-29 四轮真机实锤，xt.log 10:18:17）：下一章越界会让
+    //   `run()` 走"全书朗读完毕"收尾链 ⇒ 会话终结 ⇒ minibar 收回。已是最后一章时
+    //   「下一章」= 无操作（不重播、不结束会话）。章数取不到（-1）时不钳位，保持旧行为。
+    let target: number = Math.max(0, cur + delta);
+    const total: number = TtsEngine.chapterCount();
+    if (total > 0 && target > total - 1) {
+      target = total - 1;
+      if (delta > 0 && target === cur) {
+        return;
+      }
+    }
     // ★ MYPROBE 探针（2026-11-29 三轮真机"切章后 minibar 回缩死锁"排查）：
     //   记录每次切章点击与目标章，与 `ListenSession.end()` 的探针对读，
     //   下轮日志直接看到"切章 → 谁把会话写停 → dock 状态"的因果链。收尾可关。
