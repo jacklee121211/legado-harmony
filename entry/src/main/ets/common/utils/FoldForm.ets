@@ -126,7 +126,7 @@ export default class FoldForm {
    * 随 `form=` 与 `listeners registered` 探针行一起打出 —— 云真机上装包后冷启动
    * 看一眼这行，就能确认"装的是哪一版探针包"，彻底排除"平台缓存旧包/装错包"。
    */
-  static readonly PROBE_BUILD: string = 'p5-20261129';
+  static readonly PROBE_BUILD: string = 'p6-20261129';
 
   /**
    * 「横屏长方形大屏」识别比例（长边/短边，2026-11-28 真机标定）。

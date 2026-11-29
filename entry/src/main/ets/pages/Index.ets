@@ -164,6 +164,8 @@ struct Main {
    * 见 `ShelfPrefs.reloadColumnsForCurrentForm()`。
    */
   @StorageLink('foldFormMode') @Watch('onFoldFormChanged') foldFormMode: number = 0;
+  /** 上一次形态档（-1=未记录）：`onFoldFormChanged` 判"折回单屏"的跳变沿用 */
+  private lastFoldFormMode: number = -1;
   /** 听书 dock 是否展开（HDS MiniBar 的 EXPAND 态） */
   @StorageLink('listenExpanded') @Watch('onListenExpandedChanged') listenExpanded: boolean = false
   /**
@@ -1392,6 +1394,17 @@ struct Main {
    */
   private onFoldFormChanged(): void {
     ShelfPrefs.reloadColumnsForCurrentForm()
+    // ★ 折回标准形态 → 全局解除方向锁（2026-11-29 用户问题2："精准回跳回标准模式"）──
+    //   展开态（G态/PuraXMax）下阅读器/用户可能留着横屏锁；"跟着软件状态走"口径下
+    //   这把锁在退出阅读页后**不再被强掰**（保留状态），折回单屏时必须在这里统一交还
+    //   系统策略（F态折叠策略收回竖屏），否则标准形态整个 app 停在横条窗。
+    //   展开方向（0→1/2）不干预。阅读页存活时的回竖由 `ReaderPage3.onReaderFoldFormChanged`
+    //   负责（那里的 rotateReaderTo 带验证+换位，两者叠加无害：UNSPECIFIED 幂等）。
+    //   回退：删掉本 if 与 `lastFoldFormMode` 字段即恢复旧行为。
+    if (this.foldFormMode === 0 && this.lastFoldFormMode !== 0 && this.lastFoldFormMode !== -1) {
+      WindowAbility.getInstance().releaseOrientationToSystem();
+    }
+    this.lastFoldFormMode = this.foldFormMode;
   }
 
   aboutToAppear(): void {

@@ -269,6 +269,20 @@ export class WindowAbility {
   }
 
   /**
+   * 解除本应用的方向锁，交还系统策略（2026-11-29 新增）。
+   *
+   * 用途：折回标准形态（foldFormMode → SINGLE）时全局调用 —— 展开态阅读器可能
+   * 留着横屏锁（跟着软件状态走，见 `ReaderPage3.aboutToDisappear` 注释），折叠后
+   * 这把锁在 F 态上是**普通映射**（2=横屏，与 G 态展开态的反向映射相反，
+   * 四/五轮真机日志交叉实证）⇒ 残留的 2 会让标准形态停在横条窗。
+   * `UNSPECIFIED` = 跟随系统（不经过任何常量映射）⇒ F 态系统折叠策略把窗口
+   * 收回竖屏，对所有设备族都安全。展开（SINGLE→1/2）不干预。
+   */
+  releaseOrientationToSystem(): void {
+    this.setOrientationDirect(window.Orientation.UNSPECIFIED);
+  }
+
+  /**
    * 直接设置窗口方向（2026-10-23 新增：阅读页内锁定方向 / 手动横竖屏切换用）。
    *
    * 与上面 `setOrientation(windowStage, …)` 的区别：阅读页（NavDestination）里拿不到

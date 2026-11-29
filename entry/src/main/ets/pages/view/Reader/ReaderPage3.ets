@@ -694,9 +694,13 @@ export default struct ReaderPage3 {
   @StorageProp('foldFormMode') @Watch('onReaderFoldFormChanged') readerFoldFormMode: number = 0;
 
   private onReaderFoldFormChanged(): void {
-    if (!this.useManualOrientation()) {
-      return;
-    }
+    // ★ 2026-11-29 修（用户问题2）：**删掉 useManualOrientation 前置闸**。
+    //   折回标准形态（form→SINGLE）时窗口已变窄（351vp 级），useManualOrientation()
+    //   恒为 false ⇒ 整条回竖被跳过 ⇒ 阅读器的横屏锁残留到标准形态
+    //   （用户原话"标准形态还是横屏状态，甚至是整个软件都是横屏"的根源之一）。
+    //   单屏态没有横竖屏按钮 ⇒ 回竖目标恒为竖屏；展开态维持原口径（形态一切换回竖）。
+    //   窗口窄时的 PORTRAIT(1) 是**普通映射**（F态 2=横屏、五轮日志交叉实证），
+    //   无需换位；rotateReaderTo 的终态复核仍会兜底。
     // 手机所有形态默认竖屏（2026-11-28 口径）⇒ 只要当前是横屏就**静默**切回
     // （`rotateReaderTo` 不带 Haptics；震动只属于用户点按钮）。
     // 为什么可以用窗口宽高判断：只要方向锁还是 LANDSCAPE，窗口就不可能是竖的
@@ -1140,9 +1144,17 @@ export default struct ReaderPage3 {
   // ══════════════════════════════════════════════════════════════════════════
   /**
    * 阅读方式：0=仿真 1=横滑 2=上下滚动 3=无动画
-   * （按书持久化，见 `READ_MODE_KEY_PREFIX`）
+   * （按书持久化，见 `READ_MODE_KEY_PREFIX`；2026-11-29 起按形态档分键，
+   *   见 `readModeStorageKey()` / `readModeSlotExpanded`）
    */
   @State readMode: number = READ_MODE_FLIP_CURL
+  /**
+   * 当前动画方式存储档位（2026-11-29 形态双记录，用户问题3）：
+   * true=展开档（G态/PuraXMax类，无仿真，键后缀 `_x`）；
+   * false=标准档（单屏 + M态双屏共用旧键）。切换档位时旧档值原地保留、
+   * 新档值载入（`ensureReadModeAvailable`），互不覆盖。
+   */
+  private readModeSlotExpanded: boolean = false
   /** 滚动视图初始位置（`scrollInitSerial` 变化 = 重新载入窗口） */
   @State scrollInitSpine: number = 0
   @State scrollInitNode: number = 0
@@ -5204,8 +5216,14 @@ oAnimInitNode 配套） */
         const info = display.getDefaultDisplaySync();
         this.readerLandscape = info.width > info.height;
       }
-      WindowAbility.getInstance().setOrientationDirect(
-        this.readerLandscape ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT);
+      // ★ 2026-11-29 修（用户问题1"进书强行竖屏"）：进书锁改走 `rotateReaderTo`
+      //   验证+换位通路（原先裸发绝对常量）—— XT/XTS 类展开态 WMS 把 PORTRAIT/
+      //   LANDSCAPE 常量映射反了（见 WindowAbility.swap 注释），裸发 LANDSCAPE(2)
+      //   会落成竖屏 = "进书前横屏、进书变竖屏"。`unlockFirst=false`：进书时窗口
+      //   方向与意图一致是常态（锁是上一次阅读会话保留的，见 aboutToDisappear），
+      //   先发 UNSPECIFIED 反而会把窗口拽向桌面默认方向再拽回来（两段无谓动画）。
+      //   轮询终态复核+换位重试在通路内完成（首次进书即完成本会话的映射校准）。
+      this.rotateReaderTo(this.readerLandscape, false, false);
     }
     // ★ 进书第一帧就要把原生组件的显式宽高算好（官方要求绑具体数值，不能用 '100%'）。
     //   否则 readerViewW/H 为 0 ⇒ 组件零尺寸 ⇒ 黑屏/不渲染。
@@ -5494,6 +5512,11 @@ oAnimInitNode 配套） */
         'loadReadMode: mode %{public}d unavailable in this form, fallback to flip-slide',
         this.readMode);
       this.readMode = READ_MODE_FLIP_SLIDE;
+      // ★ 2026-11-29 修（用户问题3"UI 横滑但翻页仍仿真"）：校正 readMode 时必须
+      //   同步 `settingState.flipMode` —— startPlay 用它初始化引擎，只改 readMode
+      //   不改 flipMode ⇒ UI 显示横滑、引擎仍按仿真翻页，直到用户再点一次横滑。
+      //   （与 loadReadMode 内 11825 的对齐逻辑同源。）
+      this.settingState.flipMode = '1';
     }
     // ── 2026-11-06 外屏：**首帧**就落在外屏允许的档位（自绘两档）─────────────
     //   放在 `loadReadMode()` 之后、`startPlay()` 之前：`loadReadMode()` 会按书持久化值
@@ -7207,6 +7230,8 @@ oAnimInitNode 配套） */
    *  （四轮真机实锤：换位设备上"UNSPECIFIED 先到横屏、LANDSCAPE(2) 迟到掰回竖屏"，
    *   轮询可能恰好抓到横屏瞬间而提前判成功 ⇒ 必须复核稳定终态） */
   private rotateSettleTimer: number = -1;
+  /** 本次转向通路是否先发 UNSPECIFIED 解锁（进书锁=false，换位重试沿用同策略） */
+  private rotateUnlockFirst: boolean = true;
   /**
    * 注册到 `WindowAbility` 的尺寸变化回调句柄（2026-10-24 新增）。
    * 存成字段是为了在 `aboutToDisappear` 里用**同一个引用**精确注销
@@ -7297,9 +7322,12 @@ oAnimInitNode 配套） */
    *   翻转机械（乐观状态 + 清轮询 + setOrientationDirect + waitForOrientationFlip）
    *   两处完全同一条通路，不出现第二条方向变更实现。
    */
-  private rotateReaderTo(targetLandscape: boolean, isRetry: boolean = false): void {
+  private rotateReaderTo(targetLandscape: boolean, isRetry: boolean = false,
+    unlockFirst: boolean = true): void {
     // 乐观更新图标状态（`syncReaderLandscape()` 会在尺寸真正翻转后再校正一次）
     this.readerLandscape = targetLandscape;
+    // 记住本次通路的解锁策略：进书锁（unlockFirst=false）的换位重试也保持直锁
+    this.rotateUnlockFirst = unlockFirst;
     // 清掉上一次可能还在跑的轮询与终态复核
     if (this.rotatePollTimer !== -1) {
       clearTimeout(this.rotatePollTimer);
@@ -7315,34 +7343,33 @@ oAnimInitNode 配套） */
     //   无探针无法区分"onClick 没触发 / useManualOrientation 静默 return / 系统拒绝"。
     //   本行 + 下面的两步法日志，下轮真机日志可直接定位失效环节。收尾可关。
     hilog.warn(0x0000, 'MYPROBE',
-      'rotateReaderTo target=%{public}s window=%{public}dx%{public}d form=%{public}d retry=%{public}s',
+      'rotateReaderTo target=%{public}s window=%{public}dx%{public}d form=%{public}d retry=%{public}s unlock=%{public}s',
       String(targetLandscape), this.windowWidth, this.windowHeight, FoldForm.form() as number,
-      String(isRetry));
-    // ① **两步法**：先 UNSPECIFIED 解锁、再锁目标方向（2026-11-28 真机修复）──────
-    //   真机（XT 三折叠 G 态）发现：app 处于 PORTRAIT 锁、窗口被系统限成 M 态竖窗时，
-    //   直接 setPreferredOrientation(LANDSCAPE) **系统不响应**（WMSRotation 无 LANDSCAPE
-    //   记录，窗口纹丝不动 = 用户看到的"点了没反应"）；从 LOCKED 态切换到另一个 LOCKED
-    //   态在三折叠 G 态上存在系统限制。先发 UNSPECIFIED 解除当前锁、紧接锁目标，
-    //   绕过"锁态→锁态"直达限制；UNSPECIFIED 与目标之间无用户可感知的时间窗。
-    //   回退：删掉 UNSPECIFIED 前置调用即恢复单步直锁。
+      String(isRetry), String(unlockFirst));
+    // ① **两步法**（unlockFirst=true，2026-11-28 真机修复）：先 UNSPECIFIED 解锁、
+    //   再锁目标方向。真机（XT 三折叠 G 态）发现：app 处于 PORTRAIT 锁、窗口被系统
+    //   限成 M 态竖窗时，直接 setPreferredOrientation(LANDSCAPE) **系统不响应**；
+    //   先发 UNSPECIFIED 解除当前锁、紧接锁目标，绕过"锁态→锁态"直达限制。
+    //   进书锁传 unlockFirst=false（见 aboutToAppear 注释：锁通常已是同方向，无需解锁）。
+    //   回退：调用方传 true 即恢复恒两步。
     // ② **错向自适应重试**（2026-11-29 四轮真机实锤，见 WindowAbility.swap 注释）──
     //   三折叠 WMS 把 PORTRAIT/LANDSCAPE 常量映射反了：发 LANDSCAPE(2) 系统转竖屏
     //   （用户看到"有动画但被打断"——打断者是我们自己的第二个请求）。
     //   轮询终态与意图相反 ⇒ 置位 swap 并用换位后的常量**自动重试一次**（isRetry 防
     //   无限循环）。普通设备首轮即成功，重试分支永不触发 ⇒ 零回归。
-    WindowAbility.getInstance().setOrientationDirect(window.Orientation.UNSPECIFIED)
-      .then((): Promise<void> => {
-        return WindowAbility.getInstance().setOrientationDirect(
-          targetLandscape ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT);
-      })
-      .then((): void => {
-        // 轮询等「窗口尺寸真的翻过来」，翻到了才同步尺寸与排版参数
-        this.waitForOrientationFlip(targetLandscape, isRetry);
-      })
-      .catch((e: Error): void => {
-        hilog.warn(0x0000, 'MYPROBE', 'rotateReaderTo failed: %{public}s', e.message);
-        this.syncReaderLandscape();
-      });
+    const lockStep: Promise<void> = WindowAbility.getInstance().setOrientationDirect(
+      targetLandscape ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT);
+    const chain: Promise<void> = unlockFirst
+      ? WindowAbility.getInstance().setOrientationDirect(window.Orientation.UNSPECIFIED)
+        .then((): Promise<void> => lockStep)
+      : lockStep;
+    chain.then((): void => {
+      // 轮询等「窗口尺寸真的翻过来」，翻到了才同步尺寸与排版参数
+      this.waitForOrientationFlip(targetLandscape, isRetry);
+    }).catch((e: Error): void => {
+      hilog.warn(0x0000, 'MYPROBE', 'rotateReaderTo failed: %{public}s', e.message);
+      this.syncReaderLandscape();
+    });
   }
 
   /**
@@ -7398,7 +7425,7 @@ oAnimInitNode 配套） */
               'orientation settle MISMATCH -> swap + retry (target=%{public}s stable=%{public}s)',
               String(targetLandscape), String(stableLandscape));
             WindowAbility.markOrientationSwapped();
-            this.rotateReaderTo(targetLandscape, true);
+            this.rotateReaderTo(targetLandscape, true, this.rotateUnlockFirst);
           }
         }, 600);
       } else if (mismatched) {
@@ -7749,18 +7776,20 @@ oAnimInitNode 配套） */
         });
       this.avoidAreaCb = null;
     }
-    // ★ 退出阅读页恢复**设备默认方向**（2026-11-28 新口径）。
-    //   旧实现恢复 AUTO_ROTATION（自动旋转）；2026-11-28 用户拍板
-    //   「所有的形态都不能自动旋转只能靠手动」⇒ 全应用不再出现 AUTO_ROTATION，
-    //   恢复目标 = `EntryAbility.initWindowProcess` 的启动默认同源：
-    //   平板 / 2in1 = 横屏，手机（含折叠屏全形态）= 竖屏。
-    //   回退：把 restore 改回 `window.Orientation.AUTO_ROTATION` 即恢复旧行为。
-    if (this.useManualOrientation()) {
-      const restoreOrientation: window.Orientation = deviceInfo.deviceType === 'phone'
-        ? window.Orientation.PORTRAIT
-        : window.Orientation.LANDSCAPE;
-      WindowAbility.getInstance().setOrientationDirect(restoreOrientation);
-    }
+    // ★ 退出阅读页**不再重锁方向**（2026-11-29 用户问题1口径："跟着软件状态走"）──
+    //   旧实现（2026-11-28）按设备默认强掰：phone→PORTRAIT / 其它→LANDSCAPE。
+    //   实测这会把"阅读器里手动切成的横屏"在退出时掰回竖屏 ⇒ 再进书又是竖屏
+    //   （PuraXMax/G态上"强行进入竖屏"的直接根源），XT/XTS 反向映射下更会
+    //   横竖来回翻。现在**保留阅读器最后锁定的方向**作为软件状态：
+    //   · 手机单屏态：无按钮、进书即锁 PORTRAIT ⇒ 保留 = 竖屏（行为不变）；
+    //   · 平板 / 2in1 / 展开态：保留用户最后选的方向，再进书即同方向；
+    //   · 折回标准形态的全局回竖由 `Index.onFoldFormChanged`（SINGLE → 解锁交还
+    //     系统策略）负责，不在此处。
+    //   回退：恢复下面注释掉的三行即回"设备默认强掰"行为。
+    //   if (this.useManualOrientation()) {
+    //     WindowAbility.getInstance().setOrientationDirect(deviceInfo.deviceType === 'phone'
+    //       ? window.Orientation.PORTRAIT : window.Orientation.LANDSCAPE);
+    //   }
     // 2026-11-03（R3 收尾）：`PDF_ZOOM_ACTIVE` 已不存在（PDF 放大体系删除）
     // ★ 同理清掉「无动画档」标志（2026-10-26）：它决定 `Index.onBackPress()` 要不要
     //   吞掉侧滑返回。若退出时残留 'none'，下一本用其它阅读方式的书**右滑就退不出去**。
@@ -11798,13 +11827,65 @@ oAnimInitNode 配套） */
 
   /** 读本书记忆的阅读方式（按书持久化；PDF 强制回分页） */
   private loadReadMode(): void {
-    let m: number = READ_MODE_FLIP_CURL;
+    // ★ 2026-11-29 形态双记录（用户问题3）：先定"当前形态属于哪个存储档"再取键。
+    //   展开档（G态/PuraXMax类，无仿真）与标准档（单屏 + M态双屏，共用）各记各的；
+    //   展开档无记忆时默认横滑（用户口径："标准态选仿真，展开后因为没有仿真了，
+    //   默认变成横滑"）。
+    this.readModeSlotExpanded = this.isPhoneExpandedNoSim();
+    const m: number = this.readSlotLegalMode();
+    this.readMode = m;
+    // 分页两档要和引擎的 `flipMode` 对齐（滚动/无动画档不改它，保留上次的分页偏好）
+    // 2026-11-04（S2-c 第七批）：属**装载期派生** —— 来源是持久位/默认值推出的 `m`，
+    //   方向仍是"来源 → 模型"，再由模型同步回快照（写反会让引擎拿到旧的翻页方式）。
+    if (m === READ_MODE_FLIP_CURL || m === READ_MODE_FLIP_SLIDE) {
+      this.settingState.flipMode = m === READ_MODE_FLIP_SLIDE ? '1' : '0';
+    }
+    hilog.info(0x0000, 'testTag', 'readMode loaded: %{public}d (flipMode=%{public}s slot=%{public}s)',
+      m, this.settingState.flipMode, String(this.readModeSlotExpanded));
+    // 无动画档要吞掉系统侧滑返回（见 `ReaderSession.publishReadModeFlag` 注释）
+    this.session.publishReadModeFlag(this.readMode === READ_MODE_NONE);
+  }
+
+  /**
+   * 手机是否处于「展开无仿真」形态（G态 / PuraXMax 类，2026-11-29 新增）。
+   * 与 `isNonPhoneLandscape()` 的手机分支同源（`hasOrientationButton` 单一通路），
+   * 但数据源**优先 AppStorage 窗口宽高**（aboutToAppear 早期 @StorageLink 字段
+   * 可能未同步，见进书方向锁同款教训）。平板 / 2in1 恒 false（保持旧的单键行为）。
+   * M 态双屏（712×776，比例 1.09 不过 1.3 门槛）⇒ false ⇒ **跟随标准档**（用户口径）。
+   */
+  private isPhoneExpandedNoSim(): boolean {
+    if (deviceInfo.deviceType !== 'phone') {
+      return false;
+    }
+    const w: number = (AppStorage.get<number>('windowWidth') ?? 0) as number;
+    const h: number = (AppStorage.get<number>('windowHeight') ?? 0) as number;
+    if (!(w > 0 && h > 0)) {
+      return false;
+    }
+    const d: display.Display = display.getDefaultDisplaySync();
+    const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
+    return FoldForm.hasOrientationButton(deviceInfo.deviceType, w / den, h / den);
+  }
+
+  /** 当前形态档的持久化键：标准档 = 旧键（历史值不迁移），展开档 = 旧键 + `_x` */
+  private readModeStorageKey(): string {
+    const base: string = `${READ_MODE_KEY_PREFIX}${this.bookData.bookName}`;
+    return this.readModeSlotExpanded ? `${base}_x` : base;
+  }
+
+  /**
+   * 读**当前档位键**里的阅读方式并做合法性收敛（loadReadMode 与形态切换共用）。
+   * 展开档无记忆默认**横滑**（用户口径）；标准档无记忆沿用 flipMode 推导（旧行为）。
+   */
+  private readSlotLegalMode(): number {
+    const fallback: number = this.readModeSlotExpanded
+      ? READ_MODE_FLIP_SLIDE
+      : (this.settingState.flipMode === '1' ? READ_MODE_FLIP_SLIDE : READ_MODE_FLIP_CURL);
+    let m: number = fallback;
     try {
-      const v: number = PreferencesUtil.getSync(`${READ_MODE_KEY_PREFIX}${this.bookData.bookName}`,
-        this.settingState.flipMode === '1' ? READ_MODE_FLIP_SLIDE : READ_MODE_FLIP_CURL) as number;
-      m = v;
+      m = PreferencesUtil.getSync(this.readModeStorageKey(), fallback) as number;
     } catch (e) {
-      m = READ_MODE_FLIP_CURL;
+      m = fallback;
     }
     // 合法值集合（2026-10-26：加第四档「无动画」）
     if (m !== READ_MODE_FLIP_CURL && m !== READ_MODE_FLIP_SLIDE
@@ -11818,27 +11899,17 @@ oAnimInitNode 配套） */
       hilog.info(0x0000, 'testTag', 'readMode: 非TXT不支持自绘阅读（%{public}d），回落到横滑', m);
       m = READ_MODE_FLIP_SLIDE;
     }
-    this.readMode = m;
-    // 分页两档要和引擎的 `flipMode` 对齐（滚动/无动画档不改它，保留上次的分页偏好）
-    // 2026-11-04（S2-c 第七批）：属**装载期派生** —— 来源是持久位/默认值推出的 `m`，
-    //   方向仍是"来源 → 模型"，再由模型同步回快照（写反会让引擎拿到旧的翻页方式）。
-    if (m === READ_MODE_FLIP_CURL || m === READ_MODE_FLIP_SLIDE) {
-      this.settingState.flipMode = m === READ_MODE_FLIP_SLIDE ? '1' : '0';
-    }
-    hilog.info(0x0000, 'testTag', 'readMode loaded: %{public}d (flipMode=%{public}s)',
-      m, this.settingState.flipMode);
-    // 无动画档要吞掉系统侧滑返回（见 `ReaderSession.publishReadModeFlag` 注释）
-    this.session.publishReadModeFlag(this.readMode === READ_MODE_NONE);
+    return m;
   }
 
-  /** 落盘阅读方式 */
+  /** 落盘阅读方式（写入**当前形态档**的键 —— 双记录互不覆盖的关键） */
   private saveReadMode(m: number): void {
     const name: string = this.bookData.bookName;
     if (name === undefined || name === null || name.length === 0) {
       return;
     }
     try {
-      PreferencesUtil.putSync(`${READ_MODE_KEY_PREFIX}${name}`, m);
+      PreferencesUtil.putSync(this.readModeStorageKey(), m);
     } catch (e) {
       hilog.warn(0x0000, 'testTag', 'saveReadMode failed');
     }
@@ -11901,6 +11972,27 @@ oAnimInitNode 配套） */
 
   /** 当前档位若已不在可选列表里（例如平板横屏去掉了仿真），退到横滑。 */
   private ensureReadModeAvailable(): void {
+    // ★ 2026-11-29 形态双记录（用户问题3）：展开档/标准档发生切换时 ——
+    //   旧档的值一直写在旧档键里（`saveReadMode` 恒写当前档键，互不覆盖），
+    //   这里翻档位、读出新档记忆并走 `switchReadMode` 重通路（引擎/面板/落盘全同步，
+    //   这正是"UI 横滑但翻页仍仿真"脱节的正解）。M 态双屏 isPhoneExpandedNoSim()=false
+    //   ⇒ 跟随标准档（用户口径确认共用）。听书期间不切（无动画锁死），档位记忆仍翻转。
+    //   触发时机：窗口稳定后的 `@Watch` 路径（本方法唯一调用点），窗口尺寸已收敛，
+    //   档位判定用的是稳定值。
+    if (deviceInfo.deviceType === 'phone') {
+      const expandedNow: boolean = this.isPhoneExpandedNoSim();
+      if (expandedNow !== this.readModeSlotExpanded) {
+        this.readModeSlotExpanded = expandedNow;
+        const m: number = this.readSlotLegalMode();
+        hilog.info(0x0000, 'testTag',
+          'readMode slot -> expanded=%{public}s, load %{public}d (cur %{public}d)',
+          String(expandedNow), m, this.readMode);
+        if (m !== this.readMode && this.ttsState === 'stopped') {
+          this.switchReadMode(m);
+        }
+        return;
+      }
+    }
     if (!this.readModeOptions().includes(this.readMode)) {
       this.switchReadMode(READ_MODE_FLIP_SLIDE);
     }
