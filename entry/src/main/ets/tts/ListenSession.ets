@@ -193,6 +193,11 @@ export class ListenSession {
 
   /** 会话结束（引擎 stopped / 用户停播）→ dock 收回圆形 */
   static end(): void {
+    // ★ MYPROBE 探针（2026-11-29 三轮真机"切章后 minibar 回缩死锁"排查）：
+    //   本方法是无条件清 `KEY_EXPANDED` 的唯一通路 —— 大屏下 dock 内容已锁死展开
+    //   （`ListenDock.build()`），这行用于在真机日志上抓"切章为何触发会话结束"的
+    //   现行（谁调的 end() 看时间线上下的 `seekChapter` / `stopped` 行即知）。收尾可关。
+    hilog.warn(DOMAIN, 'MYPROBE', 'listen session END (KEY_EXPANDED cleared)');
     AppStorage.setOrCreate(ListenSession.KEY_ACTIVE, false);
     AppStorage.setOrCreate(ListenSession.KEY_PLAYING, false);
     AppStorage.setOrCreate(ListenSession.KEY_EXPANDED, false);

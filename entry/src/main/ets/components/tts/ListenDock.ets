@@ -33,6 +33,13 @@ import { ListenSession } from '../../tts/ListenSession';
 /** 圆形直径（vp）= 页签栏高度 56，保证"撑满按钮" */
 const CIRCLE_SIZE: number = 56;
 
+/**
+ * MYPROBE 探针节流（模块级）：`dock wide lock` 一行 2 秒最多一条。
+ * dock 在父组件重渲染时会被销毁重建（`dock node rebuilt` 历史打点），
+ * 不节流的话 expanded=false 期间每帧都会刷屏。
+ */
+let lastWideLockLogAt: number = 0;
+
 @Component
 export struct ListenDock {
   /** HDS 控制器：X 收回圆形用它（`applyMiniBarStyle(COLLAPSE)`） */
@@ -41,7 +48,7 @@ export struct ListenDock {
   onStartListen: () => void = (): void => {
   };
   @StorageLink('listenEntryUnlocked') unlocked: boolean = false;
-  @StorageLink('listenExpanded') expanded: boolean = false;
+  @StorageLink('listenExpanded') @Watch('onDockWideLockProbe') expanded: boolean = false;
   @StorageLink('listenPlaying') playing: boolean = false;
   /**
    * 当前横向断点（`EntryAbility.updateBreakpoint` 维护）。
@@ -120,6 +127,11 @@ export struct ListenDock {
       return;
     }
     const target = Math.max(0, TtsEngine.currentChapter() + delta);
+    // ★ MYPROBE 探针（2026-11-29 三轮真机"切章后 minibar 回缩死锁"排查）：
+    //   记录每次切章点击与目标章，与 `ListenSession.end()` 的探针对读，
+    //   下轮日志直接看到"切章 → 谁把会话写停 → dock 状态"的因果链。收尾可关。
+    hilog.warn(0x0000, 'MYPROBE', 'dock seekChapter delta=%{public}d target=%{public}d state=%{public}s',
+      delta, target, TtsEngine.getState());
     TtsEngine.seekToChapter(target);
   }
 
@@ -299,11 +311,56 @@ export struct ListenDock {
     .height('100%')
   }
 
+  /**
+   * 「大屏对称布局」（md+）判定 —— 与 `Index.isWideLayout()` 同口径。
+   * 为什么抽成方法：`build()` 是 UI DSL，**不能放局部语句**（编译器实测报
+   * 「'build' method can have only one root node」），判定必须收进成员方法。
+   */
+  private isWideBp(): boolean {
+    return this.currentBp === 'md' || this.currentBp === 'lg' || this.currentBp === 'xl';
+  }
+
+  /**
+   * ★ MYPROBE 探针（2026-11-29 三轮真机"切章后 minibar 回缩死锁"排查）：
+   * `listenExpanded` 每次变化都过这里；"大屏 + false"组合 = 内容/几何错位的
+   * 死锁温床（已被 `build()` 的大屏锁挡住，此行仅取证"谁在什么时候写的 false"，
+   * 与 `ListenSession.end()` / `dock seekChapter` 探针对读）。2 秒节流防重建刷屏。
+   * 收尾可关：删掉本方法与 `expanded` 上的 `@Watch`。
+   */
+  onDockWideLockProbe(): void {
+    if (this.expanded || !this.isWideBp()) {
+      return;
+    }
+    const now: number = Date.now();
+    if (now - lastWideLockLogAt > 2000) {
+      lastWideLockLogAt = now;
+      hilog.warn(0x0000, 'MYPROBE',
+        'dock wide lock: expanded=false bp=%{public}s playing=%{public}s',
+        this.currentBp, String(this.playing));
+    }
+  }
+
   build() {
     // ⚠️ 不能用 `ListenSession.isActive()` 做条件：那是普通静态读，**不驱动重绘**
     //    （`expanded` / `playing` 才是本组件的响应式源）。
     //    2026-10-12：MiniBar 默认可见，不再锁在口令后面。
-    if (this.expanded) {
+    //
+    // ── 大屏对称布局：内容**锁死展开**（2026-11-29 三轮真机修复）──────────────
+    //   三轮真机（用户原话）：「点击上一章下一章按钮就会回缩……一缩成圆形图标就点不动」。
+    //   根因：大屏闸门只保住了 **HDS 几何**（`Index.onListenExpandedChanged` 与本组件
+    //   `collapse()` 均已闸），但**内容**仍跟着 `listenExpanded` 走 —— 任何上游把
+    //   `listenExpanded` 写成 false 的路径（切章链路 / `ListenSession.end()` /
+    //   起播失败等）都会造成「HDS 几何 = 展开条 + 内容 = 圆点」的错位：
+    //   此时圆点不可点（HDS 认为自己已展开，不再发展开事件），`Index.onBarStyleChange`
+    //   的拉回逻辑也永远不会触发（几何没变就没有事件）⇒ **永久死锁**。
+    //   静态排除记录：`seekChapter`/`onPlayPauseTap` 本身不写 `listenExpanded`；
+    //   `headless().onState('stopped') → mirrorState → end()` 是唯一无条件清
+    //   `KEY_EXPANDED` 的通路，但正常换章不发 stopped —— 确切写入者由探针
+    //   `dock wide lock` 行在下一轮真机日志上抓现行。
+    //   ⇒ 大屏（md+）下内容一律渲染展开态 `controls()`，与锁死的几何天然一致；
+    //     会话真停了就显示 ▶，点了经 `onPlayPauseTap` → `onStartListen` 重新起播。
+    //   回退：把下面 `|| this.isWideBp()` 去掉即恢复旧行为。
+    if (this.expanded || this.isWideBp()) {
       this.controls()
     } else {
       this.circle()

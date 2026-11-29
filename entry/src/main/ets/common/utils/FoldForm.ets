@@ -126,7 +126,7 @@ export default class FoldForm {
    * 随 `form=` 与 `listeners registered` 探针行一起打出 —— 云真机上装包后冷启动
    * 看一眼这行，就能确认"装的是哪一版探针包"，彻底排除"平台缓存旧包/装错包"。
    */
-  static readonly PROBE_BUILD: string = 'p3-20261129';
+  static readonly PROBE_BUILD: string = 'p4-20261129';
 
   /**
    * 「横屏长方形大屏」识别比例（长边/短边，2026-11-28 真机标定）。
@@ -298,8 +298,10 @@ export default class FoldForm {
    *   ② 显示在**副屏（外屏）** ⇒ SINGLE（用户看的是一块小屏，等同手机）；
    *   ③ `FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED（11）` ⇒ **TRIPLE**
    *      （SDK `:748`「both the first and second fold axes are fully open」= 三屏全开）；
-   *   ④ 其它"展开/半展开"（1 / 12 / 13 / 3 / 21 / 23）⇒ DUAL；
-   *   ⑤ 完全折起（2 / 22）或无信号 ⇒ SINGLE。
+ *   ④ 其它"展开/半展开"（1 / 12 / 13 / 3 / 21 / 23）⇒ DUAL；
+ *   ④.5 几何兜底：窗口本身已是展开大屏（短边 ≥600vp 且比 ≥1.3）⇒ DUAL
+ *       （foldStatus 说谎时的物理事实兜底，2026-11-29 三轮真机取证）；
+ *   ⑤ 完全折起（2 / 22）或无信号 ⇒ SINGLE。
    *
    * ⚠️ 为什么 12 / 13 / 21 / 23 归 DUAL 而不是 TRIPLE：它们是"只有一个折轴全开"
    *   的中间态，可视面积大于手机但小于三屏全开。用户口径里三屏才对齐平板，
@@ -353,8 +355,52 @@ export default class FoldForm {
       return FoldMode.DUAL;
     }
 
+    // ④.5 几何兜底（2026-11-29 三轮真机取证）：foldStatus 会说谎 ──────────────────
+    //   云真机 XTS 全展开实测（xts.log MYPROBE form= 行原文）：
+    //     `form=0 foldable=true foldStatus=2 displayMode=1 disp=3184x2232 density=2.875`
+    //   —— 窗口已经是 1107×776vp 的展开大屏（物理事实），`getFoldStatusSync()` 却报
+    //   2（FOLDED）；同一时刻事件回调报 5（G 态内部值）、getter 报 1（FULL），三个
+    //   口径互相矛盾（同日 xt2.log 同场景却报 foldStatus=11 ⇒ 云机上报按会话漂移）。
+    //   官方 FAQ `faqs-arkui-1589` 亦证云调试环境折叠状态不可靠。
+    //   ⇒ 折叠设备只要"窗口本身已是展开大屏"（短边 ≥600vp 且长短比 ≥1.3，与
+    //     `hasOrientationButton` 双门槛同源），强制按 DUAL 展开档走。
+    //   为什么是 DUAL 不是 TRIPLE：几何无法区分"三折叠 G 态"（1.427）与
+    //     "PuraX Max 展开"（1.414）——两者长短比几乎重合；TRIPLE 只认 foldStatus=11
+    //     （真机硬件可信），几何兜底一律给 DUAL。真机折叠态窗口短边 ≤ ~480vp
+    //     （XT 351 / XT2 外屏 447 / PuraX 方屏 326），不会误触发本兜底。
+    if (FoldForm.isGeometricallyWideDisplay()) {
+      return FoldMode.DUAL;
+    }
+
     // ⑤ 完全折起 / 未知 ⇒ 单屏（保守：不确定就按手机走，不会给大屏布局）
     return FoldMode.SINGLE;
+  }
+
+  /**
+   * 当前 display 是否"已经是展开大屏"（几何兜底判据，2026-11-29 新增）。
+   *
+   * 判据与 `hasOrientationButton()` 的 DUAL 双门槛**完全同源**：
+   *   短边 ≥ `WIDE_WINDOW_VP`(600vp) 且 长短比 ≥ `PURAX_MAX_RATIO`(1.3)。
+   * 数据源 `display.getDefaultDisplaySync()`（全屏应用 display≈window，工程既有口径），
+   * px→vp 用 `scaledDensity`（`ReaderPage3:3463` 同款）。
+   * 取不到数据（≤0 / 异常）保守返回 false —— 兜底逻辑绝不激进。
+   */
+  private static isGeometricallyWideDisplay(): boolean {
+    try {
+      const d: display.Display = display.getDefaultDisplaySync();
+      if (d.width <= 0 || d.height <= 0) {
+        return false;
+      }
+      const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
+      const wvp: number = d.width / den;
+      const hvp: number = d.height / den;
+      const longSide: number = wvp > hvp ? wvp : hvp;
+      const shortSide: number = wvp > hvp ? hvp : wvp;
+      return shortSide >= FoldForm.WIDE_WINDOW_VP
+        && longSide / shortSide >= FoldForm.PURAX_MAX_RATIO;
+    } catch (e) {
+      return false;
+    }
   }
 
   /** 是否处于"展开可用大屏"（双屏或三屏） */
@@ -557,9 +603,15 @@ export default class FoldForm {
       return;
     }
     FoldForm.lastLogKey = key;
+    // 2026-11-29 探针增强：geoWide = 几何兜底判据的命中情况 —— foldStatus 说谎时
+    //   （云真机 XTS 展开 st=2 而窗口 1107×776vp），看这列就能确认兜底是否接管。
+    let geoWide: string = 'n/a';
+    if (foldable && st !== display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED) {
+      geoWide = String(FoldForm.isGeometricallyWideDisplay());
+    }
     hilog.warn(0x0000, TAG,
-      'form=%{public}d foldable=%{public}s foldStatus=%{public}d displayMode=%{public}d size=%{public}dx%{public}d disp=%{public}dx%{public}d density=%{public}s build=%{public}s',
+      'form=%{public}d foldable=%{public}s foldStatus=%{public}d displayMode=%{public}d size=%{public}dx%{public}d disp=%{public}dx%{public}d density=%{public}s geoWide=%{public}s build=%{public}s',
       mode as number, String(foldable), st, dm, winW, winH, dispW, dispH, String(den),
-      FoldForm.PROBE_BUILD);
+      geoWide, FoldForm.PROBE_BUILD);
   }
 }
