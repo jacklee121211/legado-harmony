@@ -88,6 +88,9 @@ export default class EntryAbility extends UIAbility {
 
   private curBp: string = ''
 
+  /** 上次 FoldForm.publish 的时间戳（windowSizeChange 200ms 节流用，2026-11-29） */
+  private lastFoldPublishAt: number = 0;
+
   /**
    * T13/D-16：px → vp。
    * 开关关闭时**直接走全局 `px2vp`**（旧行为）；开启时优先用该窗口的 `UIContext`，
@@ -154,7 +157,7 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('currentBreakpoint', this.curBp)
       // ★ MYPROBE 探针：断点变化与来源像素宽（minibar 大屏闸门/列数滑块都吃这个值，
       //   云真机旋转/开合后断点没跟上会静默失效——探针用于排除这一嫌疑）。
-      hilog.info(0x0000, 'MYPROBE', 'breakpoint -> %{public}s (width %{public}fpx / %{public}fvp)',
+      hilog.warn(0x0000, 'MYPROBE', 'breakpoint -> %{public}s (width %{public}fpx / %{public}fvp)',
         this.curBp, windowWidthPx, windowWidthVp);
     }
   }
@@ -591,6 +594,25 @@ export default class EntryAbility extends UIAbility {
         this.updateBreakpoint(windowClass, windowClass.getWindowProperties().windowRect.width);
         windowClass.on('windowSizeChange', (size: window.Size) => {
           this.updateBreakpoint(windowClass, size.width);
+          // ★★ 2026-11-29 结构性修复：折叠形态跟随窗口重算（FoldForm 双信号之一）────
+          //   官方 FAQ `faqs-arkui-1589`（下方 OuterScreen 同源取证）：
+          //   「云调试环境下，display.on('foldStatusChange') 无法监听折叠屏屏幕状态的改变」
+          //   ⇒ 云真机上 FoldForm 只挂 fold 事件时，展开后 form() 永远停在冷启动值，
+          //     真实症状（2026-11-29 首轮）：XT/XTS 全展开后整个 UI 仍按单屏渲染
+          //     （无按钮/无滑块/一镜到底未关/书架拉扯）。
+          //   官方方向本来就是「布局判定以运行时窗口为准，foldStatus 仅作语义入口」
+          //   ⇒ 窗口尺寸一变就重算形态（真机上 fold 事件仍保留，双信号互备）。
+          //   publish 内部幂等：形态没变不广播；logOnce 只在输入/结果变化时打一行。
+          //   200ms 节流：拖拽/旋转时 windowSizeChange 高频，form() 重算不必逐帧跑。
+          const now: number = Date.now();
+          if (now - this.lastFoldPublishAt > 200) {
+            this.lastFoldPublishAt = now;
+            FoldForm.publish();
+            hilog.warn(0x0000, 'MYPROBE',
+              'windowSizeChange %{public}dx%{public}d bp=%{public}s form=%{public}d',
+              size.width, size.height, AppStorage.get<string>('currentBreakpoint') ?? '',
+              FoldForm.form() as number);
+          }
         });
         hilog.info(0x0000, 'testTag', 'breakpoint live: init=%{public}s',
           AppStorage.get<string>('currentBreakpoint') ?? '');
@@ -784,7 +806,7 @@ export default class EntryAbility extends UIAbility {
     //   回退：恢复上一版「折叠设备 AUTO_ROTATION」分支即回 2026-11-27 行为。
     //   ★ MYPROBE 探针：启动方向决策一行（deviceType / 是否可折叠 / 选了哪个默认方向），
     //     云真机核对方向策略第一步就看它。
-    hilog.info(0x0000, 'MYPROBE',
+    hilog.warn(0x0000, 'MYPROBE',
       'startup orientation policy: deviceType=%{public}s foldable=%{public}s -> %{public}d',
       deviceInfo.deviceType, String(FoldForm.isFoldable()),
       deviceInfo.deviceType === 'phone' ? window.Orientation.PORTRAIT

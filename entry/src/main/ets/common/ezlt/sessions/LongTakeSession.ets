@@ -191,7 +191,7 @@ export class LongTakeSession {
     if (!UiMotion.LT_BOOK_LOG) {
       return;
     }
-    hilog.info(0x0000, TAG,
+    hilog.warn(0x0000, TAG,
       `probe ${stage} t=${Date.now()} s0=${this.s0} card=(${this.tx0},${this.ty0} ${this.cardWvp}x${this.cardHvp}) ` +
         `r0=${this.coverRadius0} box=(${this.bookX},${this.bookY} ${this.bookW}x${this.bookH}) ` +
         `scale=${this.bookScale} angle=${this.coverAngle} lift=${this.lift}`);
@@ -559,7 +559,7 @@ export class LongTakeSession {
     }
     // ★ MYPROBE 探针：盒子跟随窗口的每一次重算（折叠展开后阅读页是否还压在
     //   旧尺寸，直接看这条日志的前后值）。
-    hilog.info(0x0000, 'MYPROBE',
+    hilog.warn(0x0000, 'MYPROBE',
       `syncBoxToWindow: ${this.winWvp}x${this.winHvp} -> ${wVp}x${hVp}`);
     this.winWvp = wVp;
     this.winHvp = hVp;
@@ -583,14 +583,14 @@ export class LongTakeSession {
   }
 
   public updateSnapshotComponentId(newSnapshotComponentId: string): void {
-    hilog.info(0x0000, TAG, `updateSnapshotComponentId, new id is ${newSnapshotComponentId}`);
+    hilog.warn(0x0000, TAG, `updateSnapshotComponentId, new id is ${newSnapshotComponentId}`);
     this.transitionParam.componentId = newSnapshotComponentId;
   }
 
   public init(context: NavDestinationContext, param: LongTakeTransitionParam, options: LongTakeSessionOptions): void {
     this.navPathStack = context?.pathStack;
     if (!context || !param || !context.navDestinationId || !param.componentRectInfo || !options) {
-      hilog.info(0x0000, TAG, `init param is invalid!`);
+      hilog.warn(0x0000, TAG, `init param is invalid!`);
       return;
     }
     if (param.componentRectInfo.width == 0 || param.componentRectInfo.height == 0) {

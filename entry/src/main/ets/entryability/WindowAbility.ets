@@ -53,8 +53,8 @@ export class WindowAbility {
    * @returns void
    */
   async initAvoidArea(): Promise<void> {
-    hilog.info(0x0000, TAG, 'initAvoidArea start');
-    hilog.info(0x0000, TAG, 'initAvoidArea end');
+    hilog.warn(0x0000, TAG, 'initAvoidArea start');
+    hilog.warn(0x0000, TAG, 'initAvoidArea end');
   }
 
   initWindowSize(): void {
@@ -79,7 +79,7 @@ export class WindowAbility {
     }
     this.windowClass.on('windowStatusChange', (type: window.WindowStatusType) => {
       this.windowType = type;
-      hilog.info(0x0000, TAG, 'onWindowStatusChange type: ', JSON.stringify(type));
+      hilog.warn(0x0000, TAG, 'onWindowStatusChange type: ', JSON.stringify(type));
       this.initAvoidArea();
       // 2026-11-04（P2 批次 2）：这里原来在 FLOATING 时把 `NavigationBarHeight` 写 0。
       //   该键全仓 0 读取，写入已删（证据见 initAvoidArea 注释）。
@@ -104,7 +104,7 @@ export class WindowAbility {
       return;
     }
     const nav: window.AvoidArea = this.windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-    hilog.info(0x0000, TAG, 'setNavigationBar avoidArea: ', JSON.stringify(nav));
+    hilog.warn(0x0000, TAG, 'setNavigationBar avoidArea: ', JSON.stringify(nav));
     // 2026-11-04（P2 批次 2）：原来这里把 `nav.bottomRect.height` 写进 `NavigationBarHeight`。
     //   该键全仓 0 读取（含 `common/ezlt/**`），写入已删 —— 保留这行日志供避让区排查。
   }
@@ -153,7 +153,7 @@ export class WindowAbility {
     this.sizeListenerBound = true;
     try {
       this.windowClass.on('windowSizeChange', (size) => {
-        hilog.info(0x0000, TAG,
+        hilog.warn(0x0000, TAG,
           'onWindowSizeChange windowSizeChange size is: ' + JSON.stringify(size));
         // 去重：同一尺寸重复上报（旋转过程常见）直接忽略
         if (size.width === this.lastSizeWidth && size.height === this.lastSizeHeight) {
@@ -213,7 +213,7 @@ export class WindowAbility {
     const idx: number = this.sizeCallbacks.indexOf(callback);
     if (idx >= 0) {
       this.sizeCallbacks.splice(idx, 1);
-      hilog.info(0x0000, TAG,
+      hilog.warn(0x0000, TAG,
         'offWindowSizeChange: removed, remain=' + this.sizeCallbacks.length);
     }
   }
@@ -243,7 +243,7 @@ export class WindowAbility {
   setOrientationDirect(orientation: window.Orientation): Promise<void> {
     return window.getLastWindow(this.context).then((win: window.Window): Promise<void> => {
       return win.setPreferredOrientation(orientation).then((): void => {
-        hilog.info(0x0000, 'MYPROBE', 'setOrientationDirect ok, orientation=' + orientation);
+        hilog.warn(0x0000, 'MYPROBE', 'setOrientationDirect ok, orientation=' + orientation);
       }).catch((err: Error): void => {
         hilog.error(0x0000, 'MYPROBE', 'setOrientationDirect failed: ' + JSON.stringify(err));
       });
@@ -255,7 +255,7 @@ export class WindowAbility {
   setOrientation(windowStage: window.WindowStage, orientation: window.Orientation): void {
     windowStage.getMainWindow().then((win) => {
       win.setPreferredOrientation(orientation).then((data) => {
-        hilog.info(0x0000, TAG, 'setOrientation succeeded, error is: ' + JSON.stringify(data));
+        hilog.warn(0x0000, TAG, 'setOrientation succeeded, error is: ' + JSON.stringify(data));
       }).catch((err: Error) => {
         hilog.error(0x0000, TAG, 'setOrientation setPreferredOrientation failed. error is: ' + JSON.stringify(err));
       });
@@ -319,7 +319,7 @@ export class WindowAbility {
     this.savedTopRectHeight = (AppStorage.get<number>('topRectHeight') ?? 0) as number;
     this.savedBottomRectHeight = (AppStorage.get<number>('bottomRectHeight') ?? 0) as number;
     this.topRectFrozen = true;
-    hilog.info(0x0000, TAG, 'freezeTopRect: saved top=' + this.savedTopRectHeight
+    hilog.warn(0x0000, TAG, 'freezeTopRect: saved top=' + this.savedTopRectHeight
       + ' bottom=' + this.savedBottomRectHeight);
   }
 
@@ -331,7 +331,7 @@ export class WindowAbility {
     this.topRectFrozen = false;
     AppStorage.setOrCreate<number>('topRectHeight', this.savedTopRectHeight);
     AppStorage.setOrCreate<number>('bottomRectHeight', this.savedBottomRectHeight);
-    hilog.info(0x0000, TAG, 'restoreTopRect: top=' + this.savedTopRectHeight
+    hilog.warn(0x0000, TAG, 'restoreTopRect: top=' + this.savedTopRectHeight
       + ' bottom=' + this.savedBottomRectHeight);
   }
 
@@ -361,10 +361,10 @@ export class WindowAbility {
           // 2026-11-04（P2 批次 2）：原来这里写 `Grid.tabPro.enableAvoidAreaListener = false/true`
           //   两个写点（见下方 names.length > 0 分支）。该键是 `Grid.tabPro` 组件库时代的遗留，
           //   全仓 0 读取（含 `common/ezlt/**`、`web/`、所有 `.d.ts`）⇒ 两个写点已删。
-          hilog.info(0x0000, TAG, 'toggleWindowSystemBar: system bars hidden');
+          hilog.warn(0x0000, TAG, 'toggleWindowSystemBar: system bars hidden');
         }
         windowClass.setWindowSystemBarEnable(names).then(() => {
-          hilog.info(0x0000, TAG, 'toggleWindowSystemBar setWindowSystemBarEnable succeeded');
+          hilog.warn(0x0000, TAG, 'toggleWindowSystemBar setWindowSystemBarEnable succeeded');
         }, (error: Error) => {
           if (error) {
             hilog.error(0x0000, TAG,
@@ -372,9 +372,9 @@ export class WindowAbility {
           }
         })
         if (names.length > 0) {
-          hilog.info(0x0000, TAG, 'toggleWindowSystemBar: system bars shown');
+          hilog.warn(0x0000, TAG, 'toggleWindowSystemBar: system bars shown');
         }
-        hilog.info(0x0000, TAG, 'toggleWindowSystemBar Succeeded in setting the system bar to be invisible.');
+        hilog.warn(0x0000, TAG, 'toggleWindowSystemBar Succeeded in setting the system bar to be invisible.');
       } catch (exception) {
         hilog.error(0x0000, TAG,
           'toggleWindowSystemBar Failed to set the system bar to be invisible. Cause:' + JSON.stringify(exception));
@@ -398,7 +398,7 @@ export class WindowAbility {
     this.windowClass.setWindowSystemBarProperties({
       statusBarContentColor: dark ? '#FFFFFF' : '#000000'
     }).then(() => {
-      hilog.info(0x0000, TAG, 'setStatusBarContentColor(%{public}s) succeeded', String(dark));
+      hilog.warn(0x0000, TAG, 'setStatusBarContentColor(%{public}s) succeeded', String(dark));
     }, (error: Error) => {
       hilog.error(0x0000, TAG, 'setStatusBarContentColor failed: ' + JSON.stringify(error));
     });
@@ -431,7 +431,7 @@ export class WindowAbility {
         statusBarColor: '#00000000',
         statusBarContentColor: dark ? '#FFFFFF' : '#000000'
       }).then(() => {
-        hilog.info(0x0000, TAG, 'setStatusBarTransparent(%{public}s) succeeded', String(dark));
+        hilog.warn(0x0000, TAG, 'setStatusBarTransparent(%{public}s) succeeded', String(dark));
       }, (error: Error) => {
         hilog.error(0x0000, TAG, 'setStatusBarTransparent failed: ' + JSON.stringify(error));
       });
@@ -467,7 +467,7 @@ export class WindowAbility {
       this.windowClass.setWindowSystemBarProperties({
         statusBarColor: '#00000000'
       }).then(() => {
-        hilog.info(0x0000, TAG, 'restoreStatusBarBackground(transparent) succeeded');
+        hilog.warn(0x0000, TAG, 'restoreStatusBarBackground(transparent) succeeded');
       }, (error: Error) => {
         hilog.error(0x0000, TAG, 'restoreStatusBarBackground failed: ' + JSON.stringify(error));
       });

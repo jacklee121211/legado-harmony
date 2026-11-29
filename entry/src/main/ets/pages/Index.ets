@@ -175,7 +175,7 @@ struct Main {
   @StorageProp('currentBreakpoint') @Watch('onBpChangedProbe') currentBp: string = 'sm'
 
   private onBpChangedProbe(): void {
-    hilog.info(0x0000, 'MYPROBE', 'breakpoint -> %{public}s (wideLayout=%{public}s)',
+    hilog.warn(0x0000, 'MYPROBE', 'breakpoint -> %{public}s (wideLayout=%{public}s)',
       this.currentBp, String(this.isWideLayout()));
   }
 
@@ -198,8 +198,6 @@ struct Main {
   //   ⇒ API 20 设备上该枚举是 undefined，取 `.COLLAPSE` 即抛 TypeError ⇒ 页面构造就崩。
   //   ⇒ 改成可空 + 只有 23+ 分支（`onBarStyleChange` 回调）才会赋值。
   private lastHdsMiniBar: HdsBarStyle | null = null
-  /** 上次把 minibar 拉回展开的时间戳（大屏拦截的 500ms 节流用，2026-11-28） */
-  private lastMiniBarPullbackAt: number = 0
   /** hdsFloatingStyle() 的缓存（防止切页签重建迷你栏 ⇒ 圆形闪一帧） */
   private cachedFloatStyle: HdsTabsFloatingStyle | null = null
   private cachedFloatKey: string = ''
@@ -2158,7 +2156,7 @@ struct Main {
     //   状态位照常改（ListenSession），只是几何保持展开。
     //   ★ MYPROBE 探针：记录本闸门每次走到时的判定结果（排除"断点没跟上导致
     //     闸门静默失效"的嫌疑——minibar 收缩问题直接取决于这一判定）。
-    hilog.info(0x0000, 'MYPROBE',
+    hilog.warn(0x0000, 'MYPROBE',
       'minibar onListenExpandedChanged expanded=%{public}s wide=%{public}s lastHds=%{public}s',
       String(this.listenExpanded), String(this.isWideLayout()),
       this.lastHdsMiniBar === null ? 'null' : String(this.lastHdsMiniBar as number));
@@ -2320,26 +2318,25 @@ struct Main {
           miniBarWidth: number, tabBarWidth: number, mode: HdsTabsBarChangeMode): void => {
           // ★ 探针（2026-11-28 真机"minibar 点击播放键收缩后失灵"排查）：记录每次样式
           //   变化的目标与模式，下轮日志直接看到收缩事件的来源与时机。收尾可关。
-          hilog.info(0x0000, 'MYPROBE',
+          hilog.warn(0x0000, 'MYPROBE',
             'onBarStyleChange mini=%{public}d tab=%{public}d mode=%{public}d miniW=%{public}f tabW=%{public}f',
             miniBarStyle as number, tabBarStyle as number, mode as number, miniBarWidth, tabBarWidth);
           this.lastHdsMiniBar = miniBarStyle
           ListenSession.setExpanded(miniBarStyle === HdsBarStyle.EXPAND)
-          // ── 大屏对称布局：**任何来源**的收缩都拉回展开（2026-11-28 真机升级）────────
-          //   首轮真机（XTS / PuraX Max）：点击播放键起播 → 状态/避让变化 →
-          //   `hdsFloatingStyle()` 样式对象重建 → HDS 把 minibar **重置回折叠态**
-          //   （重建引发的收缩 mode 不确定，此前只拦 NORMAL 拦不全）→ 大屏上圆点
-          //   不可点击 = "失灵"。大屏下我们自己从不发 COLLAPSE（
-          //   `onListenExpandedChanged` 与 `ListenDock.collapse` 均已闸、X 不渲染）
-          //   ⇒ 这里的 COLLAPSE 只可能来自 HDS 重建/系统，拉回不会与自己打架；
-          //   拉回的 EXPAND 回声是 EXPAND，不进本分支 ⇒ 无自循环。
-          //   节流：500ms 内不重复拉（防"重建→收缩→拉回→再重建"抖动放大）。
+          // ── 大屏对称布局：**任何来源**的收缩都**无条件**拉回展开 ─────────────────
+          //   （2026-11-29 第二轮真机修复；用户原话："我点两下，他就缩成了圆形图标，
+          //     只要一缩成圆形图标就点不动"）。
+          //   ── 首轮"点两下就缩"的机制（上一版 500ms 节流的副作用）────────────────
+          //     点第 1 下：HDS USER_CLICK 切换语义 → COLLAPSE → 我们拉回 EXPAND ✓；
+          //     500ms 内点第 2 下：又 COLLAPSE → **被节流吞掉，不拉回** ⇒ 停在圆形
+          //     ⇒ 大屏上圆点不可点 = "失效"。节流在本场景是帮倒忙。
+          //   ── 为什么可以无条件拉回 ────────────────────────────────────────────
+          //     大屏下我们自己从不发 COLLAPSE（`onListenExpandedChanged`/
+          //     `ListenDock.collapse` 均已闸、X 不渲染）⇒ 这里的 COLLAPSE 只可能来自
+          //     HDS 切换语义/重建/系统；拉回的 EXPAND 回声是 EXPAND，不进本分支
+          //     ⇒ 无自循环。收缩来源只剩"用户点击/HDS 重置"两种，都该拉回。
           if (this.isWideLayout() && miniBarStyle === HdsBarStyle.COLLAPSE) {
-            const now: number = Date.now();
-            if (now - this.lastMiniBarPullbackAt > 500) {
-              this.lastMiniBarPullbackAt = now;
-              this.tabController.applyMiniBarStyle(HdsBarStyle.EXPAND);
-            }
+            this.tabController.applyMiniBarStyle(HdsBarStyle.EXPAND);
           }
         }
       };

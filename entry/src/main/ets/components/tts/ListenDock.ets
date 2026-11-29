@@ -158,7 +158,7 @@ export struct ListenDock {
     //   X 按钮在大屏已不渲染（见 `controls()`），这里再闸一层防未来调用点漏判。
     //   ★ MYPROBE 探针：记录闸门判定（与 Index.onListenExpandedChanged 的闸门日志
     //     互相印证，排除"断点没跟上导致闸门失效"的嫌疑）。
-    hilog.info(0x0000, 'MYPROBE', 'dock collapse gate bp=%{public}s wide=%{public}s',
+    hilog.warn(0x0000, 'MYPROBE', 'dock collapse gate bp=%{public}s wide=%{public}s',
       this.currentBp,
       String(this.currentBp === 'md' || this.currentBp === 'lg' || this.currentBp === 'xl'));
     if (this.currentBp === 'md' || this.currentBp === 'lg' || this.currentBp === 'xl') {

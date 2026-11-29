@@ -7267,7 +7267,7 @@ oAnimInitNode 配套） */
     //   以它为"旋转进行中"信号最准确；窗口上限 1.2s，防抖窗口自然收敛。
     //   回退：删掉本 if 即恢复可连点。
     if (this.rotatePollTimer !== -1) {
-      hilog.info(0x0000, 'MYPROBE', 'toggle ignored: rotation in progress');
+      hilog.warn(0x0000, 'MYPROBE', 'toggle ignored: rotation in progress');
       return;
     }
     Haptics.tap();
@@ -7306,7 +7306,7 @@ oAnimInitNode 配套） */
     //   首轮云真机日志显示 XT 上点击后系统只有 PORTRAIT 请求、从无 LANDSCAPE ——
     //   无探针无法区分"onClick 没触发 / useManualOrientation 静默 return / 系统拒绝"。
     //   本行 + 下面的两步法日志，下轮真机日志可直接定位失效环节。收尾可关。
-    hilog.info(0x0000, 'MYPROBE',
+    hilog.warn(0x0000, 'MYPROBE',
       'rotateReaderTo target=%{public}s window=%{public}dx%{public}d form=%{public}d',
       String(targetLandscape), this.windowWidth, this.windowHeight, FoldForm.form() as number);
     // ① **两步法**：先 UNSPECIFIED 解锁、再锁目标方向（2026-11-28 真机修复）──────

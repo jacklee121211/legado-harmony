@@ -122,6 +122,13 @@ export default class FoldForm {
   static readonly DIAG: boolean = true;
 
   /**
+   * ★ 构建标记（每次发云真机测试包手动更新一次）。
+   * 随 `form=` 与 `listeners registered` 探针行一起打出 —— 云真机上装包后冷启动
+   * 看一眼这行，就能确认"装的是哪一版探针包"，彻底排除"平台缓存旧包/装错包"。
+   */
+  static readonly PROBE_BUILD: string = 'p3-20261129';
+
+  /**
    * 「横屏长方形大屏」识别比例（长边/短边，2026-11-28 真机标定）。
    *
    * 旧值 1.45 是未标定的猜测 —— 真机 puraxmax.log 实测 PuraX Max 展开 =
@@ -176,15 +183,15 @@ export default class FoldForm {
     FoldForm.listening = true;
     // ★ 探针（统一标签 MYPROBE，云真机 HiLog 面板关键词过滤用）：注册即打一行，
     //   证明"冷启动探针在线"，与后续 form= 行互相印证。
-    hilog.info(0x0000, TAG, 'listeners registered (foldable=%{public}s), probe online', String(FoldForm.isFoldable()));
+    hilog.warn(0x0000, TAG, 'listeners registered (foldable=%{public}s) probe-build=%{public}s', String(FoldForm.isFoldable()), FoldForm.PROBE_BUILD);
     // 首帧先广播一次当前档位（页面订阅时就能拿到正确值）
     FoldForm.publish();
     const onStatus = (s: display.FoldStatus): void => {
-      hilog.info(0x0000, TAG, 'foldStatusChange=%{public}d', s as number);
+      hilog.warn(0x0000, TAG, 'foldStatusChange=%{public}d', s as number);
       FoldForm.publish();
     };
     const onMode = (m: display.FoldDisplayMode): void => {
-      hilog.info(0x0000, TAG, 'foldDisplayModeChange=%{public}d', m as number);
+      hilog.warn(0x0000, TAG, 'foldDisplayModeChange=%{public}d', m as number);
       FoldForm.publish();
     };
     FoldForm.onStatusCb = onStatus;
@@ -550,8 +557,9 @@ export default class FoldForm {
       return;
     }
     FoldForm.lastLogKey = key;
-    hilog.info(0x0000, TAG,
-      'form=%{public}d foldable=%{public}s foldStatus=%{public}d displayMode=%{public}d size=%{public}dx%{public}d disp=%{public}dx%{public}d density=%{public}s',
-      mode as number, String(foldable), st, dm, winW, winH, dispW, dispH, String(den));
+    hilog.warn(0x0000, TAG,
+      'form=%{public}d foldable=%{public}s foldStatus=%{public}d displayMode=%{public}d size=%{public}dx%{public}d disp=%{public}dx%{public}d density=%{public}s build=%{public}s',
+      mode as number, String(foldable), st, dm, winW, winH, dispW, dispH, String(den),
+      FoldForm.PROBE_BUILD);
   }
 }
