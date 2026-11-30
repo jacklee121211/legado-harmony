@@ -892,7 +892,7 @@ async function saveVersion(payload, dryRun) {
   // 渲染预览（用同一个 gen.mjs）
   const gen = await loadGen();
   const appText = await readFile(APP_JSON, 'utf8');
-  const nextApp = gen.renderAppJson5(appText, norm);
+  const nextApp = gen.renderAppJson5(norm);
   const nextEts = gen.renderDataEts(norm);
   const curApp = appText;
   const curEts = await readFile(DATA_ETS, 'utf8').catch(() => '');

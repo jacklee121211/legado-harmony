@@ -144,20 +144,49 @@ export function pickEntries(doc) {
   return [cur];
 }
 
-// ── 渲染 app.json5（只替换两个值的字面量，其余逐字节保留）────────────────────
-// 旧生成器用的是正则替换：
-//   ('"versionCode"\s*:\s*)\d+      → ${1}<code>
-//   ('"versionName"\s*:\s*")[^"]*(")→ ${1}<ver>${2}
-// 这里做**等价但更严**的实现：只替换第一处，且要求恰好命中一次，避免改到注释里的示例。
-export function renderAppJson5(text, doc) {
+// ── app.json5 的**固定模板** ─────────────────────────────────────────────────
+// ⚠️ 2026-11-30 踩过的坑（必须记住）：最初实现是「读当前 app.json5，再用正则替换
+//    两个值」—— 那样**基于当前文件**替换会把手工改动原样带进"期望结果"，
+//    于是 `--check` 永远认为一致，漂移闸门形同虚设（真实验收时被实测抓出来：
+//    往 app.json5 末尾加一行注释，`--check` 仍打印 byte-identical）。
+//    ⇒ 正确做法：从**固定模板**渲染全文。app.json5 的注释/缩进/键顺序钉死在下面的
+//    APP_JSON5_TEMPLATE 里；只有 versionCode / versionName 两个值来自真源。
+//    代价：以后改 app.json5（加字段、改注释）必须同时改这个模板 —— 这是刻意的，
+//    因为它是"产物"，改它就等于改生成规则，应该走代码审阅。
+//    自检：模板渲染结果必须与仓库里现有的 app.json5 逐字节一致（P2 已证明）。
+// 占位符用 @@VERSIONCODE@@ / @@VERSIONNAME@@，避免与 JSON 内容混淆。
+const APP_JSON5_TEMPLATE = `{
+  "app": {
+    // ⚠️ 2026-09-23 用户要求：包名 com.legado.app -> com.jk.reader，软件名 -> 喵阅
+    //   连带必改：entry/src/main/resources/base/profile/shortcuts_config.json 里两处
+    //   wants.bundleName（不同步会让桌面快捷方式失效）。
+    //   ⚠️ 签名描述文件(.p7b)是按旧包名签发的 => 改包名后要重新生成签名：
+    //      devecocli auth login -> devecocli signature generate --product default
+    //      否则安装会报签名/描述文件不匹配。且新包名是一个**全新应用**，旧应用数据不迁移。
+    "bundleName": "com.jk.reader",
+    "vendor": "example",
+    "versionCode": @@VERSIONCODE@@,
+    "versionName": "@@VERSIONNAME@@",
+    "icon": "$media:layered_image",
+    "label": "$string:app_name"
+  }
+}`;
+
+export function renderAppJson5(doc) {
   const cur = doc.current;
-  const reCode = /("versionCode"\s*:\s*)(\d+)/;
-  const reName = /("versionName"\s*:\s*")([^"]*)(")/;
-  if (!reCode.test(text)) throw new Error('app.json5 里找不到 "versionCode": <数字>');
-  if (!reName.test(text)) throw new Error('app.json5 里找不到 "versionName": "<字符串>"');
-  let out = text.replace(reCode, `$1${cur.versionCode}`);
-  out = out.replace(reName, `$1${cur.versionName}$3`);
-  return out;
+  const code = String(cur.versionCode);
+  const name = String(cur.versionName);
+  // 占位符必须都被替换掉（防御：模板写错时立刻报错，而不是产出带 @@ 的坏文件）
+  if (!APP_JSON5_TEMPLATE.includes('@@VERSIONCODE@@') || !APP_JSON5_TEMPLATE.includes('@@VERSIONNAME@@')) {
+    throw new Error('app.json5 模板占位符缺失（@@VERSIONCODE@@ / @@VERSIONNAME@@）');
+  }
+  const out = APP_JSON5_TEMPLATE
+    .replace('@@VERSIONCODE@@', code)
+    .replace('@@VERSIONNAME@@', name);
+  if (/@@[A-Z]+@@/.test(out)) throw new Error('app.json5 渲染后仍有未替换的占位符');
+  // ⚠️ 尾部必须与历史产物一致：app.json5 是 `}\r\n`（**一个**换行，没有空行）；
+  //    VersionLogData.ets 才是 `]\r\n\r\n`（末尾一个空行）。两者不同，别抄错。
+  return out.replace(/\r?\n/g, '\r\n') + '\r\n';
 }
 
 // ── 读真源 ──────────────────────────────────────────────────────────────────
@@ -174,11 +203,10 @@ export async function readDoc() {
 // ── 计算"应该是什么"（不写盘）───────────────────────────────────────────────
 export async function computeExpected() {
   const doc = await readDoc();
-  const appText = await readFile(APP_JSON, 'utf8');
   return {
     doc,
     expected: {
-      [APP_JSON_REL]: renderAppJson5(appText, doc),
+      [APP_JSON_REL]: renderAppJson5(doc),
       [DATA_ETS_REL]: renderDataEts(doc),
     },
   };
