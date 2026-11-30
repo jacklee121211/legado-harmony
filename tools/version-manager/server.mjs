@@ -124,38 +124,6 @@ function parseOne(subject, body) {
   return { version, title, items };
 }
 
-async function collectHistory() {
-  const fmt = ['%H', '%ad', '%s', '%b'].join(US) + RS;
-  const r = await git(['-c', 'i18n.logOutputEncoding=UTF-8', 'log', '--date=short',
-    `--pretty=format:${fmt}`]);
-  const byVersion = new Map();   // 保持 git 顺序（新→旧）
-  for (const chunk of r.stdout.split(RS)) {
-    const c = chunk.replace(/^[\r\n]+|[\r\n]+$/g, '');
-    if (!c) continue;
-    const f = c.split(US);
-    if (f.length < 4) continue;
-    const [hash, date, subject, body] = f;
-    const parsed = parseOne(subject, body);
-    if (!parsed) continue;
-    const upstream = date < SINCE;
-    const prev = byVersion.get(parsed.version);
-    if (prev) {
-      for (const it of parsed.items) if (!prev.items.includes(it)) prev.items.push(it);
-      if (!prev.title && parsed.title) prev.title = parsed.title;
-      prev.commits.push({ hash: hash.slice(0, 7), date, subject });
-    } else {
-      byVersion.set(parsed.version, {
-        version: parsed.version,
-        title: parsed.title,
-        date,
-        upstream,
-        items: parsed.items,
-        commits: [{ hash: hash.slice(0, 7), date, subject }],
-      });
-    }
-  }
-  return [...byVersion.values()];
-}
 
 // ── 读 app.json5 ────────────────────────────────────────────────────────────
 async function readApp() {
@@ -167,20 +135,6 @@ async function readApp() {
 }
 
 // ── 读 VersionLogData.ets（当前页面真实显示的内容）───────────────────────────
-async function readVersionLog() {
-  const txt = await readFile(DATA_ETS, 'utf8');
-  const entries = [];
-  const re = /version:\s*'((?:[^'\\]|\\.)*)',\s*[\r\n]+\s*date:\s*'([^']*)',\s*[\r\n]+\s*items:\s*\[([\s\S]*?)\]/g;
-  let m;
-  while ((m = re.exec(txt)) !== null) {
-    const items = [];
-    const ir = /'((?:[^'\\]|\\.)*)'/g;
-    let im;
-    while ((im = ir.exec(m[3])) !== null) items.push(im[1].replace(/\\'/g, "'").replace(/\\\\/g, '\\'));
-    entries.push({ version: m[1], date: m[2], items });
-  }
-  return entries;
-}
 
 async function readWorktreeStatus() {
   const r = await git(['status', '--porcelain']);
@@ -202,21 +156,6 @@ async function readWorktreeStatus() {
 }
 
 // ── 护栏复刻（必须与 sync-version.ps1 L187-205 一致）──────────────────────────
-function computeGuard(app, history) {
-  const latest = history.find((h) => !h.upstream) || history[0] || null;
-  const latestCode = latest ? codeOf(latest.version) : 0;
-  const blocked = latestCode > 0 && app.versionCode > 0 && latestCode < app.versionCode;
-  return {
-    latestVersionInGit: latest ? latest.version : '',
-    latestCode,
-    currentCode: app.versionCode,
-    blocked,
-    note: blocked
-      ? `git 里最新带版本号的提交是 ${latest.version}（code=${latestCode}），小于 app.json5 当前的 ${app.versionCode}`
-        + ` ⇒ 生成器会「拒绝降级」，两个产物都不动。要解开：提交一条首行版本 >= ${app.versionName} 的提交。`
-      : '',
-  };
-}
 
 // ── 组装提交备注 + 体检 ──────────────────────────────────────────────────────
 function buildMessage(version, items) {
@@ -1005,10 +944,12 @@ async function readBody(req) {
   try { return JSON.parse(raw); } catch { return {}; }
 }
 
+/** 提交之后的轻量状态（给「提交公告/提交版本」返回的 after 字段用）
+ *  ⚠️ 2026-11-30：不再返回 git-log 解析出来的 history / guard ——
+ *    那套是旧通路的视图，真源已是 data/version.json（/api/version 提供）。
+ *    这里只留提交后确实有用的几项：HEAD、分支、app.json5 现状、工作区状态。 */
 async function handleState() {
-  const [app, log, history, status] = await Promise.all([
-    readApp(), readVersionLog(), collectHistory(), readWorktreeStatus(),
-  ]);
+  const [app, status] = await Promise.all([readApp(), readWorktreeStatus()]);
   const branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
   const head = (await git(['log', '-1', '--format=%h|%ad|%s', '--date=short'])).stdout.trim();
   const [headHash, headDate, ...headRest] = head.split('|');
@@ -1017,82 +958,11 @@ async function handleState() {
     branch,
     head: { hash: headHash, date: headDate, subject: (headRest.join('|') || '').slice(0, 120) },
     app,
-    currentLog: log,
-    history,
-    guard: computeGuard(app, history),
     status,
-    meta: { since: SINCE, dataFile: 'entry/src/main/ets/pages/view/myCenter/about/VersionLogData.ets' },
   };
 }
 
-async function handleApply(payload) {
-  const version = String(payload.version || '').trim();
-  const items = Array.isArray(payload.items) ? payload.items : [];
-  const mode = payload.mode === 'amend' ? 'amend' : payload.mode === 'empty' ? 'empty' : 'commit';
-  const dryRun = payload.dryRun === true;
 
-  const errs = lintMessage(version, items).filter((w) => w.level === 'error');
-  if (errs.length) return { ok: false, step: 'lint', warnings: errs, output: '' };
-
-  const message = buildMessage(version, items);
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'vm-'));
-  const msgFile = path.join(dir, 'commit-msg.txt');
-  await writeFile(msgFile, message, 'utf8');
-
-  const commitArgs =
-    mode === 'amend' ? ['commit', '--amend', '-F', msgFile]
-    : mode === 'empty' ? ['commit', '--allow-empty', '-F', msgFile]
-    : ['commit', '-F', msgFile];
-
-  const plan = [`git commit ${mode === 'amend' ? '--amend ' : mode === 'empty' ? '--allow-empty ' : ''}-F <临时消息文件>`];
-  if (dryRun) {
-    await rm(dir, { recursive: true, force: true });
-    return { ok: true, dryRun: true, message, plan, warnings: lintMessage(version, items), output: '(dry-run：未执行任何命令)' };
-  }
-
-  const r = await git(commitArgs);
-  await rm(dir, { recursive: true, force: true });
-
-  const after = await handleState();
-  return {
-    ok: r.code === 0,
-    message,
-    plan,
-    warnings: lintMessage(version, items),
-    output: (r.stdout || '') + (r.stderr || ''),
-    exitCode: r.code,
-    after,
-  };
-}
-
-async function handlePreview(payload) {
-  const version = String(payload.version || '').trim();
-  const items = Array.isArray(payload.items) ? payload.items : [];
-  const warnings = lintMessage(version, items);
-
-  // 防「更新日志缩水」（§6 V3.0.13 事故）：新条目比页面上现有的少，就提醒
-  try {
-    const cur = await readVersionLog();
-    const curCount = cur[0] ? cur[0].items.length : 0;
-    const nextCount = items.map((s) => String(s).trim()).filter(Boolean).length;
-    if (curCount > 0 && nextCount < curCount) {
-      warnings.push({
-        level: 'warn',
-        text: `条目从 ${curCount} 条减到 ${nextCount} 条 —— 页面只显示「当前版本」一条，`
-          + `删掉的条目就从更新日志里消失了。确认这是你要的。`,
-      });
-    }
-    if (cur[0] && ('V' + version.replace(/^V/i, '')) !== cur[0].version) {
-      warnings.push({
-        level: 'warn',
-        text: `版本号将从 ${cur[0].version} 变为 V${version.replace(/^V/i, '')} `
-          + `—— 旧版本的条目不会自动带过来（脚本默认只保留当前版本一条）。`,
-      });
-    }
-  } catch { /* 读不到日志就算了，不影响预览 */ }
-
-  return { message: buildMessage(version, items), code: codeOf(version), warnings };
-}
 
 const server = http.createServer(async (req, res) => {  try {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -1101,15 +971,12 @@ const server = http.createServer(async (req, res) => {  try {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(html);
     }
-    if (req.method === 'GET' && url.pathname === '/api/state') {
-      return json(res, 200, await handleState());
-    }
-    if (req.method === 'POST' && url.pathname === '/api/preview') {
-      return json(res, 200, await handlePreview(await readBody(req)));
-    }
-    if (req.method === 'POST' && url.pathname === '/api/apply') {
-      return json(res, 200, await handleApply(await readBody(req)));
-    }
+    // ⚠️ 2026-11-30：旧的 /api/state、/api/preview、/api/apply 已**移除**。
+    //    它们基于「git 提交备注 → 钩子重建产物」的旧通路（handleState/handleApply/
+    //    handlePreview/computeGuard/readVersionLog/collectHistory）。改造后真源是
+    //    data/version.json，写入与提交只能走下面的 /api/version*，保留旧端点等于留下
+    //    第二套口径（违反单一通路），且它的「改写上一笔」会 amend 历史。
+    //    若确有需要读旧 git-log 视图，用 `git log`；工具不再提供。
     // ── 公告（独立通路；不碰 app.json5 / VersionLogData.ets）──────────────────
     if (req.method === 'GET' && url.pathname === '/api/gonggao') {
       return json(res, 200, await readGonggao());
@@ -1152,6 +1019,8 @@ const server = http.createServer(async (req, res) => {  try {
       const chk = await gen.check();
       return json(res, 200, {
         ...doc,
+        // currentOnly 未显式写进真源时按默认 true（= 只展示当前版本，用户 2026-10-05 定的口径）
+        currentOnly: doc.currentOnly !== false,
         appVersion: app.versionName,
         appVersionCode: app.versionCode,
         drift: chk.ok ? [] : chk.drift.map((d) => d.rel),

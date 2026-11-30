@@ -288,7 +288,7 @@
         </div>
 
         <div style="margin-top:20px">
-          <label class="fld">将要写入的提交备注（预览）</label>
+          <label class="fld">本次将要发生什么（预览）</label>
           <pre id="preview">—</pre>
           <ul class="warns" id="warns"></ul>
         </div>
@@ -306,10 +306,9 @@
 <div class="dock">
   <div class="info" id="dockInfo">—</div>
   <button class="btn ghost" onclick="refetch()">刷新</button>
-  <button class="btn ghost" onclick="dryRun()">演练（不提交）</button>
-  <button class="btn" onclick="apply('empty')">只提交版本+日志</button>
-  <button class="btn danger" onclick="apply('amend')">改写上一笔</button>
-  <button class="btn primary" onclick="apply('commit')">提交</button>
+  <button class="btn ghost" onclick="vPreview()">预览 diff（不写盘）</button>
+  <button class="btn" onclick="vSave()">保存到文件</button>
+  <button class="btn primary" onclick="vCommit()">保存并提交</button>
 </div>
 </div><!-- /viewLog -->
 
@@ -438,49 +437,71 @@ function toast(kind, title, body) {
   t._h = setTimeout(() => t.classList.remove('show'), 9000);
 }
 
+/* ══════════════════════════════════════════════════════════════════════
+   更新日志页签（2026-11-30 改造后）
+   ─────────────────────────────────────────────────────────────────────
+   数据来自 /api/version；真源是 tools/version-manager/data/version.json。
+   保存 / 提交都走服务端：服务端用 gen.mjs 渲染两个产物；提交时只 add 并限定
+   三个路径（真源 + 版本配置 + 更新日志数据），绝不碰别人暂存的文件。
+   ⚠️ 不要在这里"顺手"做版本计算 —— versionCode 公式只在 gen.mjs 里有一份。
+   ══════════════════════════════════════════════════════════════════════ */
+let V = null;                 // /api/version 的返回（真源 + 产物现状）
+
 /* ───────── 渲染：顶部 ───────── */
 function renderTop() {
-  const app = S.app, cur = S.currentLog[0] || null, g = S.guard;
-  const curVer = cur ? cur.version : '';
-  const mismatch = curVer && ('V' + app.versionName) !== curVer;
+  const app = V.app || { versionName: '', versionCode: 0 };
+  const cur = V.current || { versionName: '', versionCode: 0, items: [], date: '' };
+  const drift = (V.drift || []);
+  const noDrift = drift.length === 0;
 
-  $('repo').textContent = S.repoRoot;
-  $('repo').title = S.repoRoot + '  ·  ' + S.branch + ' @ ' + S.head.hash;
+  $('repo').textContent = '真源：' + (V.dataFile || '');
+  $('repo').title = '真源：' + (V.dataFile || '')
+    + '\n产物①：' + (V.appFile || '') + '\n产物②：' + (V.logFile || '');
 
   const g1 = $('pillGuard');
-  g1.className = 'pill ' + (g.blocked ? 'err' : 'ok');
-  g1.querySelector('span').textContent = g.blocked ? '护栏：卡住' : '护栏：放行';
+  g1.className = 'pill ' + (noDrift ? 'ok' : 'err');
+  g1.querySelector('span').textContent = noDrift ? '产物与真源一致' : '产物已漂移';
 
+  const mismatch = app.versionName && cur.versionName && app.versionName !== cur.versionName;
   const g2 = $('pillDiff');
   g2.className = 'pill ' + (mismatch ? 'warn' : 'ok');
-  g2.querySelector('span').textContent = mismatch ? '版本不一致' : '版本一致';
+  g2.querySelector('span').textContent = mismatch ? '两处版本不一致' : '版本一致';
 
   $('stats').innerHTML = `
-    <div class="stat ${mismatch?'bad':'good'}">
-      <div class="k">打包版本（app.json5）</div>
-      <div class="v">${esc(app.versionName || '—')}</div>
-      <div class="s">versionCode ${fmt(app.versionCode)}</div>
+    <div class="stat good">
+      <div class="k">当前版本（真源）</div>
+      <div class="v">${esc(cur.versionName || '—')}</div>
+      <div class="s">code ${fmt(cur.versionCode)} · ${esc(cur.date || '无日期')}</div>
     </div>
-    <div class="stat ${mismatch?'bad':''}">
-      <div class="k">更新日志页面显示</div>
-      <div class="v">${esc(curVer || '—')}</div>
-      <div class="s">${cur ? cur.items.length + ' 条 · ' + esc(cur.date) : '读不到'}</div>
-    </div>
-    <div class="stat">
-      <div class="k">git 最新带版本号的提交</div>
-      <div class="v">${esc(g.latestVersionInGit || '—')}</div>
-      <div class="s">code ${fmt(g.latestCode)}</div>
+    <div class="stat ${(cur.items || []).length === 0 ? 'bad' : ''}">
+      <div class="k">更新日志条目</div>
+      <div class="v">${(cur.items || []).length} 条</div>
+      <div class="s">用户在本版看到的条目数</div>
     </div>
     <div class="stat">
-      <div class="k">工作区</div>
-      <div class="v">${S.status.staged.length + S.status.unstaged.length}</div>
-      <div class="s">已暂存 ${S.status.staged.length} · 改动 ${S.status.unstaged.length} · 未跟踪 ${S.status.untracked.length}</div>
+      <div class="k">历史版本</div>
+      <div class="v">${(V.history || []).length} 个</div>
+      <div class="s">全部存在真源里，页面只显示当前版本</div>
+    </div>
+    <div class="stat ${noDrift ? 'good' : 'bad'}">
+      <div class="k">产物校验</div>
+      <div class="v">${noDrift ? '一致' : '有漂移'}</div>
+      <div class="s">${noDrift ? 'gen.mjs --check 通过' : esc(drift.join(' / '))}</div>
     </div>`;
 
   const bs = [];
-  if (g.blocked) bs.push(`<div class="banner err"><b>护栏卡住</b><span>${esc(g.note)}</span></div>`);
-  if (mismatch && !g.blocked) bs.push(`<div class="banner warn"><b>版本不一致</b><span>app.json5 已是 <code>${esc(app.versionName)}</code>，但页面日志还是 <code>${esc(curVer)}</code>；提交一条首行版本号正确的记录就会同步。</span></div>`);
-  if (!bs.length) bs.push(`<div class="banner ok"><b>状态正常</b><span>改条目 → 点右下「提交」，钩子会自动重写 app.json5 与 VersionLogData。</span></div>`);
+  if (drift.length) {
+    bs.push(`<div class="banner err"><b>产物与真源不一致</b><span>这些文件与真源算出来的不一样：<code>${esc(drift.join('</code>、<code>'))}</code>`
+      + `；此时任何包含它们的提交都会被提交前钩子拦下。点「保存到文件」即可修回。</span></div>`);
+  }
+  if (mismatch) {
+    bs.push(`<div class="banner warn"><b>两处版本不一致</b><span>产物是 <code>${esc(app.versionName)}</code>，真源是 <code>${esc(cur.versionName)}</code>`
+      + `。点「保存到文件」会按真源重建产物。</span></div>`);
+  }
+  if (!bs.length) {
+    bs.push(`<div class="banner ok"><b>状态正常</b><span>改条目或版本号 → 点右下「保存并提交」。`
+      + `提交只包含真源与两个产物这三个文件，不会动其他人的改动。</span></div>`);
+  }
   $('banners').innerHTML = bs.join('');
 }
 
@@ -494,8 +515,8 @@ function renderEditor() {
       <div class="n">${i + 1}</div>
       <input type="text" value="${esc(it)}" oninput="setItem(${i}, this.value)" spellcheck="false" />
       <div class="ops">
-        <button class="ib" onclick="move(${i},-1)" ${i===0?'disabled':''} title="上移">↑</button>
-        <button class="ib" onclick="move(${i},1)" ${i===items.length-1?'disabled':''} title="下移">↓</button>
+        <button class="ib" onclick="move(${i},-1)" ${i === 0 ? 'disabled' : ''} title="上移">↑</button>
+        <button class="ib" onclick="move(${i},1)" ${i === items.length - 1 ? 'disabled' : ''} title="下移">↓</button>
         <button class="ib del" onclick="del(${i})" title="删除">✕</button>
       </div>
     </div>`).join('') || '<div class="hint">还没有条目，点下面「添加条目」。</div>';
@@ -507,105 +528,171 @@ function refreshPreview() {
   clearTimeout(timer);
   timer = setTimeout(async () => {
     try {
-      const d = await api('/api/preview', { version: ver, items });
-      $('preview').textContent = d.message || '—';
+      const d = await api('/api/version/preview', payload());
+      const head = d.changed
+        ? '产物将发生变化（点「保存到文件」才会真的写盘）'
+        : '与现有产物逐字相同 —— 保存也不会改动任何文件';
+      $('preview').textContent = head + (d.diff ? '\n\n' + d.diff : '');
       $('warns').innerHTML = (d.warnings || []).map(w => `<li class="${w.level}">${esc(w.text)}</li>`).join('');
-      const st = (S && S.status) || { staged: [] };
-      const staged = st.staged || [];
-      const files = staged.length
-        ? '<b title="' + esc(staged.join('\n')) + '">' + staged.length + ' 个</b>'
-        : '<b style="color:var(--warn)">无</b>';
-      $('dockInfo').innerHTML = `将提交 <b>V${esc(ver.replace(/^V/i,''))}</b> · ${items.filter(x=>x.trim()).length} 条 · code <b>${fmt(d.code)}</b>`
-        + `　|　已暂存：${files}` + (dirty ? '　|　<b style="color:var(--warn)">已修改</b>' : '');
-    } catch (e) { /* 忽略预览阶段错误 */ }
-  }, 140);
+      $('dockInfo').innerHTML = `将保存 <b>${esc(ver ? 'V' + ver.replace(/^V/i, '') : '（未填）')}</b> · `
+        + `${items.filter(x => x.trim()).length} 条 · code <b>${fmt(codeOf(ver))}</b>`
+        + (dirty ? '　|　<b style="color:var(--warn)">已修改</b>' : '')
+        + ((V && V.drift && V.drift.length) ? '　|　<b style="color:var(--err)">产物有漂移</b>' : '');
+    } catch (e) { /* 预览失败不打扰 */ }
+  }, 160);
 }
 
-/* ───────── 渲染：历史 ───────── */
+/* ───────── 渲染：历史（来自真源，不再读 git log）───────── */
 function renderHistory() {
-  $('histCount').textContent = S.history.length + ' 个版本';
-  $('hist').innerHTML = S.history.map((h, i) => `
-    <div class="hrow ${h.upstream?'upstream':''}" id="h${i}">
+  const h = V.history || [];
+  $('histCount').textContent = h.length + ' 个版本';
+  $('hist').innerHTML = h.map((x, i) => `
+    <div class="hrow" id="h${i}">
       <div class="hhead" onclick="toggle(${i})">
         <span class="chev">▶</span>
-        <span class="ver">${esc(h.version)}</span>
-        ${i===0?'<span class="tag cur">最新</span>':''}
-        ${h.upstream?'<span class="tag up">上游</span>':''}
-        <span class="date">${esc(h.date)}</span>
-        <span class="cnt">${h.items.length} 条 · ${h.commits ? h.commits.length : 0} 笔提交</span>
+        <span class="ver">${esc(x.version)}</span>
+        ${i === 0 ? '<span class="tag cur">最新</span>' : ''}
+        ${x.upstream ? '<span class="tag up">上游</span>' : ''}
+        <span class="date">${esc(x.date || '')}</span>
+        <span class="cnt">${(x.items || []).length} 条</span>
       </div>
       <div class="hbody">
-        <ol>${h.items.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+        <ol>${(x.items || []).map(t => `<li>${esc(t)}</li>`).join('')}</ol>
         <div class="hacts">
           <button class="btn ghost" style="padding:4px 10px;font-size:12px" onclick="event.stopPropagation();useHist(${i})">载入到编辑器</button>
           <button class="btn ghost" style="padding:4px 10px;font-size:12px" onclick="event.stopPropagation();appendHist(${i})">追加到条目</button>
         </div>
       </div>
-    </div>`).join('') || '<div class="bd hint">git 里没有带版本号的提交</div>';
+    </div>`).join('') || '<div class="bd hint">真源里没有历史版本</div>';
 }
 function toggle(i) { $('h' + i).classList.toggle('open'); }
-function useHist(i) { ver = S.history[i].version.replace(/^V/i,''); items = S.history[i].items.slice(); dirty = true; renderEditor(); }
+function useHist(i) {
+  const x = (V.history || [])[i];
+  if (!x) return;
+  ver = String(x.version).replace(/^V/i, '');
+  items = (x.items || []).slice();
+  dirty = true; renderEditor();
+}
 function appendHist(i) {
-  for (const t of S.history[i].items) if (!items.includes(t)) items.push(t);
+  const x = (V.history || [])[i];
+  if (!x) return;
+  for (const t of (x.items || [])) if (!items.includes(t)) items.push(t);
   dirty = true; renderEditor();
 }
 
 /* ───────── 动作 ───────── */
 function setItem(i, v) { items[i] = v; dirty = true; refreshPreview(); }
-function addItem() { items.push(''); dirty = true; renderEditor(); const els = document.querySelectorAll('.item input'); if (els.length) els[els.length-1].focus(); }
-function del(i) { items.splice(i,1); dirty = true; renderEditor(); }
-function move(i, d) { const j = i + d; if (j < 0 || j >= items.length) return; [items[i],items[j]] = [items[j],items[i]]; dirty = true; renderEditor(); }
-function loadCurrent() { const c = S.currentLog[0]; if (!c) return; ver = c.version.replace(/^V/i,''); items = c.items.slice(); dirty = true; renderEditor(); }
-function loadLatest() { const h = S.history.find(x => !x.upstream) || S.history[0]; if (!h) return; ver = h.version.replace(/^V/i,''); items = h.items.slice(); dirty = true; renderEditor(); }
+function addItem() {
+  items.push(''); dirty = true; renderEditor();
+  const els = document.querySelectorAll('.item input');
+  if (els.length) els[els.length - 1].focus();
+}
+function del(i) { items.splice(i, 1); dirty = true; renderEditor(); }
+function move(i, d) {
+  const j = i + d;
+  if (j < 0 || j >= items.length) return;
+  [items[i], items[j]] = [items[j], items[i]];
+  dirty = true; renderEditor();
+}
+function loadCurrent() {
+  const c = V.current;
+  if (!c) return;
+  ver = String(c.versionName).replace(/^V/i, '');
+  items = (c.items || []).slice();
+  dirty = true; renderEditor();
+}
+function loadLatest() {
+  const h = (V.history || [])[0];
+  if (!h) return;
+  ver = String(h.version).replace(/^V/i, '');
+  items = (h.items || []).slice();
+  dirty = true; renderEditor();
+}
+
+/** 提交给服务端的负载（history 原样带回去，避免把历史洗掉） */
+function payload() {
+  return {
+    version: ver,
+    date: (V && V.current && V.current.date) || '',
+    items,
+    history: (V && V.history) || [],
+    currentOnly: (V && V.currentOnly) !== false,
+  };
+}
 
 async function refetch(pushHistory = false) {
-  S = await api('/api/state');
-  if (!ver) { const c = S.currentLog[0]; ver = (c ? c.version : (S.app.versionName||'')).replace(/^V/i,''); items = c ? c.items.slice() : []; }
+  V = await api('/api/version');
+  if (!ver) {
+    const c = V.current || {};
+    ver = String(c.versionName || '').replace(/^V/i, '');
+    items = (c.items || []).slice();
+  }
   if (pushHistory) history.replaceState(null, '', location.pathname);
   renderTop(); renderEditor(); renderHistory();
 }
 
-async function dryRun() {
-  try {
-    const r = await api('/api/apply', { version: ver, items, mode: 'commit', dryRun: true });
-    const st = (S.status.staged || []);
-    const stagedTxt = st.length ? st.map(f => '  ' + f).join('\n') : '  （无）';
-    toast('ok', '🧪 演练：什么都没执行',
-      '<div style="color:var(--fg-2);margin-bottom:8px">真正点「提交」时，会执行：</div>' +
-      '<pre>' + esc((r.plan || []).join('\n')) + '</pre>' +
-      '<div style="color:var(--fg-2);margin:10px 0 6px">并且会把这些<b>已暂存</b>的改动一起提交：</div>' +
-      '<pre>' + esc(stagedTxt) + '</pre>' +
-      '<div style="color:var(--fg-2);margin:10px 0 6px">提交备注：</div>' +
-      '<pre>' + esc(r.message || '') + '</pre>');
-  } catch (e) {
-    toast('err', '演练失败', esc(String(e)));
-  }
+function warnsHtml(ws) {
+  return (ws || []).filter(w => w.level !== 'ok').map(w => `<li class="${w.level}">${esc(w.text)}</li>`).join('');
 }
 
-async function apply(mode) {
-  const label = mode === 'amend' ? '改写上一笔提交（会改 hash）' : mode === 'empty' ? '只提交版本+日志（不带代码改动）' : '提交（包含已暂存改动）';
-  const st = (S.status && S.status.staged) || [];
-  const stagedMsg = st.length
-    ? '本次会一并提交这些已暂存文件：\n' + st.map(f => '  · ' + f).join('\n')
-    : '当前没有任何已暂存的改动（会用到 --allow-empty 或直接失败，不会破坏东西）';
-  if (!confirm(label + '\n\n版本 V' + ver.replace(/^V/i,'') + ' · ' + items.filter(x=>x.trim()).length + ' 条\n\n' + stagedMsg)) return;
+async function vPreview() {
+  try {
+    const r = await api('/api/version/preview', payload());
+    toast(r.ok ? 'ok' : 'err', r.ok ? '🧪 预览（什么都没写）' : '❌ 体检未通过',
+      (r.ok
+        ? '<div style="color:var(--fg-2);margin-bottom:8px">' + esc(r.output || '') + '</div>'
+        : '<div style="color:var(--err);margin-bottom:8px"><pre>' + esc(r.output || '') + '</pre></div>')
+      + (r.diff ? '<div style="color:var(--fg-2);margin:8px 0 6px">变更摘要：</div><pre>' + esc(r.diff) + '</pre>' : '')
+      + ((r.warnings || []).length ? '<div style="margin-top:8px">' + warnsHtml(r.warnings) + '</div>' : ''));
+  } catch (e) { toast('err', '预览失败', esc(String(e))); }
+}
+
+async function vSave() {
   const btns = document.querySelectorAll('.dock .btn');
   btns.forEach(b => b.disabled = true);
   try {
-    const r = await api('/api/apply', { version: ver, items, mode });
+    const r = await api('/api/version/save', payload());
     if (r.ok) {
-      toast('ok', '✅ 提交成功', '<pre>' + esc((r.output || '').trim() || '(无输出)') + '</pre>');
-      S = r.after; dirty = false;
-      renderTop(); renderEditor(); renderHistory();
-      $('preview').textContent = (await api('/api/preview', { version: ver, items })).message;
+      toast('ok', '✅ 已保存到文件',
+        '<pre>' + esc(r.output || '') + '</pre>'
+        + ((r.warnings || []).length ? '<div style="margin-top:8px">' + warnsHtml(r.warnings) + '</div>' : ''));
+      dirty = false;
+      await refetch();
     } else {
-      toast('err', '❌ 提交失败（exit ' + r.exitCode + '）', '<pre>' + esc((r.output || '').trim()) + '</pre>');
+      toast('err', '❌ 保存被拒（' + esc(r.step || '') + '）',
+        '<pre>' + esc(r.output || '') + '</pre>'
+        + ((r.warnings || []).length ? '<div style="margin-top:8px">' + warnsHtml(r.warnings) + '</div>' : ''));
     }
-  } catch (e) {
-    toast('err', '❌ 请求失败', esc(String(e)));
-  } finally {
-    btns.forEach(b => b.disabled = false);
-  }
+  } catch (e) { toast('err', '保存失败', esc(String(e))); }
+  finally { btns.forEach(b => b.disabled = false); }
+}
+
+async function vCommit() {
+  const driftHint = (V && V.drift && V.drift.length) ? '\n（当前产物有漂移，会先按真源重建再提交）' : '';
+  if (!confirm('保存并提交？\n\n版本 ' + (ver ? 'V' + ver.replace(/^V/i, '') : '（未填）')
+    + ' · ' + items.filter(x => x.trim()).length + ' 条\n'
+    + '只提交三个文件：真源 + 版本配置 + 更新日志数据\n'
+    + '暂存区里其他人的改动不会被带进来' + driftHint)) return;
+  const btns = document.querySelectorAll('.dock .btn');
+  btns.forEach(b => b.disabled = true);
+  try {
+    const r = await api('/api/version/commit', payload());
+    if (r.ok) {
+      toast('ok', '✅ 已提交',
+        '<pre>' + esc((r.output || '').trim() || '(无输出)') + '</pre>'
+        + (r.foreign && r.foreign.length
+          ? '<div style="margin-top:8px;color:var(--fg-2)">暂存区里另有 ' + r.foreign.length
+          + ' 个别人的文件，已原样保留、没有进本次提交：<br>' + esc(r.foreign.join('\n')) + '</div>'
+          : ''));
+      dirty = false; ver = '';
+      await refetch();
+    } else {
+      toast('err', '❌ 提交失败（' + esc(r.step || '') + '）',
+        '<pre>' + esc((r.output || '').trim()) + '</pre>'
+        + ((r.plan || []).length ? '<div style="margin-top:8px;color:var(--fg-2)">计划的命令：</div><pre>' + esc((r.plan || []).join('\n')) + '</pre>' : ''));
+    }
+  } catch (e) { toast('err', '提交失败', esc(String(e))); }
+  finally { btns.forEach(b => b.disabled = false); }
 }
 
 /* ═════════ 公告（独立通路；与版本+更新日志互不影响） ═════════ */
