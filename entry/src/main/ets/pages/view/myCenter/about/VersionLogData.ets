@@ -1,6 +1,6 @@
 /**
- * ⚠️ 本文件由 `scripts/sync-version.ps1` **自动生成**（git `commit-msg` 钩子每次提交都会刷新）。
- * 请勿手改 —— 要改内容就改提交备注（首行必须以版本号开头，见脚本头注释）。
+ * ⚠️ 本文件由 `tools/version-manager/gen.mjs` **自动生成**（真源：`tools/version-manager/data/version.json`）。
+ * 请勿手改 —— 要改内容请用版本管理器（双击 `tools/version-manager/打开版本管理器.cmd`）。
  */
 
 /** 一条版本记录（更新日志的一行卡片） */
@@ -16,7 +16,7 @@ export interface VersionEntry {
 /** 读不到 bundle 信息时的兜底版本号（与 app.json5 同源） */
 export const APP_VERSION_FALLBACK: string = 'V3.2.2'
 
-/** 更新日志（默认只含**当前版本**一条；-MaxVersions 调大才有多条历史） */
+/** 更新日志（默认只含**当前版本**一条；要放历史改 version.json 的 currentOnly=false） */
 export const VERSION_LOGS: VersionEntry[] = [
   {
     version: 'V3.2.2',
