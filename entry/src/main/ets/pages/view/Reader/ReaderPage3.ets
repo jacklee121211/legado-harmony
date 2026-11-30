@@ -63,7 +63,7 @@ import { PageRange, effectiveLineMul, geomSelfContained, geom, cplFor, simulateP
 //   本页只保留调用点；写库 / 发事件 / 改 `@State` 的执行体仍在下方（等 `ReaderSession`）。
 // 2026-11-04（P3 批 A-5）：`currentPosition` / `ReaderPosition` 的**唯一调用方**（接续态发布）
 //   已搬进 `ReaderSession` ⇒ 本页不再 import 这两个符号（MCP 6133 实测为新增未使用）。
-import { parseDomPos, domPosFor, clampProgressUnit,
+import { parseDomPos, domPosFor, clampProgressUnit, currentPosition, ReaderPosition,
   progressTipX, hasBookmarkInRange } from '../../../common/reader/ReaderProgressIo';
 // 2026-11-04（P3 批 A-4）：**阅读会话状态（5 个非 @State 字段）+ 2 个写库函数**已抽到
 //   `common/reader/ReaderSession.ets`。本页所有读写点改成 `this.session.xxx`；
@@ -7798,6 +7798,12 @@ oAnimInitNode 配套） */
     // ★ 2026-10-13 阅读时长：先结算并停表（放在最前 —— 后面的 releaseBook / disposed
     //   都会让后续代码不再执行，记账不能依赖它们之后）。
     ReadTimeRecorder.get().detach()
+    // ★ 2026-12-08 新增：退出前**补最后一笔精确位置**（本方法此前完全不写 `BookCurrentData_`）。
+    //   ⚠️ 必须排在下面 `flushReadProgressThenNotifyShelf` **之前**：
+    //      那个方法内部用 `ReaderPorts.snapshotOf(book)` 取坐标写 RDB，
+    //      先补齐内存里的 `localBookDurChapterPos` 才能让 RDB 的
+    //      `localSpine`/`localDomPos` 与 Preferences 一致（单一写点、两份不打架）。
+    this.persistFinalPosition();
     // ★ 退出阅读 ⇒ 最终进度落库 + 广播书架刷新（2026-10-07）：
     //   书架只认 `BOOK_IS_BOOK_REFRESHING` 广播重查，而本页原先只写库不广播、
     //   宿主 Index 的 onPageShow 又不因 NavDestination pop 触发 ⇒ 回书架不重排。
@@ -12658,6 +12664,62 @@ oAnimInitNode 配套） */
       PreferencesUtil.putSync('LastReadBookUrl', this.bookData.bookUrl ?? '');
     } catch (e) {
       hilog.warn(0x0000, 'testTag', 'persistScrollProgress failed');
+    }
+  }
+
+  /**
+   * 退出阅读页前**补最后一笔精确位置**（2026-12-08 新增）。
+   *
+   * ── 补什么缺口 ──────────────────────────────────────────────────────────────
+   * `aboutToDisappear()` 原先只调 `flushReadProgressThenNotifyShelf()`，
+   * 而那条链**只写 RDB 的章号**（`BooksDao.stampReadProgress` 的
+   * `durChapterIndex`/`durChapterTime`），**完全不碰** Preferences 的
+   * `BookCurrentData_<书名>`（即 `localBookDurChapterPos` 这个精确坐标）。
+   * ⇒ 滚动档下"最后 1.2 秒（`SCROLL_PERSIST_GAP_MS`）内滚过的那段"退出后必丢。
+   *
+   * ── 取哪个位置当"最后一笔" ──────────────────────────────────────────────────
+   * 一律走 `currentPosition()`（全工程唯一的"此刻读到哪儿"出口，见
+   * `common/reader/ReaderProgressIo.ets`）：自绘档读实时 `scrollSpine/scrollNode`，
+   * 分页档读 `localBookDurChapterPos`。**不要**在这里直接读某一个字段 ——
+   * 那正是历史上"三套表示各读各的"踩过的坑。
+   *
+   * ── 为什么只改内存 + 落 Preferences，不当场写 RDB ────────────────────────────
+   * RDB 由紧随其后的 `flushReadProgressThenNotifyShelf()` 统一写（单一通路）。
+   * 这里把 `localBookDurChapterPos` 先对齐到最新，那个方法里
+   * `ReaderPorts.snapshotOf(book)` 就会带着正确坐标一起写库。
+   *
+   * 回退：删掉 `aboutToDisappear()` 里对本方法的调用即可（无其它调用方）。
+   */
+  private persistFinalPosition(): void {
+    const name: string = this.bookData.bookName ?? '';
+    if (name.length === 0) {
+      return;
+    }
+    try {
+      const pos: ReaderPosition = currentPosition(this.selfDrawnModeOn(),
+        this.scrollSpine, this.scrollNode, this.bookData.localBookDurChapterPos,
+        this.session.pageRange);
+      if (pos.spine < 0) {
+        return;
+      }
+      // 对齐内存坐标：让随后 `snapshotOf()` 取到的是"退出这一刻"的值
+      const pd = new readerCore.PageDataInfo('', '');
+      pd.resourceIndex = pos.spine;
+      pd.startDomPos = domPosFor(pos.node, Math.max(0, pos.char));
+      pd.endDomPos = pd.startDomPos;
+      pd.pageOffset = 0;
+      pd.pageHeaderContent = '';
+      pd.pageFooterContent = '';
+      pd.state = readerCore.PageState.PAGE_ON_SHOW;
+      this.bookData.localBookDurChapterPos = pd;
+      PreferencesUtil.putSync(`BookCurrentData_${name}`, this.bookData);
+      hilog.info(0x0000, 'testTag',
+        'persistFinalPosition: spine=%{public}d domPos=%{public}s book=%{public}s',
+        pos.spine, pd.startDomPos, name);
+    } catch (e) {
+      // 退出路径上的兜底失败不得阻断返回
+      hilog.warn(0x0000, 'testTag', 'persistFinalPosition failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
     }
   }
 
