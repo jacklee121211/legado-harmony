@@ -176,6 +176,10 @@ class BooksDao {
       // 2026-11-09 隐私模式 P1：书级隐藏标记（0=正常域可见，1=仅隐私域可见）。
       // 缺列时 `hide=0` 全量可见 ⇒ 与升级前行为一致，天然向后兼容。
       await this.ensureColumn('hide', 'INTEGER NOT NULL DEFAULT 0')
+      // 2026-12-08：精确阅读位置入库（正文号 + domPos）。
+      // 缺列时 `localSpine = -1` ⇒ 调用方回退章号换算，与升级前行为一致（向后兼容）。
+      await this.ensureColumn('localSpine', 'INTEGER NOT NULL DEFAULT -1')
+      await this.ensureColumn('localDomPos', 'TEXT')
       await AppDatabaseUtil.existsTable(this.TABLE_NAME)
       return
     } catch (err) {
@@ -1182,7 +1186,7 @@ class BooksDao {
    * 故在此连同进度一起补写（传 0 表示本次拿不到，保留原值，不覆盖）。
    */
   async stampReadProgress(id: number, chapterIndex: number, chapterTitle: string,
-    totalChapterNum: number = 0): Promise<void> {
+    totalChapterNum: number = 0, localSpine: number = -1, localDomPos: string = ''): Promise<void> {
     if (id === undefined || id === null || id <= 0) {
       return;
     }
@@ -1191,14 +1195,24 @@ class BooksDao {
       const idx = Math.max(0, Math.floor(chapterIndex));
       const total = Math.max(0, Math.floor(totalChapterNum || 0));
       const totalSql = total > 0 ? `, totalChapterNum = ${total}` : '';
+      // ── 精确位置列（2026-12-08）──────────────────────────────────────────────
+      // `localSpine < 0` = 本次调用方没带精确位置 ⇒ **不覆盖**已有列（保持旧值）。
+      // 为什么用"不写"而不是"写 -1"：`persistReadProgress`（5s 节流）可能先于
+      // `pageShow` 携带坐标的路径触发，把已有坐标清成 -1 会退回章首。
+      let posSql = '';
+      const sp = Math.floor(localSpine);
+      if (sp >= 0) {
+        const dp = (localDomPos ?? '').replace(/'/g, "''");
+        posSql = `, localSpine = ${sp}, localDomPos = '${dp}'`;
+      }
       if (chapterTitle.length > 0) {
         await DbUtil.executeSql(
           `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx},`
-            + ` durChapterTitle = '${chapterTitle.replace(/'/g, "''")}'${totalSql}`
+            + ` durChapterTitle = '${chapterTitle.replace(/'/g, "''")}'${totalSql}${posSql}`
             + ` WHERE id = ${Math.floor(id)}`);
       } else {
         await DbUtil.executeSql(
-          `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx}${totalSql}`
+          `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx}${totalSql}${posSql}`
             + ` WHERE id = ${Math.floor(id)}`);
       }
     } catch (e) {

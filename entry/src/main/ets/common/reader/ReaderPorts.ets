@@ -46,6 +46,13 @@ export interface ReaderBookSnapshot {
   durChapterTitle: string
   totalChapterNum: number
   finishedTime: number
+  /**
+   * 精确位置 · 正文号（2026-12-08 新增）。`-1` = 本次拿不到（不覆盖库里的旧值）。
+   * 与 `durChapterIndex`（**目录号**）不是同一个坐标系，别混用。
+   */
+  localSpine?: number
+  /** 精确位置 · domPos 字符串（与 `localBookDurChapterPos.startDomPos` 同构） */
+  localDomPos?: string
 }
 
 export class ReaderPorts {
@@ -54,19 +61,23 @@ export class ReaderPorts {
    *
    * 用于阅读器**已经持有** `Books` 对象的场景（书架/详情页把书带进来了）——
    * 保持"单一数据来源"，不在这里再查一次库（避免比它带来的那个对象更新/更旧的分叉）。
-   */
-  static snapshotOf(book: Books): ReaderBookSnapshot {
-    const snap: ReaderBookSnapshot = {
-      bookId: book.id ?? 0,
-      bookName: book.bookName ?? '',
-      bookGroup: book.bookGroup ?? 3,
-      durChapterIndex: book.durChapterIndex ?? 0,
-      durChapterTitle: book.durChapterTitle ?? '',
-      totalChapterNum: book.totalChapterNum ?? 0,
-      finishedTime: book.finishedTime ?? 0
+     */
+    static snapshotOf(book: Books): ReaderBookSnapshot {
+      const snap: ReaderBookSnapshot = {
+        bookId: book.id ?? 0,
+        bookName: book.bookName ?? '',
+        bookGroup: book.bookGroup ?? 3,
+        durChapterIndex: book.durChapterIndex ?? 0,
+        durChapterTitle: book.durChapterTitle ?? '',
+        totalChapterNum: book.totalChapterNum ?? 0,
+        finishedTime: book.finishedTime ?? 0,
+        // 精确位置从内存里的 ReaderKit 结构投影成两个基础类型（2026-12-08）。
+        // `localBookDurChapterPos` 为空 ⇒ spine = -1 ⇒ 落库时**不覆盖**已有列。
+        localSpine: book.localBookDurChapterPos?.resourceIndex ?? -1,
+        localDomPos: book.localBookDurChapterPos?.startDomPos ?? ''
+      }
+      return snap
     }
-    return snap
-  }
 
   /**
    * ① 进书快照（按 id 读一行）。只给"只有 id、没有实体"的入口用。
@@ -98,7 +109,8 @@ export class ReaderPorts {
       return false
     }
     try {
-      await BooksDao.stampReadProgress(snap.bookId, index, chapterTitle, totalChapterNum)
+      await BooksDao.stampReadProgress(snap.bookId, index, chapterTitle, totalChapterNum,
+        snap.localSpine ?? -1, snap.localDomPos ?? '')
       return true
     } catch (e) {
       // 落库失败不得影响阅读

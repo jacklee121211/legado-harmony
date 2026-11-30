@@ -125,6 +125,15 @@ export class ListenLauncher {
       if (pos !== null && pos !== undefined) {
         spine = pos.resourceIndex;
         anchor = ListenLauncher.anchorFrom(pos.startDomPos);
+      } else if ((book.localSpine ?? -1) >= 0) {
+        // ── 2026-12-08：从 DB 行取精确位置（修复「点圆形听书回到章首」）──────────
+        // 背景：`BooksDao.getLastReadBook()` 是**按 `LastReadBookName` 回查 `books` 表**，
+        //   返回的 `Books` 对象里 `localBookDurChapterPos`（非 DB 列）必然为 null
+        //   ⇒ 旧实现直接落 else 分支 `spineForCatalog(durChapterIndex)` = 章首，句/页全丢。
+        // 现在 `stampReadProgress` 会把同一坐标投影进 `localSpine` / `localDomPos` 两列，
+        //   这里优先用它 ⇒ 恢复到“上次听到的那一段”，与阅读器入口同精度。
+        spine = book.localSpine ?? 0;
+        anchor = ListenLauncher.anchorFrom(book.localDomPos ?? '');
       } else {
         spine = ListenLauncher.spineForCatalog(h, book.durChapterIndex ?? 0);
       }

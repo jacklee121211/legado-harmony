@@ -145,6 +145,28 @@ export class Books {
    * 列迁移：`BooksDao.initBooksTable()` 的 `ensureColumn('hide', ...)`（先例 finishedTime/fileSize）。
    */
   hide?: boolean = false
+  /**
+   * 精确阅读位置 · 正文号（ReaderKit spine，2026-12-08 新增）。
+   *
+   * ── 为什么必须入库（而不是继续只存 Preferences）────────────────────────────
+   * 原先精确位置只存在 Preferences 的 `BookCurrentData_<书名>`（`localBookDurChapterPos`），
+   * 而 `BooksDao.getLastReadBook()` 是**按 `LastReadBookName` 回查 `books` 表**的
+   * ⇒ 返回的 `Books` 对象必然拿不到段级坐标 ⇒ `ListenLauncher.ets` 只能回退
+   * `spineForCatalog(durChapterIndex)` = **从该章章首开始听**（句/页全丢）。
+   * 这就是「书架点圆形听书 → 回到本章开头」的根因。
+   *
+   * ── 与 `localBookDurChapterPos` 的分工 ───────────────────────────────────
+   * · `localBookDurChapterPos`（仅内存/Preferences）：ReaderKit 原生的 `PageDataInfo`
+   *   实例，给 `startPlay` 直接吃；**不能入库**（不是基础类型）。
+   * · `localSpine` / `localDomPos`（入库）：同一坐标的**两个基础类型投影**，
+   *   专供"只有 DB 行、没有 Preferences 值"的入口（书架听书、快捷方式、跨进程）。
+   * ⇒ 两者必须由**同一个写点**同步更新，见 `BooksDao.stampReadProgress`。
+   *
+   * `localSpine = -1` 表示"没有记录过精确位置"⇒ 调用方回退到章号换算（旧行为）。
+   */
+  localSpine?: number = -1
+  /** 精确阅读位置 · domPos 字符串（与 `localBookDurChapterPos.startDomPos` 同构） */
+  localDomPos?: string
 }
 
 export class bookShelfImport {
