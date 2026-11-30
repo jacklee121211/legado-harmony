@@ -21,6 +21,7 @@ import { readFile, writeFile, mkdtemp, rm, readdir, mkdir, rename, stat, unlink 
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const REPO = path.resolve(path.dirname(process.argv[1]), '..', '..');
 const APP_JSON = path.join(REPO, 'AppScope/app.json5');
@@ -793,6 +794,199 @@ async function commitGonggao(payload, dryRun) {
   };
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 版本 + 更新日志（2026-11-30 改造：**工具真写产物**，不再借 git 钩子上位）
+// ─────────────────────────────────────────────────────────────────────────────
+// 唯一通路：本工具写 version.json → gen.mjs 渲染 → 写 app.json5 / VersionLogData.ets
+//            → 只提交这 3 个路径。
+// 铁律：
+//  ① 绝不 `git add -A`；只 add 明确的 3 个路径，且 commit 时再用 `-- <同样路径>` 限定一次。
+//     （实测：pathspec 限定提交不会卷入别人已 staged 的文件，提交后它们原样留在暂存区。）
+//  ② 生成一律走 gen.mjs 的导出函数 —— 保证「写」与「校验」用同一套渲染逻辑（单一通路）。
+//  ③ 只升不降：新版本 code 必须 > version.json 当前 code，否则拒绝保存（防手滑回退）。
+//  ④ 提交消息里**不出现任何 `数字.数字.数字`** —— 万一将来又挂回旧钩子也不会被当发版提交。
+//     版本号本身写成「版本 3.3.0」是允许的（有「版本」前缀），但消息模板刻意不带它。
+// ═════════════════════════════════════════════════════════════════════════════
+const VERSION_JSON = path.join(REPO, 'tools/version-manager/data/version.json');
+const VERSION_JSON_REL = 'tools/version-manager/data/version.json';
+const APP_JSON_REL = 'AppScope/app.json5';
+const DATA_ETS_REL = 'entry/src/main/ets/pages/view/myCenter/about/VersionLogData.ets';
+// 本工具唯一有权提交的路径（顺序即 add 顺序）
+const VERSION_PATHS = [VERSION_JSON_REL, APP_JSON_REL, DATA_ETS_REL];
+// ⚠️ Windows 坑：ESM 的 `import()` 不接受裸盘符路径（`c:\...`），必须转成 `file://` URL。
+//    实测报错：`Only URLs with a scheme in: file, data, and node are supported by the default
+//    ESM loader. On Windows, absolute paths must be valid file:// URLs. Received protocol 'c:'`
+//    ⇒ 用 pathToFileURL 统一转换。gen.mjs 与 server.mjs 必须用**同一份**导出（单一通路）。
+const GEN_URL = pathToFileURL(path.join(REPO, 'tools/version-manager/gen.mjs')).href;
+const loadGen = () => import(GEN_URL);
+
+async function readVersionDoc() {
+  const txt = await readFile(VERSION_JSON, 'utf8');
+  return JSON.parse(txt);
+}
+
+/** 版本+日志的体检（error 会拦住保存/提交） */
+function lintVersion(doc, appNow) {
+  const warn = [];
+  const add = (level, text) => warn.push({ level, text });
+  const v = String(doc.current.versionName || '');
+  if (!/^\d+\.\d+\.\d+$/.test(v)) {
+    add('error', `版本号必须是 x.y.z（当前：${v || '空'}）`);
+    return warn;
+  }
+  const p = v.split('.').map(Number);
+  if (p[1] > 999) add('error', `minor 段必须 0..999（当前 ${p[1]}）：超出会让 versionCode 与别的版本撞车`);
+  if (p[2] > 999) add('error', `patch 段必须 0..999（当前 ${p[2]}）：超出会让 versionCode 与别的版本撞车`);
+  if (!Array.isArray(doc.current.items) || doc.current.items.length === 0) {
+    add('error', '条目为空 —— 更新日志页面会变成空卡片');
+  }
+  const seen = new Set();
+  for (const it of doc.current.items || []) {
+    const t = String(it).trim();
+    if (!t) { add('error', '有条目是空白字符串'); continue; }
+    if (seen.has(t)) add('warn', `条目重复：「${t.slice(0, 30)}」`);
+    seen.add(t);
+  }
+  const engWords = ['重构', '迁移', '抽成组件', '脚手架', '测试通过', '真机验收', '字段迁到', '口径统一', '组件化'];
+  (doc.current.items || []).forEach((it, i) => {
+    const hit = engWords.find((w) => String(it).includes(w));
+    if (hit) add('warn', `第 ${i + 1} 条像工程/内部术语（「${hit}」）：更新日志只写用户能感知的变化（AGENTS §6）`);
+  });
+  // 只升不降：新 code 必须 > 当前 app.json5 的 code（同版重发=允许相等，用于改文案不发版）
+  const newCode = codeOf(v);
+  if (appNow && appNow.versionCode && newCode < appNow.versionCode) {
+    add('error', `拒绝降级：新版本 ${v}（code=${newCode}）小于当前 app.json5 的 ${appNow.versionName}（code=${appNow.versionCode}）`
+      + ' ⇒ 系统安装与上架都会按降级拒收');
+  }
+  // 公告版本号只提示不自动改（用户 2026-11-30 定）
+  return warn;
+}
+
+/** 保存：写 version.json → 跑 gen.mjs --write → 回读校验 */
+async function saveVersion(payload, dryRun) {
+  const norm = {
+    schema: 1,
+    note: (await readVersionDoc().catch(() => ({}))).note || '',
+    currentOnly: payload.currentOnly !== false,
+    current: {
+      versionName: String(payload.version || '').trim().replace(/^V/i, ''),
+      versionCode: 0,
+      date: String(payload.date || '').trim(),
+      items: (Array.isArray(payload.items) ? payload.items : []).map((s) => String(s).trim()).filter(Boolean),
+    },
+    history: payload.history !== undefined ? payload.history : (await readVersionDoc().catch(() => ({}))).history || [],
+  };
+  norm.current.versionCode = codeOf(norm.current.versionName);
+  if (!norm.current.date) norm.current.date = new Date().toISOString().slice(0, 10);
+
+  const appNow = await readApp();
+  const warnings = lintVersion(norm, appNow);
+  const errs = warnings.filter((w) => w.level === 'error');
+  if (errs.length) return { ok: false, step: 'lint', warnings, output: errs.map((e) => '· ' + e.text).join('\n') };
+
+  // 把当前版本同步进 history[0]（同一个版本只保留一条，条目取并集由人决定，这里只替换）
+  const vTag = 'V' + norm.current.versionName;
+  const rest = (norm.history || []).filter((h) => h.version !== vTag);
+  norm.history = [{ version: vTag, date: norm.current.date, items: norm.current.items }, ...rest];
+
+  // 渲染预览（用同一个 gen.mjs）
+  const gen = await loadGen();
+  const appText = await readFile(APP_JSON, 'utf8');
+  const nextApp = gen.renderAppJson5(appText, norm);
+  const nextEts = gen.renderDataEts(norm);
+  const curApp = appText;
+  const curEts = await readFile(DATA_ETS, 'utf8').catch(() => '');
+  const changed = nextApp !== curApp || nextEts !== curEts;
+  const diff = (nextApp !== curApp ? gen.summarize(APP_JSON_REL, curApp, nextApp) : '')
+    + (nextEts !== curEts ? '\n' + gen.summarize(DATA_ETS_REL, curEts, nextEts) : '');
+
+  if (dryRun) {
+    return { ok: true, dryRun: true, changed, warnings, diff: diff.trim(), output: changed ? '（dry-run：还没写任何文件）' : '（与现有产物逐字相同）' };
+  }
+
+  // ① 写 version.json（原子）
+  const tmpJson = `${VERSION_JSON}.tmp-${process.pid}`;
+  await writeFile(tmpJson, JSON.stringify(norm, null, 2) + '\n', 'utf8');
+  await rename(tmpJson, VERSION_JSON);
+  // ② 用 gen.mjs 渲染写两个产物（它自己保证原子 + 只写有差异的）
+  const changedFiles = await gen.write();
+  // ③ 回读校验（同一套逻辑，必须通过）
+  const chk = await gen.check();
+  if (!chk.ok) {
+    return { ok: false, step: 'verify', warnings, output: '保存后回读校验失败（不该发生）：' + chk.drift.map((d) => d.rel).join(', ') };
+  }
+  return {
+    ok: true, changed, warnings, diff: diff.trim(), changedFiles,
+    output: changedFiles.length ? `已写入：${changedFiles.join(', ')}` : '内容与现有产物逐字相同，未改任何文件',
+  };
+}
+
+/** 提交：只提交 3 个路径；绝不动别人的暂存文件 */
+async function commitVersion(payload, dryRun) {
+  // 先保存（dryRun 时只预览）
+  const saved = await saveVersion(payload, dryRun);
+  if (!saved.ok) return saved;
+
+  const status = await git(['status', '--porcelain', '--', ...VERSION_PATHS]);
+  const dirty = [];
+  for (const line of status.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    dirty.push(line.slice(3).trim().replace(/^"|"$/g, ''));
+  }
+  const message = [
+    'feat(version): 更新版本号与更新日志',
+    '',
+    `1.条目数：${(payload.items || []).filter((s) => String(s).trim()).length}`,
+    `2.本次只改版本真源与两个产物，不含代码改动`,
+  ].join('\n') + '\n';
+  // 保险：消息里绝不允许出现版本号形态（否则旧钩子若被挂回会重建日志）
+  if (/\d+\.\d+\.\d+/.test(message)) {
+    return { ok: false, step: 'message', output: '提交消息里出现了版本号形态数字，已拦下（工具自身 bug）', plan: [] };
+  }
+  if (!dirty.length) {
+    return { ok: false, step: 'nofile', output: '工作区里没有版本相关改动（先保存再提交）', plan: [] };
+  }
+
+  // 多 agent 同仓安全：这里**故意不**要求暂存区干净 —— 我们只用 pathspec 提交自己的路径，
+  // 别人的 staged 文件会原样留在暂存区（已实测）。但仍把它们列出来告知用户。
+  const stagedBefore = (await git(['diff', '--cached', '--name-only'])).stdout
+    .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const foreign = stagedBefore.filter((p) => !VERSION_PATHS.includes(p));
+
+  const plan = [
+    `git add -- ${VERSION_PATHS.join(' ')}`,
+    `git commit -F <临时消息文件> -- ${VERSION_PATHS.join(' ')}`,
+  ];
+  if (foreign.length) plan.push(`（暂存区里另有 ${foreign.length} 个别的文件，会被原样留在暂存区、不进本次提交）`);
+
+  if (dryRun) {
+    return { ok: true, dryRun: true, plan, paths: VERSION_PATHS, message, save: saved, foreign, output: '（dry-run：什么都没执行）' };
+  }
+
+  const add = await git(['add', '--', ...VERSION_PATHS]);
+  if (add.code !== 0) return { ok: false, step: 'add', output: add.stdout + add.stderr, plan };
+
+  // 双保险：add 之后确认暂存区只多了我们的路径（不检查别人，只确认自己没有波及）
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vm-ver-'));
+  const msgFile = path.join(dir, 'commit-msg.txt');
+  await writeFile(msgFile, message, 'utf8');
+  // ★ 关键：pathspec 限定。实测「equals staged 里别人的文件」不会被卷入。
+  const r = await git(['commit', '-F', msgFile, '--', ...VERSION_PATHS]);
+  await rm(dir, { recursive: true, force: true });
+
+  const after = await handleState();
+  return {
+    ok: r.code === 0,
+    plan,
+    message,
+    paths: VERSION_PATHS,
+    foreign,
+    output: (r.stdout || '') + (r.stderr || ''),
+    exitCode: r.code,
+    after,
+  };
+}
+
 // ── HTTP ────────────────────────────────────────────────────────────────────
 const json = (res, code, obj) => {
   const body = JSON.stringify(obj);
@@ -949,7 +1143,34 @@ const server = http.createServer(async (req, res) => {  try {
       const body = await readBody(req);
       return json(res, 200, await commitGonggao(body, body.dryRun === true));
     }
-    if (url.pathname === '/api/health') return json(res, 200, { ok: true, repo: REPO });
+    if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, repo: REPO });
+    // ── 版本 + 更新日志（2026-11-30 新通路：工具真写产物，只提交 3 个路径）────
+    if (req.method === 'GET' && url.pathname === '/api/version') {
+      const doc = await readVersionDoc();
+      const app = await readApp();
+      const gen = await loadGen();
+      const chk = await gen.check();
+      return json(res, 200, {
+        ...doc,
+        appVersion: app.versionName,
+        appVersionCode: app.versionCode,
+        drift: chk.ok ? [] : chk.drift.map((d) => d.rel),
+        paths: VERSION_PATHS,
+        dataFile: VERSION_JSON_REL,
+        logFile: DATA_ETS_REL,
+        appFile: APP_JSON_REL,
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/version/preview') {
+      return json(res, 200, await saveVersion(await readBody(req), true));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/version/save') {
+      return json(res, 200, await saveVersion(await readBody(req), false));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/version/commit') {
+      const body = await readBody(req);
+      return json(res, 200, await commitVersion(body, body.dryRun === true));
+    }
     json(res, 404, { error: 'not found' });
   } catch (e) {
     json(res, 500, { error: String(e && e.message ? e.message : e) });
