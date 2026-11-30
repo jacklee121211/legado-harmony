@@ -241,19 +241,75 @@ export async function write() {
   return changed;
 }
 
-// ── 差异摘要（给 C1 拦截提示用，不要贴整篇文件）──────────────────────────────
-export function summarize(name, a, b) {
+// ── 语义化差异摘要（给预览 / 闸门提示用）──────────────────────────────────
+// ⚠️ 2026-11-30 修的坑（用户实测反馈）：原来这里是**逐行对齐比较**（`a[i] !== b[i]`），
+//    对"在列表中间插入/删除条目"这种最常见的改动会整片错位 —— 只插 2 条，
+//    后面 40 多行全被判成"改动"，输出里全是 `'条目41' → '新增甲'` 这种无意义配对，
+//    连行号都会被误读成内容。实测复现：
+//      L44 - '条目41'      L44 + '新增甲'
+//      L45 - '条目42'      L45 + '新增乙'
+//      L46 - '条目43'      L46 + '条目41'   ← 纯粹错位
+//    ⇒ 改为**按字段语义对比**：版本号、日期、条目集合（新增/删除）、条目条数。
+//    这比行级 diff 更贴近用户真正想知道的事，也不会因为排版变化产生噪音。
+// ── 定位摘要（仅给 --check / 闸门用，不是给人看的"变更说明"）──────────────
+// 用途：产物被谁改坏了，要能指出**第一处**不同在哪一行、两边各是什么。
+// ⚠️ 与 summarizeVersionChange 的区别：那个是语义化（给人看"改了什么"），
+//    这个是定位用（给人看"第一个不同字节在哪"）。不要互相替代。
+// ⚠️ 故意只输出**第一处**差异：逐行错位时贴 12 行会把人带偏（用户实测踩过）。
+export function firstMismatch(a, b) {
   const al = String(a || '').split(/\r?\n/);
   const bl = String(b || '').split(/\r?\n/);
-  const out = [];
-  const n = Math.max(al.length, bl.length);
-  for (let i = 0; i < n && out.length < 12; i++) {
-    if (al[i] !== bl[i]) {
-      if (al[i] !== undefined) out.push(`  L${i + 1} - ${al[i]}`.slice(0, 200));
-      if (bl[i] !== undefined) out.push(`  L${i + 1} + ${bl[i]}`.slice(0, 200));
-    }
+  for (let i = 0; i < Math.max(al.length, bl.length); i++) {
+    if (al[i] === bl[i]) continue;
+    const out = [`    第一处不同在第 ${i + 1} 行：`];
+    if (al[i] !== undefined) out.push(`      产物里是：${JSON.stringify(al[i].slice(0, 160))}`);
+    if (bl[i] !== undefined) out.push(`      真源要的是：${JSON.stringify(bl[i].slice(0, 160))}`);
+    return out.join('\n');
   }
-  if (out.length === 0) out.push('  （逐行相同，差异在行尾/字节层面）');
+  return '    （逐行相同，差异只在行尾换行符）';
+}
+
+/** 语义化差异：告诉人"版本号/日期/条目"各变了什么，而不是贴一堆错位行
+ *  入参：doc = 将要写入的新数据（含 current）；current = 当前已入库的 current */
+export function summarizeVersionChange(doc, current) {
+  const out = [];
+  // ① 版本号 / versionCode
+  const now = current || {};
+  if (String(now.versionName || '') !== String(doc.current.versionName || '')) {
+    out.push(`版本号：${now.versionName || '(空)'} → ${doc.current.versionName}`);
+  }
+  const nowCode = String(now.versionCode || 0);
+  if (nowCode !== String(doc.current.versionCode || 0)) {
+    out.push(`versionCode：${nowCode} → ${doc.current.versionCode}`);
+  }
+  // ② 日期
+  if (String(now.date || '') !== String(doc.current.date || '')) {
+    out.push(`日期：${now.date || '(空)'} → ${doc.current.date || '(空)'}`);
+  }
+  // ③ 条目：集合对比（新增 / 删除），顺序变化单独提示
+  const oldItems = Array.isArray(now.items) ? now.items : [];
+  const newItems = doc.current.items || [];
+  const oldSet = new Set(oldItems);
+  const newSet = new Set(newItems);
+  const added = newItems.filter((x) => !oldSet.has(x));
+  const removed = oldItems.filter((x) => !newSet.has(x));
+  if (added.length) {
+    out.push(`新增 ${added.length} 条：`);
+    for (const t of added.slice(0, 8)) out.push(`    + ${t}`);
+    if (added.length > 8) out.push(`    + …（共 ${added.length} 条）`);
+  }
+  if (removed.length) {
+    out.push(`删除 ${removed.length} 条：`);
+    for (const t of removed.slice(0, 8)) out.push(`    - ${t}`);
+    if (removed.length > 8) out.push(`    - …（共 ${removed.length} 条）`);
+  }
+  if (!added.length && !removed.length && oldItems.length !== newItems.length) {
+    out.push(`条目数：${oldItems.length} → ${newItems.length}`);
+  }
+  // ④ 只是在没增删的情况下换了顺序
+  if (!added.length && !removed.length && oldItems.join('\u0000') !== newItems.join('\u0000')) {
+    out.push(`条目顺序有调整（${newItems.length} 条，内容相同）`);
+  }
   return out.join('\n');
 }
 
@@ -271,7 +327,7 @@ if (isMain) {
       console.error('[gen] ✗ 产物与 version.json 不一致（有人手改过产物，或改完 version.json 忘了 --write）');
       for (const d of r.drift) {
         console.error(`  · ${d.rel}` + (d.kind === 'missing' ? '（文件不存在）' : ''));
-        if (d.kind === 'differs') console.error(summarize(d.rel, d.have, d.want));
+        if (d.kind === 'differs') console.error(firstMismatch(d.have, d.want));
       }
       console.error('\n修复：用版本管理器保存一次，或跑 node tools/version-manager/gen.mjs --write');
       process.exit(1);

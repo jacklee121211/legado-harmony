@@ -273,6 +273,13 @@
             <label class="fld">版本号</label>
             <input type="text" id="ver" placeholder="3.2.0" />
           </div>
+          <div class="grow">
+            <label class="fld" style="display:flex;align-items:center;gap:8px">
+              <span>日期（更新日志卡片上显示）</span>
+              <button class="btn ghost" style="padding:2px 8px;font-size:11px" onclick="fillToday()">填今天</button>
+            </label>
+            <input type="text" id="dateBox" placeholder="2026-11-30" oninput="onDateInput(this.value)" />
+          </div>
           <div class="codeb" id="codeb">—</div>
         </div>
 
@@ -407,9 +414,10 @@
 <div class="toast" id="toast"><div class="t"><span id="toastTitle"></span></div><div id="toastBody"></div></div>
 
 <script>
-let S = null;                 // 服务端状态
+let S = null;                 // 服务端状态（公告页签用）
 let items = [];               // 正在编辑的条目
 let ver = '';                 // 正在编辑的版本号
+let dateVal = '';             // 正在编辑的日期（更新日志卡片上显示的 yyyy-MM-dd）
 let dirty = false;
 
 const $ = id => document.getElementById(id);
@@ -508,6 +516,8 @@ function renderTop() {
 /* ───────── 渲染：编辑器 ───────── */
 function renderEditor() {
   $('ver').value = ver;
+  // ⚠️ 日期框只在【用户还没自己改过】时回填，避免每敲一个字就被重置
+  if ($('dateBox').value !== dateVal) $('dateBox').value = dateVal;
   $('codeb').textContent = 'versionCode = ' + fmt(codeOf(ver));
   $('itemCount').textContent = items.length + ' 条';
   $('items').innerHTML = items.map((it, i) => `
@@ -571,6 +581,8 @@ function useHist(i) {
   if (!x) return;
   ver = String(x.version).replace(/^V/i, '');
   items = (x.items || []).slice();
+  // 载入历史版本时，日期也跟着换成那版的日期（否则会拿今天的日期去覆盖历史）
+  if (x.date) dateVal = String(x.date);
   dirty = true; renderEditor();
 }
 function appendHist(i) {
@@ -582,6 +594,14 @@ function appendHist(i) {
 
 /* ───────── 动作 ───────── */
 function setItem(i, v) { items[i] = v; dirty = true; refreshPreview(); }
+function onDateInput(v) { dateVal = String(v || '').trim(); dirty = true; refreshPreview(); }
+function fillToday() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  dateVal = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  $('dateBox').value = dateVal;
+  dirty = true; refreshPreview();
+}
 function addItem() {
   items.push(''); dirty = true; renderEditor();
   const els = document.querySelectorAll('.item input');
@@ -613,7 +633,10 @@ function loadLatest() {
 function payload() {
   return {
     version: ver,
-    date: (V && V.current && V.current.date) || '',
+    // ⚠️ 2026-11-30：date 必须用**输入框里的值**，不能回传 V.current.date。
+    //    原来回传旧值 ⇒ 服务端永远收到"旧日期" ⇒ 发版后日期一直停在上一版（用户实测发现）。
+    //    留空则交给服务端按语义决定（版本号变了就取今天）。
+    date: dateVal,
     items,
     history: (V && V.history) || [],
     currentOnly: (V && V.currentOnly) !== false,
@@ -626,6 +649,13 @@ async function refetch(pushHistory = false) {
     const c = V.current || {};
     ver = String(c.versionName || '').replace(/^V/i, '');
     items = (c.items || []).slice();
+    dateVal = String(c.date || '');
+  }
+  // 日期为空时给个默认（今天），让人一眼能看见"这一版是哪天发的"
+  if (!dateVal) {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    dateVal = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   }
   if (pushHistory) history.replaceState(null, '', location.pathname);
   renderTop(); renderEditor(); renderHistory();

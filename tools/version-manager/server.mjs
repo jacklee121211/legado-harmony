@@ -779,20 +779,45 @@ function lintVersion(doc, appNow) {
 
 /** 保存：写 version.json → 跑 gen.mjs --write → 回读校验 */
 async function saveVersion(payload, dryRun) {
+  const prevDoc = await readVersionDoc().catch(() => ({}));
+  const prevCurrent = prevDoc.current || {};
+  const today = new Date().toISOString().slice(0, 10);
+  const newVer = String(payload.version || '').trim().replace(/^V/i, '');
+
+  // ── 日期规则（2026-11-30 修用户实测问题：发版后日期不变）────────────────────
+  // 现象：改完版本号与条目点保存，版本号和日志都变了，但更新日志卡片上的日期
+  //       还是上一次的 2026-11-26。根因有两条，一起修：
+  //   ① UI 根本没有日期输入框，payload() 直接把旧的 V.current.date 回传
+  //      ⇒ 服务端永远收到"旧日期"，`if (!date)` 那个兜底永远不触发；
+  //   ② 服务端只在日期**为空**时才取今天，收到旧日期就原样写回。
+  // 新规则（三选一，按优先级）：
+  //   1. payload.date 显式给了值 → 用它（UI 现在有输入框 + 「填今天」按钮）；
+  //   2. 没给（undefined/null）→ 按语义自动：**版本号变了就取今天**，否则沿用旧日期；
+  //   3. 给了空串 '' → 也是"没给"，走第 2 条。
+  // ⚠️ 不要改成"每次保存都取今天"：那样只改一个错字也会把日期顶掉，历史就不可信了。
+  const hasExplicitDate = payload.date !== undefined && payload.date !== null && String(payload.date).trim() !== '';
+  let dateOut;
+  if (hasExplicitDate) {
+    dateOut = String(payload.date).trim();
+  } else if (newVer && prevCurrent.versionName && newVer !== String(prevCurrent.versionName)) {
+    dateOut = today;                       // 版本号变了 ⇒ 这是一次新版发布
+  } else {
+    dateOut = String(prevCurrent.date || '').trim() || today;
+  }
+
   const norm = {
     schema: 1,
-    note: (await readVersionDoc().catch(() => ({}))).note || '',
+    note: prevDoc.note || '',
     currentOnly: payload.currentOnly !== false,
     current: {
-      versionName: String(payload.version || '').trim().replace(/^V/i, ''),
+      versionName: newVer,
       versionCode: 0,
-      date: String(payload.date || '').trim(),
+      date: dateOut,
       items: (Array.isArray(payload.items) ? payload.items : []).map((s) => String(s).trim()).filter(Boolean),
     },
-    history: payload.history !== undefined ? payload.history : (await readVersionDoc().catch(() => ({}))).history || [],
+    history: payload.history !== undefined ? payload.history : (prevDoc.history || []),
   };
   norm.current.versionCode = codeOf(norm.current.versionName);
-  if (!norm.current.date) norm.current.date = new Date().toISOString().slice(0, 10);
 
   const appNow = await readApp();
   const warnings = lintVersion(norm, appNow);
@@ -806,14 +831,17 @@ async function saveVersion(payload, dryRun) {
 
   // 渲染预览（用同一个 gen.mjs）
   const gen = await loadGen();
-  const appText = await readFile(APP_JSON, 'utf8');
   const nextApp = gen.renderAppJson5(norm);
   const nextEts = gen.renderDataEts(norm);
-  const curApp = appText;
+  const curApp = await readFile(APP_JSON, 'utf8');
   const curEts = await readFile(DATA_ETS, 'utf8').catch(() => '');
   const changed = nextApp !== curApp || nextEts !== curEts;
-  const diff = (nextApp !== curApp ? gen.summarize(APP_JSON_REL, curApp, nextApp) : '')
-    + (nextEts !== curEts ? '\n' + gen.summarize(DATA_ETS_REL, curEts, nextEts) : '');
+  // ⚠️ 2026-11-30 修（用户实测反馈）：原来用逐行对比贴 diff，插入 1 条就让后面整片错位，
+  //    预览里出现 `L107 - ]` / `L108 + '11'` 这种无意义配对。
+  //    ⇒ 改成**语义化摘要**：版本号 / versionCode / 日期 / 条目增删，都是人能直接看懂的。
+  //    另外 app.json5 的版本信息也会体现在 versionName/versionCode 那两行里，无需单独贴。
+  // 与"当前已入库"的状态做语义化对比（复用上面读到的 prevCurrent，别再读一次文件）
+  const diff = gen.summarizeVersionChange(norm, prevCurrent);
 
   if (dryRun) {
     return { ok: true, dryRun: true, changed, warnings, diff: diff.trim(), output: changed ? '（dry-run：还没写任何文件）' : '（与现有产物逐字相同）' };
