@@ -14,12 +14,12 @@ export interface VersionEntry {
 }
 
 /** 读不到 bundle 信息时的兜底版本号（与 app.json5 同源） */
-export const APP_VERSION_FALLBACK: string = 'V3.2.2'
+export const APP_VERSION_FALLBACK: string = 'V3.2.3'
 
 /** 更新日志（默认只含**当前版本**一条；要放历史改 version.json 的 currentOnly=false） */
 export const VERSION_LOGS: VersionEntry[] = [
   {
-    version: 'V3.2.2',
+    version: 'V3.2.3',
     date: '2026-11-26',
     items: [
       'UI全面优化，引入鸿蒙7.0沉浸光感材质及特效，全新的动画机制',
@@ -102,6 +102,8 @@ export const VERSION_LOGS: VersionEntry[] = [
       '音频播放加进度条，视频可拖动进度、切换倍速、一键全屏',
       '修复换书后播放的还是上一本书媒体的问题',
       '折叠屏展开时，设置页可以调整书架一行显示几本',
+      '优化了所有机型的阅读逻辑',
+      '新增epub的资源文件外挂系统，优化epub阅读体验',
     ]
   },
 ]
