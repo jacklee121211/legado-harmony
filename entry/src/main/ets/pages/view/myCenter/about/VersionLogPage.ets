@@ -3,13 +3,15 @@ import UiMotion from '../../../../common/utils/UiMotion'
 import { ShelfColors } from '../../../../common/utils/NightMode'
 import { ThemeStorageKey } from '../../../../common/constants/Theme'
 import { ThemeItem } from '../../../../common/model/Theme'
-// ── 更新日志数据（2026-10-05 起**自动生成**）──────────────────────────────────
-// ⚠️ 内容不再手写：由 `scripts/sync-version.ps1` 从 **git 提交备注**生成
-//    （`.githooks/commit-msg` 钩子每次提交自动执行并 `git add` 进同一笔提交）。
-//    规范：提交首行必须以版本号开头（如 `V2.0.2 封面圆角对齐`），
-//    版本号与更新日志条目都从那里来；`AppScope/app.json5` 的
-//    versionName/versionCode 也由同一次生成同步（见 `VersionLogData.ets` 头注释）。
-//    同版本号的重复提交会合并条目，只保留最近 20 个版本。
+// ── 更新日志数据（2026-11-30 起由**版本管理器**生成）──────────────────────────
+// ⚠️ 内容不再手写，**也不来自 git 提交备注**：
+//    真源是 `tools/version-manager/data/version.json`，
+//    生成器是 `tools/version-manager/gen.mjs`（写产物），
+//    入口是双击 `tools/version-manager/打开版本管理器.cmd`（改完点「保存并提交」）。
+//    `.githooks/pre-commit` 只做看门人：产物与真源不一致就拒绝提交。
+//    `AppScope/app.json5` 的 versionName/versionCode 由同一次生成同步（见 VersionLogData.ets 头注释）。
+//    默认只展示**当前版本**一条（`currentOnly`），历史 36 个版本都在真源里，改一个开关即可放出。
+//    ⚠️ 旧注释曾写「只保留最近 20 个版本」/「由 commit-msg 钩子同步」——**都与实现不符，已更正**。
 import { VERSION_LOGS, VersionEntry } from './VersionLogData'
 
 @Component

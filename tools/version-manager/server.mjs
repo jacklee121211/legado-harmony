@@ -4,13 +4,17 @@
  * ============================================================================
  * 版本管理器（本地小服务 + 单页 UI）
  *
- * ★ 设计铁律：**不绕过钩子、不手写产物**
- *   本工具只做两件事：
- *     ① 读：git 提交历史 / AppScope/app.json5 / VersionLogData.ets
- *     ② 写：把你在界面上编辑好的内容落成一条**符合规范提交备注**的提交消息文件，
- *        然后调用 `git commit -F <文件>` —— 让 `.githooks/post-commit` 去跑
- *        `scripts/sync-version.ps1`，由它生成 app.json5 与 VersionLogData.ets。
- *   所以它和手敲 `git commit` 是**同一条通路**，产物永远一致。
+ * ★ 设计铁律：**产物只由本工具写，且只提交自己的三条路径**
+ *   两条完全独立的通路：
+ *     ① 版本 + 更新日志（2026-11-30 改造）：
+ *        真源 `tools/version-manager/data/version.json` →
+ *        `gen.mjs` 渲染 → `AppScope/app.json5` + `VersionLogData.ets` →
+ *        只 `git add` / `git commit -- <这 3 个路径>`。
+ *        **不再经过任何 git 钩子**（旧做法的缺陷见 legacy/README.md）。
+ *     ② 公告：只写 `GonggaoData.ets` 的生成块 + 图片 + 历史 JSON，独立提交。
+ *   ⚠️ 旧版本的本工具是「拼一条规范提交备注，让 post-commit 去生成产物」——
+ *      那条通路已于 2026-11-30 废弃，相关代码（/api/state · /api/preview · /api/apply）
+ *      已删除。不要再加回来：它会让钩子重新成为产物的第二个写入口。
  *
  * 启动： node tools/version-manager/server.mjs [--port 8791] [--no-open]
  * ============================================================================
@@ -27,7 +31,9 @@ const REPO = path.resolve(path.dirname(process.argv[1]), '..', '..');
 const APP_JSON = path.join(REPO, 'AppScope/app.json5');
 const DATA_ETS = path.join(REPO, 'entry/src/main/ets/pages/view/myCenter/about/VersionLogData.ets');
 const PUBLIC = path.join(REPO, 'tools/version-manager/public/index.html');
-const SINCE = '2026-10-01';   // 与 scripts/sync-version.ps1 的 -Since 保持一致
+// ⚠️ 2026-11-30 起 SINCE 不再用于版本解析（历史已在 version.json 里，且带 upstream 标记）。
+//    仍保留常量供公告历史/调试参考；不要在新增代码里依赖它做"上游/本地"判定。
+const SINCE = '2026-10-01';
 
 // ── 公告（2026-11-11 新增；与「版本+更新日志」**相互独立**）────────────────────
 //   · 数据只写 GONGGAO_ETS 里 GENERATED-BEGIN / GENERATED-END 之间的一段；
@@ -83,45 +89,15 @@ function git(args, opts = {}) {
   });
 }
 
-// ── 解析 git log（逐行对齐 scripts/sync-version.ps1 的语义）──────────────────
-const US = '\x1f';
-const RS = '\x1e';
-const RE_VER = /(\d+\.\d+\.\d+)/;
-const stripNum = (s) => s.replace(/^\s*\d+\s*[\.、\)]\s*/, '').trim();
-
+// ── versionCode 公式（与 gen.mjs 的 codeOf 必须一致）─────────────────────────
+// ⚠️ 单一通路：真正的生成公式在 `gen.mjs`。这里这份只用于**体检**（判"新版本是否降级"），
+//    两者必须同步改；`gen.mjs --check` 会在保存后回读校验，口径分叉会被它抓出来。
+//    ⚠️ 已删除 parseOne / stripNum / RE_VER / collectHistory —— 它们是旧通路
+//    「从 git 提交备注解析版本」的实现，2026-11-30 后无人调用（保留就是第二套口径）。
 function codeOf(ver) {
   const p = String(ver).replace(/^V/i, '').split('.').map(Number);
-  if (p.length < 3 || p.some((n) => !Number.isFinite(n))) return 0;
+  if (p.length !== 3 || p.some((n) => !Number.isFinite(n))) return 0;
   return p[0] * 1000000 + p[1] * 1000 + p[2];
-}
-
-function parseOne(subject, body) {
-  const m = RE_VER.exec(subject);
-  if (!m) return null;
-  const version = 'V' + m[1];
-  let rest = subject.slice(m.index + m.length).trim();
-
-  // 标题：版本号之后、第一个编号条目之前（旧格式）；没有编号则整段都是标题
-  let title = '';
-  const mm = /^(.*?)\s*(?=\d+\s*[\.、\)])/.exec(rest);
-  if (mm) {
-    const t = mm[1].trim();
-    if (t !== '') title = t;
-    rest = rest.slice(mm.length);
-  } else {
-    title = rest;
-    rest = '';
-  }
-
-  rest = rest.replace(/ \d+$/, '');           // 剥掉历史里的「末尾 AI 序号」
-  const items = [];
-  const pieces = (rest + ';' + body).split(/[;；\n\r]|\s+(?=\d+\s*[\.、\)]\s*\D)/);
-  for (const p of pieces) {
-    const t = stripNum(p);
-    if (t === '' || /^\d+$/.test(t)) continue;
-    if (!items.includes(t)) items.push(t);
-  }
-  return { version, title, items };
 }
 
 

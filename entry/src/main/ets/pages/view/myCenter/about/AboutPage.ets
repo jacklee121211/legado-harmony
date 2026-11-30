@@ -9,7 +9,8 @@ import { ThemeItem } from '../../../../common/model/Theme'
 import { bundleManager } from '@kit.AbilityKit'
 import type { common } from '@kit.AbilityKit'
 import { hilog } from '@kit.PerformanceAnalysisKit'
-// 版本兜底常量与更新日志同源（都由 `scripts/sync-version.ps1` 从 git 提交备注生成）
+// 版本兜底常量与更新日志同源（都由 `tools/version-manager/gen.mjs` 从
+// `tools/version-manager/data/version.json` 生成；2026-11-30 起不再经过 git 钩子）
 import { APP_VERSION_FALLBACK } from './VersionLogData'
 import AppGalleryUtil, { StorePage, CommentResult } from '../../../../common/utils/AppGalleryUtil'
 import RatingPromptDialog from './RatingPromptDialog'
@@ -78,7 +79,7 @@ export default struct AboutPage {
     // （@since 10）；BundleFlag.GET_BUNDLE_INFO_DEFAULT 即含 versionName/versionCode。
     // 同步接口在 aboutToAppear 一次性读取即可。
     // "检查更新"行与页脚显示的都是本字段，而它的权威源是 `AppScope/app.json5`
-    // ⇒ 与更新日志、与生成器同源（2026-10-05 起由 commit-msg 钩子同步）。
+    // ⇒ 与更新日志、与生成器同源（2026-11-30 起由版本管理器经 gen.mjs 生成）。
     try {
       const info = bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
