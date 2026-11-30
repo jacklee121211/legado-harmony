@@ -1539,7 +1539,8 @@ oAnimInitNode 配套） */
     } else if (this.normalReadMode >= 0) {
       const back: number = this.normalReadMode
       this.normalReadMode = -1
-      this.switchReadMode(back)
+      // 表单驱动（外屏→内屏）⇒ 绕过锚点，原地交接当前位置（2026-11-29）
+      this.switchReadMode(back, true)
       // ⚠️ 不再 return：下面还要收尾（收起残留弹窗），否则展开后目录页会浮在书架上
     }
     this.applyOuterReadMode()
@@ -11474,7 +11475,8 @@ oAnimInitNode 配套） */
     }
     const want: number = this.effectiveOuterReadMode()
     if (want !== this.readMode) {
-      this.switchReadMode(want)
+      // 表单驱动（内屏→外屏）⇒ 绕过锚点，原地交接当前位置（2026-11-29）
+      this.switchReadMode(want, true)
     }
   }
 
@@ -11988,13 +11990,15 @@ oAnimInitNode 配套） */
           'readMode slot -> expanded=%{public}s, load %{public}d (cur %{public}d)',
           String(expandedNow), m, this.readMode);
         if (m !== this.readMode && this.ttsState === 'stopped') {
-          this.switchReadMode(m);
+          // 表单驱动（折叠形态档切换）⇒ 绕过锚点，原地交接当前位置（2026-11-29）
+          this.switchReadMode(m, true);
         }
         return;
       }
     }
     if (!this.readModeOptions().includes(this.readMode)) {
-      this.switchReadMode(READ_MODE_FLIP_SLIDE);
+      // 表单驱动（档位合法性兜底）⇒ 绕过锚点（2026-11-29）
+      this.switchReadMode(READ_MODE_FLIP_SLIDE, true);
     }
   }
 
@@ -12008,7 +12012,25 @@ oAnimInitNode 配套） */
    *    由它 `startPlay(spine, domPos)` 让引擎翻到同一段。
    * ⇒ 来回切都在同一段上，不存在"切一次跳一章"。
    */
-  private switchReadMode(next: number): void {
+  /**
+   * 切换阅读方式（0=仿真 1=横滑 2=上下滚动）。
+   *
+   * ── 进度怎么做到"不丢" ──────────────────────────────────────────────────
+   * 三种方式共用一套坐标 `(spine, 块节点, 字符)`：
+   *  · 分页 → 滚动：把当前 `pageRange`（页首）交给滚动视图当初始位置；
+   *  · 滚动 → 分页：把滚动上报的 `(scrollSpine, scrollNode)` 交给 `requestLocate()`，
+   *    由它 `startPlay(spine, domPos)` 让引擎翻到同一段。
+   * ⇒ 来回切都在同一段上，不存在"切一次跳一章"。
+   *
+   * ── `keepCurrentPosition`（2026-11-29 用户问题"展开/折叠后进度变了"）────────
+   *   `false`（默认）= 用户主动点选 ⇒ 沿用书签锚点语义（没翻页前切档回到锚点进度）；
+   *   `true` = **表单驱动**的切档（折叠形态切换 / 内外屏切换 / 档位合法性兜底）
+   *   ⇒ **绕过锚点、原地交接当前位置**。锚点是"进页那一刻"的位置，用户在外屏
+   *   滚动/翻页后锚点早已过时（日志实锤：xt2 08:02:31 展开瞬间，目标被锚点
+   *   node=12 顶掉，用户实际读到 node=6 ⇒ 进度回跳）。形态变化不是用户操作，
+   *   "跟着软件状态走" ⇒ 位置必须原地保持。
+   */
+  private switchReadMode(next: number, keepCurrentPosition: boolean = false): void {
     if (next === this.readMode) {
       return;
     }
@@ -12052,7 +12074,11 @@ oAnimInitNode 配套） */
     const prevSelf: boolean = prev === READ_MODE_SCROLL || prev === READ_MODE_NONE;
     const nextSelf: boolean = next === READ_MODE_SCROLL || next === READ_MODE_NONE;
     // ★ 书签锚点（2026-10-31）：用户没主动翻页前，切档一律回到书签进度。
-    const useAnchor: boolean = this.anchorValid && this.anchorSpine >= 0;
+    //   ⚠️ 2026-11-29：表单驱动的切档（keepCurrentPosition=true）**绕过锚点**——
+    //   折叠/展开/内外屏切换不是用户操作，锚点（进页位置）早已过时，
+    //   覆盖当前位置 = 用户看到的"展开或折叠后进度变了"（xt2 日志实锤）。
+    const useAnchor: boolean = this.anchorValid && this.anchorSpine >= 0
+      && !keepCurrentPosition;
     if (useAnchor) {
       hilog.info(0x0000, 'testTag',
         'switchReadMode: use bookmark anchor spine=%{public}d node=%{public}d',

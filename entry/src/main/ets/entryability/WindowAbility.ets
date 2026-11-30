@@ -282,6 +282,107 @@ export class WindowAbility {
     this.setOrientationDirect(window.Orientation.UNSPECIFIED);
   }
 
+  // ── 全局方向切换（2026-11-29 用户问题B：展开形态书架页需要横竖屏开关）──────────
+  // 与 `ReaderPage3.rotateReaderTo` 同一验证语义（UNSPECIFIED 解锁 → 锁目标 →
+  // 轮询真实窗口 → 终态复核 600ms → 错向换位重试一次），但**不带阅读页的排版
+  // 重建回调** —— 书架/设置页布局自动跟随断点与 windowSizeTick，无需回调。
+  // 两条通路职责不同（阅读页=窗口+ReaderKit surface 重建；本方法=纯窗口翻转），
+  // 刻意不合并：阅读页那套与 rotatePollTimer/排版同步深度耦合，抽公共基类
+  // 的回归风险大于重复成本（见 docs §12.25）。
+  /** 全局切换进行中（一次只允许一路，防连点打架） */
+  private static orientBusy: boolean = false;
+  private static orientPollTimer: number = -1;
+  private static orientPollAttempt: number = 0;
+  private static orientSettleTimer: number = -1;
+  private static orientOnSettled: ((matched: boolean) => void) | null = null;
+
+  /**
+   * 全局横竖屏切换（书架等非阅读页用）。
+   * @param targetLandscape 目标方向；@param onSettled 可选收尾回调（matched=终态与意图一致）
+   */
+  static ensureOrientation(targetLandscape: boolean, onSettled?: (matched: boolean) => void): void {
+    if (WindowAbility.orientBusy) {
+      hilog.warn(0x0000, 'MYPROBE', 'ensureOrientation ignored (busy)');
+      return;
+    }
+    WindowAbility.orientBusy = true;
+    WindowAbility.orientOnSettled = onSettled !== undefined ? onSettled : null;
+    WindowAbility.orientPollAttempt = 0;
+    WindowAbility.orientAttempt(targetLandscape, false);
+  }
+
+  private static orientAttempt(targetLandscape: boolean, isRetry: boolean): void {
+    hilog.warn(0x0000, 'MYPROBE',
+      'ensureOrientation target=%{public}s retry=%{public}s', String(targetLandscape), String(isRetry));
+    const lockStep: Promise<void> = WindowAbility.getInstance().setOrientationDirect(
+      targetLandscape ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT);
+    const chain: Promise<void> = WindowAbility.getInstance()
+      .setOrientationDirect(window.Orientation.UNSPECIFIED)
+      .then((): Promise<void> => lockStep);
+    chain.then((): void => {
+      WindowAbility.orientPoll(targetLandscape, isRetry);
+    }).catch((e: Error): void => {
+      hilog.warn(0x0000, 'MYPROBE', 'ensureOrientation failed: %{public}s',
+        e instanceof Error ? e.message : String(e));
+      WindowAbility.orientFinish(false);
+    });
+  }
+
+  private static orientNowLandscape(): boolean {
+    const w: number = (AppStorage.get<number>('windowWidth') ?? 0) as number;
+    const h: number = (AppStorage.get<number>('windowHeight') ?? 0) as number;
+    return (w > 0 && h > 0) ? (w > h) : false;
+  }
+
+  private static orientPoll(targetLandscape: boolean, isRetry: boolean): void {
+    const now: boolean = WindowAbility.orientNowLandscape();
+    if (now === targetLandscape || WindowAbility.orientPollAttempt >= 12) {
+      const mismatched: boolean = now !== targetLandscape;
+      if (mismatched) {
+        hilog.warn(0x0000, 'MYPROBE',
+          'ensureOrientation flip MISMATCH: target=%{public}s now=%{public}s retry=%{public}s',
+          String(targetLandscape), String(now), String(isRetry));
+      }
+      if (!isRetry) {
+        if (WindowAbility.orientSettleTimer !== -1) {
+          clearTimeout(WindowAbility.orientSettleTimer);
+        }
+        WindowAbility.orientSettleTimer = setTimeout((): void => {
+          WindowAbility.orientSettleTimer = -1;
+          const stable: boolean = WindowAbility.orientNowLandscape();
+          if (stable !== targetLandscape) {
+            hilog.warn(0x0000, 'MYPROBE',
+              'ensureOrientation settle MISMATCH -> swap + retry (target=%{public}s stable=%{public}s)',
+              String(targetLandscape), String(stable));
+            WindowAbility.markOrientationSwapped();
+            WindowAbility.orientPollAttempt = 0;
+            WindowAbility.orientAttempt(targetLandscape, true);
+            return;
+          }
+          WindowAbility.orientFinish(true);
+        }, 600);
+      } else {
+        WindowAbility.orientFinish(!mismatched);
+      }
+      return;
+    }
+    WindowAbility.orientPollAttempt++;
+    WindowAbility.orientPollTimer = setTimeout((): void => {
+      WindowAbility.orientPollTimer = -1;
+      WindowAbility.orientPoll(targetLandscape, isRetry);
+    }, 100);
+  }
+
+  private static orientFinish(matched: boolean): void {
+    WindowAbility.orientBusy = false;
+    WindowAbility.orientPollAttempt = 0;
+    const cb: ((matched: boolean) => void) | null = WindowAbility.orientOnSettled;
+    WindowAbility.orientOnSettled = null;
+    if (cb !== null) {
+      cb(matched);
+    }
+  }
+
   /**
    * 直接设置窗口方向（2026-10-23 新增：阅读页内锁定方向 / 手动横竖屏切换用）。
    *

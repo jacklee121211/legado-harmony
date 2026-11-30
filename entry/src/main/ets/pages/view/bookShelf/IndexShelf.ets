@@ -1,5 +1,10 @@
 import AppRouter, { RouteName, BookManageRouteParam } from '../../../common/router/AppRouter'
 import BookBodyContent from './components/BookBodyContent'
+// ── 2026-11-29 书架横竖屏切换（用户问题B）────────────────────────────────────
+import { display } from '@kit.ArkUI'
+import { deviceInfo } from '@kit.BasicServicesKit'
+import FoldForm from '../../../common/utils/FoldForm'
+import { WindowAbility } from '../../../entryability/WindowAbility'
 import { FileHandler } from '../../../common/utils/FileHandler'
 import ImmersiveMaterialUtil, { MaterialColumnModifier } from '../../../common/utils/ImmersiveMaterialUtil'
 import { showMessage } from '../../../componets/common/promptShow'
@@ -405,6 +410,11 @@ export default struct IndexShelf {
   /** 顶部搜索/更多图标的 Q弹缩放值（2026-09-25，`runJellyClick` 自驱 `.scale()`） */
   @State searchScale: number = 1
   @State moreScale: number = 1
+  /** 横竖屏切换图标的 Q弹缩放值（与搜索/更多同款动效，2026-11-29） */
+  @State orientScale: number = 1
+  /** 窗口宽高（px，AppStorage 实时值）：方向切换按钮可见性与目标方向判定用 */
+  @StorageProp('windowWidth') winW: number = 0
+  @StorageProp('windowHeight') winH: number = 0
   /**
    * 书架搜索弹窗控制器（2026-09-22 从 `bindSheet` 改成 `@CustomDialog`）。
    *
@@ -646,6 +656,26 @@ export default struct IndexShelf {
    * 经 `BookBodyContent.trailingActions`（@BuilderParam）渲染在那一行的尾部空位；
    * `this` 绑定 IndexShelf（箭头函数闭包）⇒ 弹窗 / 菜单 / 动效状态全部还是本组件的。
    */
+  /**
+   * 书架方向切换按钮是否可见（2026-11-29 用户问题B）。
+   * 判据与阅读页横竖屏按钮**同源**（`FoldForm.hasOrientationButton` 单一通路）：
+   * 平板 / 2in1 恒显示；手机上仅"展开大屏"形态（三折叠 G 态 / PuraXMax 类）显示——
+   * 旧规则"手机不允许横竖屏"已不适用新适配（用户原话："三折叠全展开、puraXmax
+   * 都需要展开后的适应横竖屏"）。M 态双屏 / 单屏 / 外屏不显示（与阅读页一致）。
+   * 窗口 px→vp 用 `display.scaledDensity`（工程既有口径）。
+   */
+  private shelfOrientationToggleVisible(): boolean {
+    if (deviceInfo.deviceType !== 'phone') {
+      return true;
+    }
+    if (!(this.winW > 0 && this.winH > 0)) {
+      return false;
+    }
+    const d: display.Display = display.getDefaultDisplaySync();
+    const den: number = d.scaledDensity > 0 ? d.scaledDensity : 1;
+    return FoldForm.hasOrientationButton('phone', this.winW / den, this.winH / den);
+  }
+
   @Builder
   ShelfTopActions() {
     Row({ space: 16 }) {
@@ -697,6 +727,28 @@ export default struct IndexShelf {
           this.openSortPanel()
         })
         .clickEffect(UiMotion.CLICK)
+
+      // ── 横竖屏切换（2026-11-29 用户问题B）────────────────────────────────────
+      // 仅"按钮形态"（平板/2in1/三折叠G态/PuraXMax类展开）可见，判据见
+      // `shelfOrientationToggleVisible()`（与阅读页按钮同源）。
+      // 图标沿用阅读页同款 `sys.symbol.rectangle_portrait_rotate`；点击翻转
+      // **窗口方向**（目标取当前窗口宽高比的反面），走
+      // `WindowAbility.ensureOrientation` 全局验证通路（换位重试/终态复核内建）。
+      // 书架/设置页布局自动跟随断点，无需任何回调。
+      if (this.shelfOrientationToggleVisible()) {
+        SymbolGlyph($r('sys.symbol.rectangle_portrait_rotate'))
+          .fontSize(20)
+          .fontColor([this.trailingIconColor()])
+          .scale({ x: this.orientScale, y: this.orientScale })
+          .onClick(() => {
+            Haptics.tap();
+            runJellyClick((v: number) => {
+              this.orientScale = v
+            })
+            WindowAbility.ensureOrientation(!(this.winW > this.winH));
+          })
+          .clickEffect(UiMotion.CLICK)
+      }
 
       // ── 更多按钮（2026-09-25 换 SymbolGlyph；点击 Q弹缩放见 runJellyClick）────
       // 符号名 `more`（横向三点）同表查得；`more_fill` 也在表里（未用）。
