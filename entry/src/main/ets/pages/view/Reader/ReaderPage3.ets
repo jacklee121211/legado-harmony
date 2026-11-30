@@ -6856,8 +6856,13 @@ oAnimInitNode 配套） */
       //    跳过它们会让阅读器自身状态错乱（`writeWebSyncAnchors` 内部已有自己的空名守卫）。
       const bkName: string = this.bookData.bookName ?? ''
       if (bkName !== '') {
-        // 保存书籍数据。
-        PreferencesUtil.putSync(`BookCurrentData_${bkName}`, this.bookData)
+        // ⚠️ 2026-12-08 去掉了一处**重复写入**：旧实现在这里先
+        //   `putSync(\`BookCurrentData_${bkName}\`, this.bookData)`，
+        //   下面又会 `putSync(\`BookCurrentData_${writeName}\`, this.bookData)`。
+        //   书没改名时两个名字逐字相同 ⇒ 一次翻页 **两遍 putSync + 两遍 flush**
+        //   （`PreferencesUtil.putSync` 内部同步 `flush()`）。
+        //   下面那条是**唯一需要的**（`writeName` 已含改名对账，语义更全）⇒ 只留它。
+        //   回退：把这一行加回来即可（无副作用，只是多一次 IO）。
         // ★「最后阅读的书」标记 —— 桌面快捷方式「快速听书 / 快速阅读」据此定位目标书。
         //   为什么不用数据库的 `durChapterTime`：**当前阅读页从不写该字段**
         //   （本文件对 durChapterTime 的引用数为 0，只有旧阅读页 ReaderPage2 会写），
