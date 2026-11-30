@@ -12418,14 +12418,14 @@ oAnimInitNode 配套） */
     // ★ 进度内存透传同步（2026-11-06 审计补）：自绘档的**位置权威更新点**（不节流）。
     //   不挂进 persistScrollProgress 的原因与下方 publishContinueState 相同：
     //   那条链被 SCROLL_PERSIST_GAP_MS 节流，快速滚动时会记住旧位置。
-    //   domPos 口径与落盘一致（domPosFor(node, 0)），boot 侧 parseDomPos[0] 可还原节点号。
-    ReaderPosMemory.remember(this.bookData.bookName, spine, domPosFor(node, 0));
+    //   domPos 口径与落盘一致（domPosFor(node, char)），boot 侧 parseDomPos 可还原节点号+字符。
+    ReaderPosMemory.remember(this.bookData.bookName, spine, domPosFor(node, Math.max(0, startChar)));
     // 进度落盘（节流）：合成一个与 pageShow 同构的 `PageDataInfo`，
     // 这样"退出再进"用的还是同一条恢复链路（`resourceIndex` + `startDomPos`）。
     const now: number = Date.now();
     if (now - this.scrollPersistAt >= SCROLL_PERSIST_GAP_MS) {
       this.scrollPersistAt = now;
-      this.persistScrollProgress(spine, node);
+      this.persistScrollProgress(spine, node, startChar);
     }
     // 手动滚动 ⇒ 暂停自动跟随（与分页模式的 followSuspended 同一语义：
     // 用户自己翻走了就别把他拽回去；点浮条「回到朗读」立即解除）
@@ -12620,17 +12620,31 @@ oAnimInitNode 配套） */
     return (picked === null ? snap : picked) as readerCore.ReaderSetting;
   }
 
-  /** 把滚动位置写成与 `pageShow` 同构的 `PageDataInfo` 并落盘 */
-  private persistScrollProgress(spine: number, node: number): void {
+  /**
+   * 把滚动位置写成与 `pageShow` 同构的 `PageDataInfo` 并落盘。
+   *
+   * ⚠️ 2026-12-08 修：`startChar` **不再写死 0**。
+   *   旧实现 `pd.startDomPos = domPosFor(node, 0)`，把上报端明明有的 `startChar`
+   *   （`applySelfDrawnPos` 的形参，来自位置上报）丢掉 ⇒ 若退出/被杀时页首是
+   *   「上一页延续下来的半段」，恢复会落到**该段起点所在的那一页**，观感是
+   *   「退出重进退了一页」。同源机理在本文件 `switchReadMode` 的注释里已记过
+   *   （「只给段号时…显示的是上一页」）。这里与那条修法对齐。
+   *
+   * @param spine 正文号（ReaderKit resourceIndex）
+   * @param node  页首块节点号
+   * @param char  页首在节点内的字符偏移（0 = 该段起点；**不要传 undefined**）
+   */
+  private persistScrollProgress(spine: number, node: number, char: number): void {
     const name: string = this.bookData.bookName;
     if (name === undefined || name === null || name.length === 0) {
       return;
     }
     try {
+      const ch: number = Math.max(0, Math.floor(char));
       const pd = new readerCore.PageDataInfo('', '');
       pd.resourceIndex = spine;
-      pd.startDomPos = domPosFor(node, 0);
-      pd.endDomPos = domPosFor(node, 0);
+      pd.startDomPos = domPosFor(node, ch);
+      pd.endDomPos = domPosFor(node, ch);
       pd.pageOffset = 0;
       pd.pageHeaderContent = '';
       pd.pageFooterContent = '';
