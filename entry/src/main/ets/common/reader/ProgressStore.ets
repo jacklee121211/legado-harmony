@@ -152,11 +152,15 @@ export class ProgressStore {
    *
    * ⚠️ 只有**真正落盘 RDB 成功**时才镜像（见 `writeRdb` 的 then 分支），
    *   保证两份存储的写入节奏一致，不会出现"Preferences 比 RDB 新/旧"的分叉。
+   *
+   * ⚠️ 回调只传**书名**：镜像端（阅读页）需要的坐标已由它在写点上**同步**对齐进
+   *   `bookData.localBookDurChapterPos`（见 `ReaderPage3.syncLocalDurChapterPos`），
+   *   这里再传一遍等于给同一事实开第二个来源。
    */
-  private static prefsMirror: ((bookName: string, rec: ProgressRecord) => void) | null = null;
+  private static prefsMirror: ((bookName: string) => void) | null = null;
 
   /** 注入 Preferences 镜像回调（传 null 关闭镜像） */
-  static setPrefsMirror(fn: ((bookName: string, rec: ProgressRecord) => void) | null): void {
+  static setPrefsMirror(fn: ((bookName: string) => void) | null): void {
     ProgressStore.prefsMirror = fn;
   }
 
@@ -270,16 +274,24 @@ export class ProgressStore {
     if (dbRec === null) {
       return memRec;
     }
-    // ★ 谁新用谁。相等时取内存（内存是同一次会话里更新的，语义上更贴近"此刻"）
+    // ★ 谁新用谁（相等时取内存）。
+    //
+    // ⚠️ 诚实说明（2026-12-01 自查）：**磁盘记录的 `updatedAt` 恒为 0** ——
+    //   `books` 表没有"进度写入时刻"这一列，`readRdb()` 只能返回 0。
+    //   所以这条比较的**实际效果是"进程内只要有内存记录，就由内存胜出"**。
+    //
+    //   这样为什么是安全的（不是又一次"内存无条件优先"）：
+    //     · `save()` 是本类**唯一写口**，它在每次位置变化时**先写内存**（同步），
+    //       再按节流写 RDB（异步）⇒ **进程内内存永远不旧于磁盘**；
+    //     · 进程被杀/冷启动后内存为空 ⇒ 直接走 `dbRec`（`memRec === null` 分支）；
+    //     · 会让"内存变旧"的路径（删读过记录）走 `clear()`，内存一并失效。
+    //   ⇒ 与重构前 `ReaderPosMemory`（TTL 5 分钟 + 无条件优先、且 `clear()` 从不调用）
+    //     的本质区别在于：**写口唯一 + 每次变化都同步内存 + 有明确失效点**。
+    //
+    // 【待验证】若要支持"外部写入方（如将来恢复的跨端同步）写出比内存更新的值"，
+    //   需要给 `books` 加一列 `localPosAt` 并在此比较真实时间戳。
+    //   当前 `SyncConfig.pendingWebPos()` 恒返回 null（电脑→手机未启用），故尚无此需求。
     return memRec.updatedAt >= dbRec.updatedAt ? memRec : dbRec;
-  }
-
-  /**
-   * 只读内存（**不要用于恢复进书位置**，那是 `load()` 的职责）。
-   * 唯一正当用途：接续/跨端上报要"此刻进度"，不想触发一次 DB 查询。
-   */
-  static peekMem(bookName: string): ProgressRecord | null {
-    return ProgressStore.mem.get(bookName) ?? null;
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -302,13 +314,6 @@ export class ProgressStore {
     ProgressStore.spineTotal.delete(bookName);
   }
 
-  /** 全清（仅测试/诊断用） */
-  static clearAll(): void {
-    ProgressStore.mem.clear();
-    ProgressStore.lastWriteAt.clear();
-    ProgressStore.spineTotal.clear();
-  }
-
   // ══════════════════════════════════════════════════════════════════════════
   // 四、外部注入
   // ══════════════════════════════════════════════════════════════════════════
@@ -324,11 +329,6 @@ export class ProgressStore {
       return;
     }
     ProgressStore.spineTotal.set(bookName, Math.floor(total));
-  }
-
-  /** 内部诊断：当前缓存条目数（真机探针用） */
-  static memSize(): number {
-    return ProgressStore.mem.size;
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -418,7 +418,7 @@ export class ProgressStore {
         const mirror = ProgressStore.prefsMirror;
         if (mirror !== null) {
           try {
-            mirror(bookName, ProgressRecord.of(spine, node, char, Date.now()));
+            mirror(bookName);
           } catch (e) {
             hilog.warn(DOMAIN, TAG, 'prefsMirror failed book=%{public}s: %{public}s',
               bookName, e instanceof Error ? e.message : String(e));

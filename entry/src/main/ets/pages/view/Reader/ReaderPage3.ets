@@ -5356,6 +5356,17 @@ oAnimInitNode 配套） */
 
     const temp: ReaderRouteParam = this.initParam
     this.bookData = temp.bookData
+    // ★ 2026-12-01 进度重构（步骤 3 说明）：这一行**保留**，但它**不再是进度的主来源**。
+    //
+    // 它做什么：把 Preferences 里整本 `Books` 快照盖到路由传来的对象上 ——
+    //   除了进度，还带回 `durChapterIndex/durChapterTitle` 等"非精确"字段。
+    //
+    // 它与 `ProgressStore` 的关系（**不打架**，优先级已理清）：
+    //   · `startPlay` 恢复位置时先问 `ProgressStore.load(bookName)`（RDB 权威 + 内存）；
+    //   · **取不到**（新库/RDB 未就绪/该书从未记录）才回退 `bookData.localBookDurChapterPos`
+    //     —— 后者正是本行从 Preferences 读进来的那个 `PageDataInfo`。
+    // ⇒ 即"RDB 优先，Preferences 兜底"。保留本行也正好覆盖"回退到旧版本再升级回来"的过渡态。
+    // 回退：删除本行 ⇒ 老库/RDB 未就绪时可能丢精确位置（不推荐）。
     this.bookData = PreferencesUtil.getSync(`BookCurrentData_${this.bookData.bookName}`, this.bookData) as Books
     // 2026-10-31：DOC/DOCX 已取消支持（老书可能在书架里）——兜底：提示并停在原地。
     // 书架点击的正常入口已由 `UnsupportedDoc.show` 拦截；这里防"接续/快捷方式/外部入口"绕过。
@@ -5392,9 +5403,11 @@ oAnimInitNode 配套） */
     //   ⚠️ 为什么用闭包而不是让 ProgressStore 直接持 `Books`：`bookData` 是 `@State`，
     //      `aboutToAppear` 会整体替换它（本文件多处注释已记此坑），持引用会拿到空壳。
     //   回退：把本段删掉 / 传 null ⇒ 只写 RDB，不再镜像 Preferences。
-    ProgressStore.setPrefsMirror((bookName: string, rec: ProgressRecord): void => {
+    ProgressStore.setPrefsMirror((bookName: string): void => {
       if (bookName === this.bookData.bookName) {
-        this.mirrorPrefsProgress(rec.spine, rec.node, rec.char);
+        // 坐标已由写点同步对齐进 `bookData`（见 `syncLocalDurChapterPos`），
+        // 这里只需把 `bookData` 镜像进 Preferences。
+        this.mirrorPrefsProgress();
       }
     })
     // ★ 必须**在 bookData 就绪之后**才注册（详见上面那段注释）：
@@ -12483,6 +12496,13 @@ oAnimInitNode 配套） */
     //   ⚠️ 必须在这里写（而不是只在切档时写 `scrollInitChar`）：
     //     `scrollInitChar` 是"交给自绘层的输入"，滚动之后就不再有意义了。
     this.liveChar = Math.max(0, Math.floor(startChar));
+    // ★ 2026-12-01 自查修正（时序）：**先把坐标同步对齐进 `bookData`**，再做下面任何写库。
+    //   本方法后面有两条链会读 `bookData.localBookDurChapterPos`：
+    //     · `persistReadProgress()`（5s 节流写 RDB，经 `snapshotOf`）
+    //     · `ProgressStore.save()` → `writeRdb` → `.then` 镜像 Preferences
+    //   只要有一条先读到旧值，RDB/Preferences 就会被旧坐标覆盖（进程重启后仍退页）。
+    //   详见 `syncLocalDurChapterPos()` 的注释。
+    this.syncLocalDurChapterPos(spine, node, startChar);
     const range: PageRange = {
       spine: spine, startNode: node, startChar: Math.max(0, startChar),
       // endChar 兜底：上报方没给（<=0）时仍用「到段尾」的大值，避免页末段被误判出页
@@ -12512,6 +12532,8 @@ oAnimInitNode 配套） */
     //     · 下面那段 `persistScrollProgress`（自己再 putSync 一遍 Preferences）
     //   ⚠️ 节流节奏与原 `SCROLL_PERSIST_GAP_MS` 同值（ProgressStore 内部 PERSIST_GAP_MS=1200），
     //     所以"落盘频率"与重构前一致，不引入可感知行为变化。
+    // ⚠️ 坐标同步对齐已在方法开头做过（见 `syncLocalDurChapterPos` 调用处的注释），
+    //   这里只负责把同一份坐标交给 ProgressStore（内存 + RDB 节流写）。
     ProgressStore.save(this.bookData.bookName, spine, node, Math.max(0, startChar));
     // 手动滚动 ⇒ 暂停自动跟随（与分页模式的 followSuspended 同一语义：
     // 用户自己翻走了就别把他拽回去；点浮条「回到朗读」立即解除）
@@ -12710,19 +12732,47 @@ oAnimInitNode 配套） */
   }
 
   /**
-   * 把滚动位置写成与 `pageShow` 同构的 `PageDataInfo` 并落盘。
+   * **同步**把 `(spine,node,char)` 对齐进 `bookData.localBookDurChapterPos`。
    *
-   * ⚠️ 2026-12-08 修：`startChar` **不再写死 0**。
-   *   旧实现 `pd.startDomPos = domPosFor(node, 0)`，把上报端明明有的 `startChar`
-   *   （`applySelfDrawnPos` 的形参，来自位置上报）丢掉 ⇒ 若退出/被杀时页首是
-   *   「上一页延续下来的半段」，恢复会落到**该段起点所在的那一页**，观感是
-   *   「退出重进退了一页」。同源机理在本文件 `switchReadMode` 的注释里已记过
-   *   （「只给段号时…显示的是上一页」）。这里与那条修法对齐。
+   * ── 为什么必须同步（2026-12-01 自查发现并修复的时序缺陷）───────────────────
+   * `ProgressStore.writeRdb()` 是**异步**的（`executeSql` 返回 Promise），
+   * 它的 Preferences 镜像回调也在 `.then()` 里晚一拍才跑。
+   * 而 `aboutToDisappear()` 在 `persistFinalPosition()` 之后**同步**接着调
+   * `flushReadProgressThenNotifyShelf()` → `ReaderPorts.snapshotOf(book)`，
+   * 后者读的正是 `book.localBookDurChapterPos`。
    *
-   * @param spine 正文号（ReaderKit resourceIndex）
-   * @param node  页首块节点号
-   * @param char  页首在节点内的字符偏移（0 = 该段起点；**不要传 undefined**）
+   * 若不在写点同步对齐，时序会变成：
+   * ```
+   * ① ProgressStore.save(force)  → UPDATE localSpine = 新值   （异步1）
+   * ② snapshotOf() 读到【旧值】  → UPDATE localSpine = 旧值   （异步2）
+   * ③ 异步1、2 在同一连接上 FIFO ⇒ 旧值覆盖新值
+   * ```
+   * ⇒ RDB 最终留下旧值。进程内靠内存（`ProgressStore.mem`）救回，
+   * **但进程重启/被系统杀后内存没了，读 RDB 就是旧值 ⇒ 仍然退页**。
+   * 这正是本次重构要根治的病，不能自己又造一遍。
+   *
+   * ── 为什么用 `PageDataInfo` 而不是直接改字段 ────────────────────────────────
+   * `localBookDurChapterPos` 的类型是 ReaderKit 的 `readerCore.PageDataInfo`，
+   * `snapshotOf()` / `startPlay()` 都按它取 `resourceIndex` 与 `startDomPos`
+   * （`ReaderPorts.ets:81-82`）。构造方式与 `mirrorPrefsProgress` 完全一致。
    */
+  private syncLocalDurChapterPos(spine: number, node: number, char: number): void {
+    try {
+      const pd = new readerCore.PageDataInfo('', '');
+      pd.resourceIndex = spine;
+      pd.startDomPos = domPosFor(node, Math.max(0, Math.floor(char)));
+      pd.endDomPos = pd.startDomPos;
+      pd.pageOffset = 0;
+      pd.pageHeaderContent = '';
+      pd.pageFooterContent = '';
+      pd.state = readerCore.PageState.PAGE_ON_SHOW;
+      this.bookData.localBookDurChapterPos = pd;
+      this.bookData.totalChapterNum = this.CatalogList.totalCount();
+    } catch (e) {
+      hilog.warn(0x0000, 'testTag', 'syncLocalDurChapterPos failed');
+    }
+  }
+
   /**
    * **Preferences 兼容镜像**（2026-12-01 进度重构步骤 3 改造）。
    *
@@ -12735,26 +12785,21 @@ oAnimInitNode 配套） */
    * 由 `ProgressStore.setPrefsMirror(...)` 注入的回调调用（见 `aboutToAppear`），
    * 触发时机 = `ProgressStore` 每次**真正落盘 RDB 成功**之后 ⇒ 两份存储节奏一致。
    *
+   * ⚠️ 本方法**不再改** `bookData.localBookDurChapterPos`（2026-12-01 自查修正）：
+   *   它跑在异步 `.then()` 里，改 `@State` 既晚于 `snapshotOf()` 又可能落在页面销毁之后。
+   *   内存对齐改由写点同步调 `syncLocalDurChapterPos()` 完成（单一职责）。
+   *   ⇒ 因此本方法**不需要**坐标形参：`bookData` 里已是同步对齐好的最新坐标。
+   *
    * ⚠️ 仍同步写 `LastReadBookName` / `LastReadBookUrl`：桌面快捷方式与书架听书按钮
    *   靠它们定位"最后读的书"（`BooksDao.getLastReadBook()`），与进度镜像同一时机更新。
    */
-  private mirrorPrefsProgress(spine: number, node: number, char: number): void {
+  private mirrorPrefsProgress(): void {
     const name: string = this.bookData.bookName;
     if (name === undefined || name === null || name.length === 0) {
       return;
     }
+    // 页面已销毁 ⇒ 只写 Preferences，不再触碰任何页面状态（防写已销毁组件）
     try {
-      const ch: number = Math.max(0, Math.floor(char));
-      const pd = new readerCore.PageDataInfo('', '');
-      pd.resourceIndex = spine;
-      pd.startDomPos = domPosFor(node, ch);
-      pd.endDomPos = domPosFor(node, ch);
-      pd.pageOffset = 0;
-      pd.pageHeaderContent = '';
-      pd.pageFooterContent = '';
-      pd.state = readerCore.PageState.PAGE_ON_SHOW;
-      this.bookData.localBookDurChapterPos = pd;
-      this.bookData.totalChapterNum = this.CatalogList.totalCount();
       PreferencesUtil.putSync(`BookCurrentData_${name}`, this.bookData);
       PreferencesUtil.putSync('LastReadBookName', name);
       PreferencesUtil.putSync('LastReadBookUrl', this.bookData.bookUrl ?? '');
@@ -12802,6 +12847,11 @@ oAnimInitNode 配套） */
       if (pos.spine < 0) {
         return;
       }
+      // ★ 2026-12-01 自查修正（时序）：**先同步对齐** `bookData.localBookDurChapterPos`，
+      //   再 save。否则紧随其后的 `flushReadProgressThenNotifyShelf()` 经
+      //   `snapshotOf(book)` 读到旧坐标，会发出第二条 UPDATE 把刚写的新值覆盖掉
+      //   （详见 `syncLocalDurChapterPos()` 的注释）。
+      this.syncLocalDurChapterPos(pos.spine, pos.node, pos.char);
       // ★ 单一写口：force=true 绕过节流，RDB + Preferences 都由 ProgressStore 驱动
       ProgressStore.save(name, pos.spine, pos.node, pos.char, true);
       hilog.info(0x0000, 'testTag',
