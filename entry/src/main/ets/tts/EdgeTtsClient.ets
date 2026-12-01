@@ -375,6 +375,20 @@ async function synthViaHost(text: string, voice: string, rate: number,
   let turnEnded = false;
   let errMsg = '';
   let lastResponse = '';
+  /**
+   * 本次 `finish()` 是否由**超时**触发（2026-12-02 新增，纯诊断）。
+   *
+   * ── 为什么必须区分 ────────────────────────────────────────────────────────
+   * 旧实现在"30s 超时但已收到部分音频"时走的是**成功分支**，日志打
+   * `synth ok mp3=…`，与真正收到 `turn.end` 的成功**完全无法区分**
+   * （见下方 `finish()` 里 `mp3Len > 0` 分支）。
+   * 后果：这种被**截断**的音频（块尾语音被解码器丢掉残帧）在日志里看起来一切正常，
+   *   排查"听书偶尔少一段/卡一下"时会被彻底误导 —— 这是本次排查
+   *   「几秒垫片/静音」时唯一可信的锚点，必须先把它变成可区分的。
+   *
+   * ⚠️ 只改日志，不改任何行为：成功/失败判定、返回值、音频内容全部不变。
+   */
+  let timedOut = false;
 
   return new Promise<SynthResult>((resolve: (r: SynthResult) => void,
     reject: (e: Error) => void) => {
@@ -408,8 +422,17 @@ async function synthViaHost(text: string, voice: string, rate: number,
           off += mp3Parts[i].length;
         }
         const result: SynthResult = { mp3: mp3, words: words };
-        hilog.info(DOMAIN, TAG, 'synth ok mp3=%{public}dB words=%{public}d',
-          mp3Len, words.length);
+        // ⚠️ 2026-12-02：区分"正常收尾"与"超时截断"。
+        //   两者都走成功分支（行为不变），但日志必须可区分 —— 否则排查时
+        //   会把"被截断的块"当成正常块（见 `timedOut` 字段注释）。
+        if (timedOut) {
+          hilog.warn(DOMAIN, TAG,
+            'synth partial(timeout) mp3=%{public}dB words=%{public}d — 块尾可能被截断',
+            mp3Len, words.length);
+        } else {
+          hilog.info(DOMAIN, TAG, 'synth ok mp3=%{public}dB words=%{public}d',
+            mp3Len, words.length);
+        }
         resolve(result);
       } else {
         const reason = errMsg.length > 0
@@ -420,6 +443,8 @@ async function synthViaHost(text: string, voice: string, rate: number,
       }
     };
     const timeoutId = setTimeout(() => {
+      // 先打标记再 finish：finish() 里据此把日志打成 `synth partial(timeout)`
+      timedOut = true;
       errMsg = '合成超时';
       finish();
     }, TURN_TIMEOUT_MS);
