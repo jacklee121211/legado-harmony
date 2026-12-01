@@ -1124,9 +1124,16 @@ class BooksDao {
       return false;
     }
     try {
+      // ★ 2026-12-01 进度重构（步骤 7）：**必须同时清精确位置列**。
+      //   重构前这里只清 4 列（`durChapterTime/durChapterIndex/durChapterPos/durChapterTitle`），
+      //   而 `localSpine/localDomPos`（精确位置）与 `pdfPage` 是后加的 ⇒ 会被残留：
+      //     · 用户点「删除读过记录」后，再进书**仍恢复到旧精确位置**（删除形同虚设）；
+      //     · 书架听书按钮读 `localSpine` 也会续到旧位置。
+      //   现在一并归零（`localSpine = -1` 是"从未记录"的哨兵，与列默认值一致）。
       await DbUtil.executeSql(
         `UPDATE books SET durChapterTime = 0, durChapterIndex = 0, durChapterPos = 0,`
-          + ` durChapterTitle = '' WHERE id = ${Math.floor(id)}`)
+          + ` durChapterTitle = '', localSpine = -1, localDomPos = '', pdfPage = -1`
+          + ` WHERE id = ${Math.floor(id)}`)
       return true;
     } catch (e) {
       console.log('clearReadRecord, Error, ', JSON.stringify(e));

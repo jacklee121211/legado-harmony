@@ -6,6 +6,7 @@ import { readStatisticsDataList } from '../../../componets/myCenter/readStatisti
 import { readBookList } from '../../../componets/dataList/readBookList';
 import TitleContentDialog from '../../../componets/common/TitleContentDialog'
 import BooksDao from '../../../database/dao/BooksDao';
+import { ProgressStore } from '../../../common/reader/ProgressStore';
 import { Books } from '../../../database/entities/Books';
 import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil';
 import AppRouter, { ReadStatisticsRouteParam } from '../../../common/router/AppRouter';
@@ -252,6 +253,13 @@ export default struct readStatistics {
         const id = this.rawBooks[i].id ?? 0
         if (t === 0) {
           await BooksDao.clearReadRecord(id)
+          // ★ 2026-12-01 进度重构（步骤 7）：RDB 清了，**内存缓存也必须同步失效**，
+          //   否则同一进程内再进这本书仍会读到 `ProgressStore` 里的旧位置
+          //   （重构前 `ReaderPosMemory.clear()` 全仓 0 调用，正是这类"清了库没清缓存"的根源）。
+          const nm: string = this.rawBooks[i].bookName ?? ''
+          if (nm.length > 0) {
+            ProgressStore.clear(nm)
+          }
         } else {
           await BooksDao.clearFinishRecord(id)
         }
