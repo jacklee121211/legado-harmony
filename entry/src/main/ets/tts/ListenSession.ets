@@ -328,6 +328,10 @@ export class ListenSession {
    * 阅读页 `registerTtsCallbacks()` 里用它包住原来的实现（改动最小）。
    */
   static wrap(inner: TtsCallbacks): TtsCallbacks {
+    // 阅读页接管回调 ⇒ 位置由页面负责（它才是"用户看到的那一页"），引擎不落盘。
+    // 标志放在 TtsEngine 上：依赖方向是 ListenSession → TtsEngine（已存在），
+    // 反向 import 会成环。语义上也该归引擎："谁在托管我的回调"。
+    TtsEngine.setPageHostAttached(true);
     const out: TtsCallbacks = {
       onState: (s: TtsState): void => {
         inner.onState(s);
@@ -355,6 +359,8 @@ export class ListenSession {
    * 每个 ArkTS 形参都必须显式标注类型（工程规范）。
    */
   static headless(): TtsCallbacks {
+    // 阅读页已销毁 ⇒ 没有宿主，由 `TtsEngine` 自己落盘听书进度
+    TtsEngine.setPageHostAttached(false);
     const out: TtsCallbacks = {
       onState: (s: TtsState): void => {
         ListenSession.mirrorState(s);

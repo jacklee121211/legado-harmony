@@ -42,6 +42,10 @@ import { PcmPlayer, INTERRUPT_REBUILD_WHEN_STUCK } from './PcmPlayer';
 import { loadAppIconCover } from './SessionCover';
 import { PreferencesUtil } from '@pura/harmony-utils';
 import MySetConstants from '../common/constants/MySetConstants';
+// 2026-12-01 听书落盘：进度唯一写口（内存 + RDB 节流写 + Preferences 镜像）。
+// ⚠️ 依赖方向：`ProgressStore` → `DbUtil` / `ReaderProgressIo`，**不反向依赖 TtsEngine**，
+//   所以这里 import 不会造成循环。
+import { ProgressStore } from '../common/reader/ProgressStore';
 
 const DOMAIN = 0x0001;
 const TAG = 'TtsEngine';
@@ -1369,8 +1373,96 @@ export class TtsEngine {
     return `nodes=${nodes.length} maxNode=${maxNode}${flag}`;
   }
 
+  /**
+   * ══════════════════════════════════════════════════════════════════════════
+   * **是否有阅读页宿主**（2026-12-01 听书落盘新增）
+   * ══════════════════════════════════════════════════════════════════════════
+   * 语义：当前 TTS 回调链是否**直连着一个活着的 `ReaderPage3`**。
+   *   · `ListenSession.wrap(inner)`  —— 阅读页注册回调 ⇒ 有宿主，置 true
+   *   · `ListenSession.headless()`  —— 阅读页 `aboutToDisappear` 后接管 ⇒ 置 false
+   *   · 初始值 false —— 从书架直接开播（`ListenLauncher`）没有阅读页
+   *
+   * ── 为什么标志放在引擎、而不是 ListenSession ────────────────────────────────
+   * 依赖方向是 `ListenSession → TtsEngine`（`ListenSession.ets:34` 已 import 引擎）。
+   * 反向 import 会成环；语义上"谁在托管我的回调"本来就该归引擎。
+   */
+  private static pageHostAttached: boolean = false;
+
+  static setPageHostAttached(v: boolean): void {
+    TtsEngine.pageHostAttached = v;
+  }
+
+  static isPageHostAttached(): boolean {
+    return TtsEngine.pageHostAttached;
+  }
+
+  /**
+   * **听书进度落盘**（仅在没有阅读页宿主时生效）。
+   *
+   * ── 解决的用户问题 ────────────────────────────────────────────────────────
+   * 「书架点圆形按钮听书 → 暂停 → 不打开 App、自然杀后台 → 再进书」
+   *   重构前后都回到**开播之前**的位置 —— 因为整条听书链路**没有任何人**写进度
+   *   （`tts/` 目录曾有 0 处阅读进度落盘，只有下载缓存/偏好/音色目录）。
+   *
+   * ── 为什么不总是落盘 ──────────────────────────────────────────────────────
+   * 阅读页在场时，进度的语义是"**用户看到的那一页**"，而听书时用户可能手动滚走
+   * （`ReaderPage3` 的 `followSuspended`）。此时页面写的是用户位置；引擎若再写音频
+   * 位置就会覆盖它 ⇒ 用户下次进书被拽回音频处（回归）。
+   * ⇒ 判据 = `TtsEngine.pageHostAttached`。
+   *
+   * ── 为什么写 `ProgressStore` 而不是直接写库 ────────────────────────────────
+   * 进度只有一个写口（`ProgressStore`）：它负责内存缓存 + RDB 节流写 +
+   * Preferences 镜像（Q1=A）。这里直连写库会变成"第二个写者"，正是本次重构要消灭的。
+   *
+   * ── 书名用哪个 ────────────────────────────────────────────────────────────
+   * 用 `TtsEngine.bookTitle`（`start()` 传入的**原始书名**）—— 它来自
+   * `ListenLauncher.ets:101` 的 `book.bookName`，与阅读侧 `bookData.bookName` 同键。
+   * ⚠️ 不能用 `ListenSession.KEY_TITLE`（那是"显示名"，受「显示文件拓展名」开关影响，
+   *   会去掉后缀）⇒ 存到另一个键上，下次进书读不到（表现为"听书进度不生效"）。
+   *
+   * 回退：删掉 `markPlaying()` 里的 `persistListenProgress()` 调用，以及
+   *   `setState()` 里那两行 —— 立刻回到"听书不落盘"的旧行为，无其它副作用。
+   */
+  private static persistListenProgress(): void {
+    if (TtsEngine.pageHostAttached) {
+      return;   // 阅读页在 ⇒ 由页面负责（理由见上）
+    }
+    if (TtsEngine.playingSpine < 0 || TtsEngine.playingNode < 0) {
+      return;   // 还没定位到有效段
+    }
+    const name: string = TtsEngine.bookTitle ?? '';
+    if (name.length === 0) {
+      return;   // 会话身份缺失（异常路径），落盘会写到空名键上
+    }
+    ProgressStore.save(name, TtsEngine.playingSpine, TtsEngine.playingNode,
+      Math.max(0, TtsEngine.playingChar));
+  }
+
   static setCallbacks(cb: TtsCallbacks): void {
     TtsEngine.cb = cb;
+  }
+
+  /**
+   * ══════════════════════════════════════════════════════════════════════════
+   * **更新"正在播放的位置"（唯一入口）** —— 2026-12-01 听书落盘新增
+   * ══════════════════════════════════════════════════════════════════════════
+   * 为什么要收成一个方法：
+   *   原来 `playingSpine / playingNode / playingChar` 这三个字段在**3 处**各自赋值
+   *   （`:1955` 直接播放、`:2223` 段推进、`:3808` 歌词时间轴）。三处都要"顺手落盘"
+   *   的话就会变成三份重复逻辑；收成一处之后，落盘只需要挂在这里一次。
+   *
+   * ⚠️ 三个字段必须**同时**更新：只写其中一个是"半新半旧"的不一致状态，
+   *   落盘出去会是错坐标（例如 spine 已换章、node 还是上一章的）。
+   *
+   * @param spine 正文号（ReaderKit `resourceIndex`）
+   * @param node  块节点号（0 基，与阅读侧同一坐标系）
+   * @param char  节点内字符偏移
+   */
+  private static markPlaying(spine: number, node: number, char: number): void {
+    TtsEngine.playingSpine = spine;
+    TtsEngine.playingNode = node;
+    TtsEngine.playingChar = char;
+    TtsEngine.persistListenProgress();
   }
 
   /** 注册阅读器当前位置提供者（阅读页 pageShow 坐标），用于"从当前页播放/继续" */
@@ -1952,9 +2044,7 @@ export class TtsEngine {
     if (chunks !== null && target < chunks.length) {
       const c = chunks[target];
       TtsEngine.playingSegIndex = target;
-      TtsEngine.playingSpine = TtsEngine.chapterIndex;
-      TtsEngine.playingNode = c.nodeIndex;
-      TtsEngine.playingChar = c.charStart;
+      TtsEngine.markPlaying(TtsEngine.chapterIndex, c.nodeIndex, c.charStart);
       TtsEngine.cb?.onSegment(target, chunks.length, c.text);
     }
     TtsEngine.segTarget = target;
@@ -2220,9 +2310,7 @@ export class TtsEngine {
           continue;
         }
         TtsEngine.playingSegIndex = i;
-        TtsEngine.playingSpine = spineIndex;
-        TtsEngine.playingNode = chunks[i].nodeIndex;
-        TtsEngine.playingChar = chunks[i].charStart;
+        TtsEngine.markPlaying(spineIndex, chunks[i].nodeIndex, chunks[i].charStart);
         TtsEngine.cb?.onSegment(i, chunks.length, chunks[i].text);
         // 预取后续块的合成（网络 + 落盘）
         // T2 新路径：预取 2 → NET_PREFETCH_AHEAD(4) 块，加厚熄屏挂起期间的安全垫
@@ -3805,9 +3893,8 @@ export class TtsEngine {
             lastMark = m;
             lastCharInSentence = -1;
             // 句级位置：块内偏移 + 本句在块内的字符起点 → ReaderKit 的 (节点, 字符)
-            TtsEngine.playingSpine = TtsEngine.chapterIndex;
-            TtsEngine.playingNode = chunk.nodeIndex;
-            TtsEngine.playingChar = chunk.charStart + timeline[m].charStart;
+            TtsEngine.markPlaying(TtsEngine.chapterIndex, chunk.nodeIndex,
+              chunk.charStart + timeline[m].charStart);
             TtsEngine.cb?.onSegment(index, total, timeline[m].text);
             // 歌词滚动锚点：播控中心按 position 与 LRC 时间标签对齐 ⇒ **换行时**推送
             // （2026-09-24 由秒级节流改为换行推送：秒级推送在服务侧大面积
@@ -4260,6 +4347,16 @@ export class TtsEngine {
   }
 
   private static setState(s: TtsState): void {
+    // ★ 2026-12-01 听书落盘：**离开播放态**时补最后一笔。
+    //   为什么必须补：`markPlaying()` 只在"段推进"时落盘，而用户可能
+    //   「播到某句中途 → 暂停 → 杀后台」—— 那一句的起点虽然已是最近一次落盘值，
+    //   但如果暂停发生在**刚开播还没推进过任何段**（例如刚起播 1 秒就暂停），
+    //   `markPlaying` 可能还没跑过；这里用当前字段补一次，保证"听过的位置"不丢。
+    //   放在赋值 `state` 之前：`persistListenProgress()` 不依赖 state，但语义上
+    //   "停止前的位置"应该还是停止那一刻的位置。
+    if (s === 'paused' || s === 'stopped') {
+      TtsEngine.persistListenProgress();
+    }
     TtsEngine.state = s;
     // 任何进入暂停的路径都采集阅读器位置快照（resume 判断是否换页重锚的依据）
     if (s === 'paused' && TtsEngine.readerPosProvider !== null) {

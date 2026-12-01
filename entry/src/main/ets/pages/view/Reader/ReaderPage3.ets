@@ -8070,6 +8070,12 @@ oAnimInitNode 配套） */
     //   两者互不影响 —— 这是用户 2026-10-09 拍板的"乙"方案。
     //
     // 一键回退：`ListenSession.KEEP_PLAYING_ON_LEAVE_READER = false` ⇒ 回到上面旧行为。
+    // ★ 2026-12-01 听书落盘：**无条件**复位"阅读页宿主"标志。
+    //   为什么不能只在 `getState() !== 'stopped'` 分支里复位：
+    //   若用户离开阅读页时听书**已停**，那个分支不会执行 ⇒ 标志残留 true
+    //   ⇒ 之后从书架点圆形按钮开播时，引擎以为"还有阅读页在管"，**永远不会落盘**
+    //   （表现为"书架听书的进度还是不保存"）。这是本功能最容易漏的一个边界。
+    TtsEngine.setPageHostAttached(false);
     if (ListenSession.KEEP_PLAYING_ON_LEAVE_READER) {
       TtsEngine.clearReaderPositionProvider();
       // 仍在播才换 headless 回调；已停了就别覆盖（避免把"已停止"又镜像成 active）
