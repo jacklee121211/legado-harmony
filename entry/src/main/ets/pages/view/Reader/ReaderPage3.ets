@@ -7536,6 +7536,22 @@ oAnimInitNode 配套） */
         });
       this.avoidAreaCb = null;
     }
+    // ★ 2026-12-03（体检修复 #4）：注销折叠形态监听。
+    //   `registerFoldWatch()` 里 `display.on('foldStatusChange', this.foldStatusCb)` 是全进程
+    //   事件订阅，**不注销会随每次进书叠加一个闭包**，而该闭包持有整个阅读页实例
+    //   （含 CatalogList / 整章节点缓存）⇒ 开书次数越多，泄漏越大，且每次折叠会触发
+    //   一串"已销毁页面"的回调。
+    //   配对依据：SDK `@ohos.display.d.ts:264`
+    //   「function off(type: 'foldStatusChange', callback?: Callback<FoldStatus>): void;」
+    //   —— 必须传 callback 做精确注销（不传会把其它页面还活着的订阅一起摘掉）。
+    if (this.foldStatusCb !== null) {
+      try {
+        display.off('foldStatusChange', this.foldStatusCb);
+      } catch (e) {
+        hilog.warn(0x0000, 'testTag', 'off(foldStatusChange) failed: %{public}s', JSON.stringify(e));
+      }
+      this.foldStatusCb = null;
+    }
     // ★ 退出阅读页**不再重锁方向**（2026-11-29 用户问题1口径："跟着软件状态走"）──
     //   旧实现（2026-11-28）按设备默认强掰：phone→PORTRAIT / 其它→LANDSCAPE。
     //   实测这会把"阅读器里手动切成的横屏"在退出时掰回竖屏 ⇒ 再进书又是竖屏
@@ -11829,7 +11845,31 @@ oAnimInitNode 配套） */
     // （PDF 切档拦截已随 R3 删除）
     const prev: number = this.readMode;
     this.readMode = next;
-    this.saveReadMode(next);
+    // ★ 2026-12-03（体检修复 #3）：**听书强制切档不落盘**。
+    //
+    // ── 修的是什么 ────────────────────────────────────────────────────────────
+    // `enterListenMode()` 为了让朗读高亮与自绘层对齐，会走公共的 `switchReadMode(NONE)`。
+    // 旧实现无条件 `saveReadMode(next)` ⇒ 把"无动画"写进 `ReaderMode_<书名>`，
+    // 而"这只是一次程序化切档"的标记 `listenForcedFrom` 只存在于内存。
+    // 于是：用户以横滑档听书 → 带着播放返回书架（`ListenSession.KEEP_PLAYING_ON_LEAVE_READER=true`）
+    // → 页面销毁、`listenForcedFrom` 消失 → 听书在书架停止时没有任何页面能执行 exitListenMode
+    // → 再次进这本书就是"无动画"，且已落盘，退出重进依然是它。用户从未选过该档位。
+    // 进程在听书期间被杀同理。
+    //
+    // ── 判据为什么是 `listenForcedFrom` ──────────────────────────────────────
+    // 它只在 `enterListenMode()` 里被置为原档位、在 `exitListenMode()` 里清回 -1。
+    //   · `enterListenMode` 切档时 ≥0 ⇒ 跳过落盘（本次是程序行为，不是用户选择）；
+    //   · `exitListenMode` 先把标记清 -1 再切回原档 ⇒ **会**落盘，写回的就是用户原本的选择
+    //     （同值覆盖，无害），同时覆盖掉"若用户在听书中途改过档"的边界。
+    //   · 折叠/内外屏切换也走 `switchReadMode(back, true)`，但那时 `listenForcedFrom < 0`
+    //     ⇒ 照常落盘，`readModeSlotExpanded` 的"按形态档双记录"语义不受影响。
+    if (this.listenForcedFrom < 0) {
+      this.saveReadMode(next);
+    } else {
+      hilog.info(0x0000, 'testTag',
+        'switchReadMode %{public}d → %{public}d: listen-forced, skip persist',
+        prev, next);
+    }
     // 切档后立刻刷新"是否要吞掉系统侧滑返回"的标志（见 `ReaderSession.publishReadModeFlag` 注释）
     this.session.publishReadModeFlag(this.readMode === READ_MODE_NONE);
     hilog.info(0x0000, 'testTag', 'switchReadMode %{public}d → %{public}d', prev, next);
@@ -12062,6 +12102,18 @@ oAnimInitNode 配套） */
     try {
       this.foldHover = display.getFoldStatus() === display.FoldStatus.FOLD_STATUS_HALF_FOLDED;
     } catch (e) {
+    }
+    // ★ 2026-12-03（体检修复 #4）：**先注销旧的再注册**，保证"注册/注销"严格 1:1。
+    //   为什么需要：本方法由 `aboutToAppear` 调用，而折叠重建会**再跑一次 aboutToAppear**
+    //   （工程多处注释已记此现象）。若直接覆盖 `this.foldStatusCb`，旧回调的引用就丢了
+    //   ⇒ 之后再也无法 `off`，成为永久泄漏。
+    if (this.foldStatusCb !== null) {
+      try {
+        display.off('foldStatusChange', this.foldStatusCb);
+      } catch (e) {
+        // 注销失败不阻断注册
+      }
+      this.foldStatusCb = null;
     }
     this.foldStatusCb = (s: display.FoldStatus): void => {
       this.foldHover = s === display.FoldStatus.FOLD_STATUS_HALF_FOLDED;
