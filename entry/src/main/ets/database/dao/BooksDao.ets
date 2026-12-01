@@ -180,6 +180,9 @@ class BooksDao {
       // 缺列时 `localSpine = -1` ⇒ 调用方回退章号换算，与升级前行为一致（向后兼容）。
       await this.ensureColumn('localSpine', 'INTEGER NOT NULL DEFAULT -1')
       await this.ensureColumn('localDomPos', 'TEXT')
+      // 2026-12-01（Q2=B）：PDF 页码独立列 —— 不再与 TXT 的"目录号"共用 durChapterIndex。
+      // 缺列时默认 -1（= 非 PDF/未打开），与旧行为一致（旧代码从 durChapterIndex 读）。
+      await this.ensureColumn('pdfPage', 'INTEGER NOT NULL DEFAULT -1')
       await AppDatabaseUtil.existsTable(this.TABLE_NAME)
       return
     } catch (err) {
@@ -1186,7 +1189,8 @@ class BooksDao {
    * 故在此连同进度一起补写（传 0 表示本次拿不到，保留原值，不覆盖）。
    */
   async stampReadProgress(id: number, chapterIndex: number, chapterTitle: string,
-    totalChapterNum: number = 0, localSpine: number = -1, localDomPos: string = ''): Promise<void> {
+    totalChapterNum: number = 0, localSpine: number = -1, localDomPos: string = '',
+    pdfPage: number = -1): Promise<void> {
     if (id === undefined || id === null || id <= 0) {
       return;
     }
@@ -1205,14 +1209,19 @@ class BooksDao {
         const dp = (localDomPos ?? '').replace(/'/g, "''");
         posSql = `, localSpine = ${sp}, localDomPos = '${dp}'`;
       }
+      // ── PDF 页码列（2026-12-01 Q2=B）─────────────────────────────────────────
+      // `pdfPage < 0` = 本次不是 PDF 的调用 ⇒ **不覆盖**已有值（TXT 路径不碰它）。
+      // 语义隔离：PDF 的进度只写这一列，`durChapterIndex` 对 PDF 不再承载进度。
+      const pg = Math.floor(pdfPage);
+      const pdfSql = pg >= 0 ? `, pdfPage = ${pg}` : '';
       if (chapterTitle.length > 0) {
         await DbUtil.executeSql(
           `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx},`
-            + ` durChapterTitle = '${chapterTitle.replace(/'/g, "''")}'${totalSql}${posSql}`
+            + ` durChapterTitle = '${chapterTitle.replace(/'/g, "''")}'${totalSql}${posSql}${pdfSql}`
             + ` WHERE id = ${Math.floor(id)}`);
       } else {
         await DbUtil.executeSql(
-          `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx}${totalSql}${posSql}`
+          `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx}${totalSql}${posSql}${pdfSql}`
             + ` WHERE id = ${Math.floor(id)}`);
       }
     } catch (e) {

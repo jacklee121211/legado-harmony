@@ -208,8 +208,13 @@ export default struct PdfViewerPage {
     }
     const t0: number = Date.now();
     hilog.info(DOMAIN, TAG, 'open begin path=%{public}s', path);
-    // 接续落点优先（`bootPage >= 0`），否则按本书持久化进度（`durChapterIndex` 存的就是页码）
-    let startPage: number = this.bootPage >= 0 ? this.bootPage : (this.book.durChapterIndex ?? 0);
+    // 落点优先级：接续（bootPage）> **pdfPage 权威列** > durChapterIndex（老库兼容）
+    // ★ 2026-12-01（Q2=B）：`pdfPage` 是 PDF 页码的权威列。老库该列为 -1
+    //   （迁移 v5 会把老 PDF 行的 durChapterIndex 搬进 pdfPage）⇒ 这里再兜一层
+    //   `durChapterIndex`，保证"迁移没跑到 / 回退旧版本"时仍能恢复到原页码。
+    let startPage: number = this.bootPage >= 0 ? this.bootPage
+      : ((this.book.pdfPage ?? -1) >= 0 ? (this.book.pdfPage as number)
+        : (this.book.durChapterIndex ?? 0));
     if (startPage < 0) {
       startPage = 0;
     }
@@ -431,6 +436,17 @@ export default struct PdfViewerPage {
     // `BookContent` 的 `@StorageLink@Watch` 重查 —— 这里完全对齐。
     // 2026-11-03（Ⅴ-1）：PDF 阅读器也改走**同一个窄口**（`ReaderPorts.settleOnExit`：
     //   await 写库 → 再广播刷新），不再自己拼 `stampReadProgress + ShelfRefresh` 两行。
+    //
+    // ★ 2026-12-01（Q2=B）**PDF 页码语义隔离**：
+    //   `book.pdfPage` 是 PDF 进度的**权威列**（`ReaderPorts.snapshotOf` 投影 → `stampReadProgress`）。
+    //   同时 **仍保留** `durChapterIndex = 页码` / `totalChapterNum = 页数`：
+    //     · 阅读统计页的百分比是 `(durChapterIndex+1)/totalChapterNum`
+    //       （`readStatistics.ets:359` 等 3 处）—— 对 PDF 而言"页码/页数"恰好就是真实百分比；
+    //     · 若把 durChapterIndex 归零，PDF 的百分比会变成 **0%**（回归）。
+    //   ⇒ 隔离点是"**新增权威列、新代码只读它**"，而不是"清空旧列"。
+    //   `ListenLauncher` 侧对 PDF 有独立拦截（`ListenLauncher.ets:76-81` PDF 不支持听书），
+    //   不会用 `durChapterIndex` 去换算 spine，故无串台风险。
+    this.book.pdfPage = idx;
     const snap: ReaderBookSnapshot = ReaderPorts.snapshotOf(this.book);
     ReaderPorts.settleOnExit(snap, idx, this.pageTitle(idx), this.pageCount).catch((e: Error): void => {
       hilog.warn(DOMAIN, TAG, 'save progress failed %{public}s', e.message);

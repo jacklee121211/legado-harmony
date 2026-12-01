@@ -22,6 +22,7 @@ import { ColumnInfo, ColumnType } from '../types/ColumnInfo'
 import bookGroupsDao from '../dao/BookGroupsDao'
 import { DbMigrationStep, MIGRATION_TAG } from './SchemaVersion'
 import { migrateProgressPrefsToRdb } from './MigrationProgressV4'
+import { backfillPdfPage } from './MigrationPdfPageV5'
 
 /** `sqlite_master.name` 单列结果行（与 `BooksDao.ensureColumn` 的 ColumnNameRow 同写法） */
 interface IndexNameRow {
@@ -256,5 +257,15 @@ export const MIGRATION_STEPS: DbMigrationStep[] = [
     toVersion: 4,
     name: '进度真源迁移：Preferences BookCurrentData_ → RDB localSpine/localDomPos',
     run: migrateProgressPrefsToRdb
+  },
+  // v5（2026-12-01 进度重构 Q2=B）：PDF 页码独立列回填。
+  //   老库的 PDF 页码还留在 `durChapterIndex`（与 TXT 目录号混用），
+  //   本步骤把它搬进新列 `pdfPage`；**只写 pdfPage，不动 durChapterIndex**
+  //  （阅读统计百分比仍依赖后者，动了会造成 0% 回归）。
+  //   判据与幂等保证见 `MigrationPdfPageV5.ets` 文件头。
+  {
+    toVersion: 5,
+    name: 'PDF 页码列回填：durChapterIndex → pdfPage（仅 PDF 行）',
+    run: backfillPdfPage
   }
 ]

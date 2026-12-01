@@ -60,8 +60,10 @@ export interface DbMigrationStep {
  * v4（2026-12-01）：**进度真源迁移** —— 把老用户存在 Preferences 的
  *   `BookCurrentData_<书名>.localBookDurChapterPos` 搬进 RDB `books.localSpine/localDomPos`。
  *   重构后 RDB 这两列是进度权威真源，不迁移则老书进度全丢。幂等闸门见步骤注释。
+ * v5（2026-12-01，Q2=B）：**PDF 页码列回填** —— 老库 PDF 页码还在 `durChapterIndex`（与 TXT
+ *   目录号混用），搬进新列 `books.pdfPage`。只写 pdfPage、不动 durChapterIndex（统计百分比依赖它）。
  */
-export const CURRENT_SCHEMA_VERSION: number = 4
+export const CURRENT_SCHEMA_VERSION: number = 5
 
 /** 迁移日志统一前缀（排障用：`hdc hilog | findstr DB-MIGRATE`） */
 export const MIGRATION_TAG: string = 'DB-MIGRATE'

@@ -53,6 +53,11 @@ export interface ReaderBookSnapshot {
   localSpine?: number
   /** 精确位置 · domPos 字符串（与 `localBookDurChapterPos.startDomPos` 同构） */
   localDomPos?: string
+  /**
+   * PDF 当前页码（0 基；`-1` = 非 PDF / 本次不涉及 PDF）。
+   * 2026-12-01（Q2=B）新增：PDF 进度**只**走这一列，不再污染 `durChapterIndex`。
+   */
+  pdfPage?: number
 }
 
 export class ReaderPorts {
@@ -74,7 +79,9 @@ export class ReaderPorts {
         // 精确位置从内存里的 ReaderKit 结构投影成两个基础类型（2026-12-08）。
         // `localBookDurChapterPos` 为空 ⇒ spine = -1 ⇒ 落库时**不覆盖**已有列。
         localSpine: book.localBookDurChapterPos?.resourceIndex ?? -1,
-        localDomPos: book.localBookDurChapterPos?.startDomPos ?? ''
+        localDomPos: book.localBookDurChapterPos?.startDomPos ?? '',
+        // PDF 页码（Q2=B）：从 `book.pdfPage` 投影；`-1` = 本次不涉及 PDF ⇒ 落库时不覆盖。
+        pdfPage: book.pdfPage ?? -1
       }
       return snap
     }
@@ -110,7 +117,7 @@ export class ReaderPorts {
     }
     try {
       await BooksDao.stampReadProgress(snap.bookId, index, chapterTitle, totalChapterNum,
-        snap.localSpine ?? -1, snap.localDomPos ?? '')
+        snap.localSpine ?? -1, snap.localDomPos ?? '', snap.pdfPage ?? -1)
       return true
     } catch (e) {
       // 落库失败不得影响阅读

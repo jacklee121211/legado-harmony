@@ -167,6 +167,21 @@ export class Books {
   localSpine?: number = -1
   /** 精确阅读位置 · domPos 字符串（与 `localBookDurChapterPos.startDomPos` 同构） */
   localDomPos?: string
+  /**
+   * **PDF 当前页码**（0 基，`-1` = 非 PDF / 从未打开）。
+   *
+   * ── 为什么必须单独一列（Q2=B，2026-12-01）────────────────────────────────
+   * 重构前 PDF 把**页码写进 `durChapterIndex`**、把**总页数写进 `totalChapterNum`**
+   * （`PdfViewerPage.ets:212,435`），而 TXT 用这两列存"目录号 / 总章数" ——
+   * **同一列两种语义**。`ReaderPorts.ets:50-52` 自己就写着"不是同一个坐标系，别混用"。
+   * 危害：任何按"目录号"读 PDF 行的代码都会算错（例如 `ListenLauncher` 用
+   * `durChapterIndex` 换算 spine ⇒ 必然跳到错误的章）。
+   *
+   * ── 本列的口径 ────────────────────────────────────────────────────────────
+   * PDF 页面的进度**只**写这里（`durChapterIndex` 对 PDF 不再承载进度语义）。
+   * 迁移 v5 会把老 PDF 行的 `durChapterIndex`（当时存的是页码）搬进本列。
+   */
+  pdfPage?: number = -1
 }
 
 export class bookShelfImport {
