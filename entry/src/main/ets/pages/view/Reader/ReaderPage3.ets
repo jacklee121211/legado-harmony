@@ -1983,6 +1983,18 @@ oAnimInitNode 配套） */
       this.startSleepTicker();
     } else {
       this.stopSleepTicker();
+      // ★ 2026-12-01 进度重构（步骤 4）：**进后台强制落盘一次**。
+      //   进程可能随后被系统回收（`onBackground` 之后不一定有 `onDestroy` 的机会），
+      //   而 `save()` 有 1200ms 节流 ⇒ 不补这一笔，最后一段必丢。
+      //   ⚠️ 这里**不做**位置计算：位置由 `pageShow`/`applySelfDrawnPos` 持续写入内存，
+      //     本方法只负责"把内存里已有的那笔刷到磁盘"（单一职责，不引入第二套取值逻辑）。
+      try {
+        ProgressStore.flush(this.bookData.bookName);
+        hilog.info(0x0000, 'testTag', 'progress flushed on background: book=%{public}s',
+          this.bookData.bookName);
+      } catch (e) {
+        // 兜底失败不得影响前后台切换
+      }
     }
     this.syncInfoTicker();
   }
@@ -12747,25 +12759,27 @@ oAnimInitNode 配套） */
   }
 
   /**
-   * 退出阅读页前**补最后一笔精确位置**（2026-12-08 新增）。
+   * 退出阅读页前**补最后一笔精确位置**（2026-12-08 新增；2026-12-01 步骤 4 改为单一通路）。
    *
    * ── 补什么缺口 ──────────────────────────────────────────────────────────────
-   * `aboutToDisappear()` 原先只调 `flushReadProgressThenNotifyShelf()`，
-   * 而那条链**只写 RDB 的章号**（`BooksDao.stampReadProgress` 的
-   * `durChapterIndex`/`durChapterTime`），**完全不碰** Preferences 的
-   * `BookCurrentData_<书名>`（即 `localBookDurChapterPos` 这个精确坐标）。
-   * ⇒ 滚动档下"最后 1.2 秒（`SCROLL_PERSIST_GAP_MS`）内滚过的那段"退出后必丢。
+   * `ProgressStore.save()` 有 `PERSIST_GAP_MS`(1200ms) 节流 ⇒ 退出若正好落在节流窗口内，
+   * 最后一次位置**不会**落盘（真机实证：停在 `page=6/25 node=28` 退出，落盘却是段 23）。
+   * 这里用 `ProgressStore.save(..., force=true)` 强制写一笔，确保"退出重进回到同一页"。
    *
    * ── 取哪个位置当"最后一笔" ──────────────────────────────────────────────────
-   * 一律走 `currentPosition()`（全工程唯一的"此刻读到哪儿"出口，见
-   * `common/reader/ReaderProgressIo.ets`）：自绘档读实时 `scrollSpine/scrollNode`，
-   * 分页档读 `localBookDurChapterPos`。**不要**在这里直接读某一个字段 ——
-   * 那正是历史上"三套表示各读各的"踩过的坑。
+   * 一律走 `currentPosition()`（全工程唯一的"此刻读到哪儿"出口）：
+   *   自绘档读实时 `scrollSpine/scrollNode/liveChar`；分页档读 `localBookDurChapterPos`。
+   * **不要**在这里直接读某一个字段 —— 那正是历史上"三套表示各读各的"踩过的坑。
    *
-   * ── 为什么只改内存 + 落 Preferences，不当场写 RDB ────────────────────────────
-   * RDB 由紧随其后的 `flushReadProgressThenNotifyShelf()` 统一写（单一通路）。
-   * 这里把 `localBookDurChapterPos` 先对齐到最新，那个方法里
-   * `ReaderPorts.snapshotOf(book)` 就会带着正确坐标一起写库。
+   * ── 为什么不再自己 putSync Preferences ──────────────────────────────────────
+   * 步骤 3 起 Preferences 镜像由 `ProgressStore.prefsMirror` 统一负责（Q1=A）：
+   *   `save(force=true)` → RDB 落盘成功 → 自动镜像 Preferences。
+   * ⇒ 本方法只调一次 `save`，两条存储都由同一个写口驱动（单一通路）。
+   *
+   * ── 与 RDB 章号的关系 ──────────────────────────────────────────────────────
+   * 紧随其后的 `flushReadProgressThenNotifyShelf()` 仍写 RDB 的**章号/时间**（`snapshotOf`），
+   * 它读的 `localBookDurChapterPos` 在 `mirrorPrefsProgress` 里已被对齐到最新坐标
+   * ⇒ 章号与精确坐标同源，不打架。
    *
    * 回退：删掉 `aboutToDisappear()` 里对本方法的调用即可（无其它调用方）。
    */
@@ -12775,29 +12789,19 @@ oAnimInitNode 配套） */
       return;
     }
     try {
-      // ⚠️ 2026-12-01 进度重构（步骤 2）：`currentPosition` 增加 `scrollChar` 形参后，
-      //   这里必须把 `this.liveChar`（自绘档实时字符偏移）一起传进去 ——
-      //   否则退回旧行为（char 恒 0），"退书补最后一笔"又会写错 char。
+      // `currentPosition` 的 `scrollChar` 形参必须传 `this.liveChar`（真实字符偏移），
+      // 否则退回旧行为（char 恒 0），"退书补最后一笔"又会写错 char。
       const pos: ReaderPosition = currentPosition(this.selfDrawnModeOn(),
         this.scrollSpine, this.scrollNode, this.liveChar,
         this.bookData.localBookDurChapterPos, this.session.pageRange);
       if (pos.spine < 0) {
         return;
       }
-      // 对齐内存坐标：让随后 `snapshotOf()` 取到的是"退出这一刻"的值
-      const pd = new readerCore.PageDataInfo('', '');
-      pd.resourceIndex = pos.spine;
-      pd.startDomPos = domPosFor(pos.node, Math.max(0, pos.char));
-      pd.endDomPos = pd.startDomPos;
-      pd.pageOffset = 0;
-      pd.pageHeaderContent = '';
-      pd.pageFooterContent = '';
-      pd.state = readerCore.PageState.PAGE_ON_SHOW;
-      this.bookData.localBookDurChapterPos = pd;
-      PreferencesUtil.putSync(`BookCurrentData_${name}`, this.bookData);
+      // ★ 单一写口：force=true 绕过节流，RDB + Preferences 都由 ProgressStore 驱动
+      ProgressStore.save(name, pos.spine, pos.node, pos.char, true);
       hilog.info(0x0000, 'testTag',
-        'persistFinalPosition: spine=%{public}d domPos=%{public}s book=%{public}s',
-        pos.spine, pd.startDomPos, name);
+        'persistFinalPosition: spine=%{public}d node=%{public}d char=%{public}d book=%{public}s',
+        pos.spine, pos.node, pos.char, name);
     } catch (e) {
       // 退出路径上的兜底失败不得阻断返回
       hilog.warn(0x0000, 'testTag', 'persistFinalPosition failed: %{public}s',
