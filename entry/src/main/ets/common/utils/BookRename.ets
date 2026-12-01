@@ -43,8 +43,8 @@ import { Books } from '../../database/entities/Books'
 import { PreferencesUtil } from '@pura/harmony-utils'
 import { ReaderCustomBg } from './ReaderCustomBg'
 import { ReaderFontLib } from './ReaderFontLib'
-// 双端同步 v2 的键名统一在 SyncConfig 里定义（改名迁移 / 删书清理都必须覆盖它们）
-import { PHONE_POS_PREFIX, WEB_POS_PREFIX, WEB_SEEN_PREFIX } from './SyncConfig'
+// 2026-12-02：跨端同步（`SyncConfig`）已整体删除 ⇒ 不再 import 它的前缀常量，
+// 遗留键改为上面的字面量（见 `NAME_KEYED_PREF_PREFIXES` 处注释）。
 
 /** 改名结果（给 UI 直接用的文案） */
 export class RenameBookResult {
@@ -62,16 +62,19 @@ class BookRename {
   static readonly NAME_KEYED_PREF_PREFIXES: string[] = [
     'BookCurrentData_',   // 阅读进度      ReaderPage3.ets:2388,2896
     'ReaderSetting_',     // 阅读器个性化  ReaderPage3.ets:2393,2822,2907,5659
-    'WebSync_',           // v1 网页同步锚（只读兼容，双端同步 v2 起不再写）
-    'WebSyncSeen_',       // v1 手机侧水位（只读兼容）
+    // ── 跨端同步时代的**遗留键**（2026-12-02 该功能整体删除）──────────────────
+    // 为什么还留着：老版本装过的设备上这些键可能仍然存在。保留在迁移清单里，
+    // 改书名时会把它们一并跟着改名（不产生新数据，只是**顺手清理**，
+    // 避免旧键永久残留成"孤儿"）。新版本不会再写这些键。
+    'WebSync_',           // v1 网页同步锚
+    'WebSyncSeen_',       // v1 手机侧水位
+    'SyncPos_phone_',     // v2 手机位置槽
+    'SyncPos_web_',       // v2 网页位置槽（内含多台电脑各一条）
+    'SyncSeen_web_',      // v2 手机已消费水位
     ReaderCustomBg.KEY_PREFIX,  // 每书自定义背景 ReaderCustomBg.ets:156,438（'ReaderBg_'）
-    // ── 双端同步 v2（2026-10-05）：各端独立的槽 + 手机侧水位 ──────────────────
-    PHONE_POS_PREFIX,     // 手机位置槽    SyncConfig.ets
-    WEB_POS_PREFIX,       // 网页位置槽（内含多台电脑各一条）
-    WEB_SEEN_PREFIX,      // 手机已消费水位
     'BookToc_',           // 目录标题快照（M3 单源目录；值是 string[]，键后缀是书名）
-    'SyncLatest_',        // 中继站：最新写入的位置（值是 SyncPos）
-    'SyncSeq_'            // 中继站：全局序号计数器（值是 number）
+    'SyncLatest_',        // v2 中继站：最新写入的位置（遗留）
+    'SyncSeq_'            // v2 中继站：全局序号计数器（遗留）
   ]
 
   /**

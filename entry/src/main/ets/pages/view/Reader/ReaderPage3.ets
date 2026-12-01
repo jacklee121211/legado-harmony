@@ -12,7 +12,7 @@ import ContinueBookmarks from '../../../common/reader/ContinueBookmarks';
 import { bookParser, readerCore, ReadPageComponent } from '@kit.ReaderKit';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BusinessError, emitter, deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { ClickUtil, PreferencesUtil } from '@pura/harmony-utils';
 import { Books } from '../../../database/entities/Books';
@@ -39,8 +39,9 @@ import BasicDataSource from '../../../common/LazyIDataSource/BasicDataSource';
 import BrightnessUtil from '../../../common/utils/BrightnessUtil';
 import { TtsEngine, TtsState, TtsSegmentPos } from '../../../tts/TtsEngine';
 import BookmarksDao, { BookmarkRow } from '../../../database/dao/BookmarksDao';
-// 双端同步 v2（2026-10-05）：槽/水位/键名的唯一登记处（见 SyncConfig 头注释 + 设计文档）
-import syncConfig, { SyncPos, SYNC_V2_ENABLED, ratioToIndex, normEx, excerptKey } from '../../../common/utils/SyncConfig';import BooksDao from '../../../database/dao/BooksDao';
+// 2026-12-02：跨端同步（`SyncConfig`）及其摘录匹配工具（`TextAnchor`）均已删除。
+// 书签跳转走 `jumpToBookmark`（按目录标题定位），不依赖它们。
+import BooksDao from '../../../database/dao/BooksDao';
 // ── 新格式（PDF / DOCX / DOC）支持（2026-10-19）──────────────────────────────
 // 解析器：把原始 pdf/docx 变成 ReaderKit 能读的 epub；门禁：doc 只预览
 import { BookSourceResolver } from '../../../common/format/BookSourceResolver';
@@ -557,16 +558,11 @@ export default struct ReaderPage3 {
    * （曾试过 `onBackPressed` 拦截，会让黑屏时连手势返回都没了，**已撤回**）。
    */
   private disposed: boolean = false;
-  /** 进度同步 v1.1：toast 节流时间戳（2026-10-01） */
-  private webSyncToastAt: number = 0
-  /** 进度同步 v2.1：双锚写入节流时间戳（2.5s 内不重复取文本+写盘） */
-  private webSyncLastWriteAt: number = 0
-  /**
-   * 进度同步 v1.1 的 emitter 监听回调句柄（2026-10-05，审计 P1-4）。
-   * 存下来是为了在 `aboutToDisappear` 用**带回调的** `emitter.off(20261001, cb)` 精确解绑
-   * ——只注册不解绑会让闭包连同整个阅读页实例一起驻留（每次开书漏一个）。
-   */
-  private webSyncListenerCb: ((event: emitter.EventData) => void) | null = null
+  // 2026-12-02：跨端进度同步已整体删除（用户决定放弃该功能）。
+  //   随之删除的成员：`webSyncToastAt` / `webSyncLastWriteAt` / `webSyncListenerCb` /
+  //   `anchorNodeCount`（后者的唯一用途是算给网页的 posRatio）。
+  //   保留 `anchorNodeCacheSpine` / `anchorNodeCache` —— 它们服务**本地滑条的章内比例**，
+  //   与同步无关（`syncSliderPctFromPosition` 读它）。
   /**
    * 应用接续会话令牌（2026-11-06）：`aboutToAppear` 里 `openReaderSession` 领取，
    * `aboutToDisappear` 里凭它关闸 —— 折叠重建时旧页销毁晚于新页进入，
@@ -6091,8 +6087,7 @@ oAnimInitNode 配套） */
       // 为什么不只靠 `pageShow` 回写：首次 `pageShow` 可能早于目录 push 完成，
       // 那时 `totalCount()=0` 会直接 return ⇒ thumb 停在 0（用户反馈"第二次进来都是 0"）。
       this.syncSliderPctFromPosition();
-      this.checkWebSyncAnchor(resourceIndex || 0);   // 进度同步 v1（2026-10-01）：web 端锚点检查
-      this.registerWebSyncListener();                // v1.1：阅读中电脑翻章 → toast 知会
+      // 2026-12-02：`checkWebSyncAnchor()` / `registerWebSyncListener()` 已随跨端同步删除。
     } catch (err) {
       hilog.error(0x0000, 'testTag', `failed to startPlay, Code is ${err.code}, message is ${err.message}`);
       // ★★ 2026-10-09 用户反馈「有的书进入之后是黑屏」—— 根因与处理都在这里 ★★
@@ -6138,89 +6133,6 @@ oAnimInitNode 配套） */
    * 精度说明：v1 章节级（标题匹配）；页级需 domPos↔字符偏移换算（v2）。
    */
   /**
-   * 进度同步 v1.1（2026-10-01）：手机**正开着这本书**时，电脑翻章的即时知会。
-   * WifiBookServer 收到 web /sync 写锚点后同进程 emitter.emit(20261001)；
-   * 此处监听 → 匹配当前书名 → toast 知会（30s 节流，不打断阅读——
-   * 用户想跳转：重新打开本书走锚点弹窗，或直接用目录）。
-   * 页级/双向跳转的完整互通在 v2（domPos↔字符偏移换算）。
-   */
-  private registerWebSyncListener(): void {
-    try {
-      // ⚠️ 2026-10-05（审计 P1-4）：`emitter.on` 是**进程级**全局监听（SDK
-      // `@ohos.events.emitter.d.ts:31-35`「global event subscription and publishing
-      // capabilities **within a process**」），原来**只注册不解绑** ⇒ 每次开书都多一个
-      // 监听，闭包持有整个阅读页实例（含 CatalogList / anchorNodeCache 整章节点文本）
-      // ⇒ 内存与句柄随开书次数累积。
-      // 现在把回调存进字段，`aboutToDisappear` 里用 **带回调的 off** 精确解绑
-      // （`off(eventId)` 那种重载会把**其他**还活着的阅读页监听一起摘掉，
-      //  签名见 `@ohos.events.emitter.d.ts:182 off(eventId: number, callback: Callback<EventData>)`）。
-      if (this.webSyncListenerCb !== null) {
-        return
-      }
-      const ev: emitter.InnerEvent = { eventId: 20261001 }
-      const cb = (event: emitter.EventData): void => {
-        try {
-          if (this.disposed) {
-            return
-          }
-          const p = (event.data ?? {}) as Record<string, string>
-          if (p === null || p === undefined) {
-            return
-          }
-          const name: string = p['name'] ?? ''
-          const title: string = p['title'] ?? ''
-          if (name === '' || name !== (this.bookData?.bookName ?? '')) {
-            return
-          }
-          // v2：先过"值不值得提示"的判定（水位 + 同章阈值都在 SyncConfig 里）——
-          // 电脑只是同章内挪了不到一页 ⇒ 这里直接返回（顺带推进水位），不打扰阅读。
-          if (SYNC_V2_ENABLED) {
-            const ownTitle: string = this.bookData?.durChapterTitle ?? ''
-            const node: number = this.session.pageRange?.startNode ?? 0
-            const ownRatio: number = this.anchorNodeCount > 0 ? node / this.anchorNodeCount : -1
-            if (syncConfig.pendingWebPos(name, ownTitle, ownRatio) === null) {
-              return
-            }
-          }
-          const now: number = Date.now()
-          if (now - this.webSyncToastAt < 30000) {
-            return
-          }
-          this.webSyncToastAt = now
-          this.getUIContext().getPromptAction().showToast({
-            message: `电脑读到了「${title.slice(0, 16)}」章`
-          })
-        } catch (e) {
-          hilog.error(0x0000, 'testTag', `webSync listener failed: ${(e as Error).message}`)
-        }
-      }
-      this.webSyncListenerCb = cb
-      emitter.on(ev, cb)
-    } catch (err) {
-      hilog.error(0x0000, 'testTag', `webSync listener setup failed: ${(err as Error).message}`)
-    }
-  }
-
-  /** 解绑同步监听（`aboutToDisappear` 调用；必须用带回调的 off，见 registerWebSyncListener 注释） */
-  private unregisterWebSyncListener(): void {
-    if (this.webSyncListenerCb === null) {
-      return
-    }
-    try {
-      emitter.off(20261001, this.webSyncListenerCb)
-    } catch (err) {
-      hilog.error(0x0000, 'testTag', `webSync listener off failed: ${(err as Error).message}`)
-    }
-    this.webSyncListenerCb = null
-  }
-
-  /**
-   * 双锚提取（进度同步 v2）：按 pageRange 取「页首行 / 页末行」各约 40 字摘录。
-   * 文本来源与 currentPageFirstLine 同款两级：TtsEngine.currentNodeTexts()
-   * （朗读中且同章）→ previewNodeTexts 旁路（默读）。摘录做空白规整，
-   * 与 web 端 normEx 同口径 ⇒ 两端可互查定位。
-   */
-  /**
    * v3.21 优化：节点文本**按章缓存**（`anchorNodeCache`）——默读时旧实现每次翻页
    * 都走 previewNodeTexts 旁路重解析整章（重且异步竞态：连续翻页时旧请求后返回
    * 覆盖新锚 ⇒ 锚停留在很早的位置，用户实测"总出现第三章"）。现在同章翻页
@@ -6228,44 +6140,43 @@ oAnimInitNode 配套） */
    */
   private anchorNodeCacheSpine: number = -1
   private anchorNodeCache: string[] | null = null
-  /**
-   * 本章块节点总数（双端同步 v2 用）：与 `pageRange.startNode` 一起算 **章内位置比例 posRatio**
-   * ⇒ 跨端定位时文本锚匹配不到，还能按比例落到大致同一位置（设计文档 §3 R4）。
-   */
-  private anchorNodeCount: number = 0
 
-  private async webSyncAnchors(): Promise<string[]> {
+  /**
+   * 确保"本章块节点文本数组"已缓存（2026-12-02 从 `webSyncAnchors()` 缩出来的）。
+   *
+   * ── 为什么保留 ────────────────────────────────────────────────────────────
+   * 全书的进度滑条要显示**章内比例**（`syncSliderPctFromPosition` 读 `anchorNodeCache`，
+   * 见其注释："节点总数取本方法顺手缓存的，同章翻页零开销"）。
+   * 这段缓存与"跨端同步"无关，是**本地滑条**的依赖 ⇒ 删同步时必须留下。
+   *
+   * ── 做了什么 / 不做什么 ───────────────────────────────────────────────────
+   * 只负责：同章复用缓存、跨章重建（`previewNodeTexts` 旁路，~6ms/章）。
+   * **不再**产出摘录（topEx/botEx）与 `posRatio` —— 那些是给网页端同步用的，
+   * 已随功能删除。缓存建好后由滑条直接用。
+   *
+   * ⚠️ 失败/空章静默返回：滑条届时退化为"按章计"，不得影响阅读主流程。
+   */
+  private async ensureAnchorNodeCache(): Promise<void> {
     const r = this.session.pageRange
     if (r === null || r.startNode < 0) {
-      return ['', '']
+      return
+    }
+    // 同章已缓存 ⇒ 零开销早退（翻页高频路径）
+    if (this.anchorNodeCacheSpine === r.spine && this.anchorNodeCache !== null) {
+      return
     }
     try {
       let nodes = TtsEngine.currentNodeTexts()
       if (nodes === null || TtsEngine.currentChapter() !== r.spine) {
-        if (this.anchorNodeCacheSpine === r.spine && this.anchorNodeCache !== null) {
-          nodes = this.anchorNodeCache
-        } else {
-          nodes = await TtsEngine.previewNodeTexts(this.BookHandler ?? null, r.spine)
-          this.anchorNodeCacheSpine = r.spine
-          this.anchorNodeCache = nodes
-        }
+        nodes = await TtsEngine.previewNodeTexts(this.BookHandler ?? null, r.spine)
       }
       if (nodes === null || nodes.length === 0) {
-        return ['', '']
+        return
       }
-      // v2：记下本章节点总数（算 posRatio 用；两端都用"比例"而不是各自的索引）
-      this.anchorNodeCount = nodes.length
-      // 摘录长度 40，与网页端 `pageAnchors()`（`top.slice(0,40)`）对齐；
-      // v2 规定"规整化"口径两端一致 = 去**全部**空白（web 端 `normEx` 同款），
-      // 手机这里保留单空格仅用于**显示**，匹配时统一走 `SyncConfig.normEx`。
-      const norm = (s: string): string => s.replace(new RegExp('\\s{1,}', 'g'), ' ').trim()
-      const startNode: string = nodes[Math.min(r.startNode, nodes.length - 1)] ?? ''
-      const endNode: string = nodes[Math.min(r.endNode, nodes.length - 1)] ?? ''
-      const topRaw = startNode.slice(r.startChar, r.startChar + 40)
-      const botRaw = endNode.slice(Math.max(0, r.endChar - 40), r.endChar + 2)
-      return [norm(topRaw), norm(botRaw)]
+      this.anchorNodeCacheSpine = r.spine
+      this.anchorNodeCache = nodes
     } catch (e) {
-      return ['', '']
+      // 取不到就算了：滑条退化为"按章计"，绝不影响阅读
     }
   }
 
@@ -6273,84 +6184,6 @@ oAnimInitNode 配套） */
   //   （连"为什么只发布标题 / 为什么交给服务端算偏移"注释一起搬）。
   //   唯一结构性变化：原来方法内部自己循环 `this.CatalogList` 取标题，现在由**调用点**在
   //   同一时刻建好数组传入（取数时机与内容逐项一致，`totalCount()` 早退口径改由数组长度判定）。
-
-  /**
-   * pageShow 挂点：把手机当前位置写进**手机自己的位置槽**（v2 双端同步，见 SyncConfig）。
-   * v3.21 两点加固：
-   * ① **2.5s 节流**——pageShow 高频触发，旧实现每页都异步取文本+写盘（重且竞态）；
-   * ② **ts 单调**——slot.ts 取 max(now, 存量 ts)：即使竞态让旧请求后落盘，
-   *    也不会把时间戳拉回去（旧锚永远赢不了新锚的 seen 比对）。
-   */
-  private writeWebSyncAnchors(): void {
-    const now: number = Date.now()
-    if (now - this.webSyncLastWriteAt < 2500) {
-      return
-    }
-    this.webSyncLastWriteAt = now
-    this.webSyncAnchors().then((a: string[]): void => {
-      try {
-        if (a[0] === '' && a[1] === '') {
-          return
-        }
-        const name: string = this.bookData?.bookName ?? ''
-        if (name === '') {
-          return
-        }
-        // ── 双端同步 v2（2026-10-05）：写**手机自己的槽**，不再与电脑共用键 ──────────
-        // v1 的 `WebSync_<书名>` 是"一槽两用"：手机写、电脑也写 ⇒ 谁后写谁赢、
-        // 对方的待消费提示被顶掉（审计 H1）。v2 各写各的槽：
-        //   `SyncPos_phone_<书名>`（本方法） / `SyncPos_web_<书名>`（服务端代网页写）
-        const chCount: number = this.CatalogList.totalCount()
-        const chIndex: number = this.bookData.durChapterIndex ?? 0
-        const nodeCount: number = this.anchorNodeCount
-        // ts 单调（v2 单写者也要）：`webSyncAnchors()` 是异步的，连续翻页时**旧请求可能后返回**，
-        // 若直接写 `Date.now()`，槽的 ts 会回退 ⇒ 网页侧的"已消费水位"（记的是较新的 ts）
-        // 会把随后真正的更新误判为"已消费"而不提示。
-        const prevTs: number = syncConfig.readPhonePos(name).ts
-        const pos: SyncPos = {
-          v: 2,
-          // 序号由 `syncConfig.writePhonePos` → `stamp()` 统一分配（手机进程全局单调）
-          seq: 0,
-          chTitle: this.bookData.durChapterTitle ?? '',
-          chIndex: chIndex,
-          chCount: chCount,
-          ratio: chCount > 0 ? chIndex / chCount : -1,
-          topEx: a[0],
-          botEx: a[1],
-          posRatio: nodeCount > 0 ? (this.session.pageRange?.startNode ?? 0) / nodeCount : -1,
-          ts: Math.max(Date.now(), prevTs),
-          writer: 'phone'
-        }
-        if (SYNC_V2_ENABLED) {
-          syncConfig.writePhonePos(name, pos)
-        } else {
-          // 回退路径（开关关闭）：保持 v1 行为不变，便于一键比较/回退
-          let ts: number = pos.ts
-          try {
-            const prevRaw = PreferencesUtil.getSync(`WebSync_${name}`, '') as string
-            if (prevRaw !== '' && prevRaw !== null) {
-              const prev = JSON.parse(prevRaw) as Record<string, number | string>
-              ts = Math.max(ts, Number(prev['ts'] ?? 0))
-            }
-          } catch (e) {
-            // 存量读不到就用 now
-          }
-          const payload: Record<string, number | string> = {
-            'topEx': a[0],
-            'botEx': a[1],
-            'title': pos.chTitle,
-            'chapterIndex': chIndex,
-            'ts': ts,
-            'src': 'phone'
-          }
-          PreferencesUtil.putSync(`WebSync_${name}`, JSON.stringify(payload))
-          PreferencesUtil.putSync(`WebSyncSeen_${name}`, ts)
-        }
-      } catch (e) {
-        hilog.error(0x0000, 'testTag', `webSync anchor write failed: ${(e as Error).message}`)
-      }
-    })
-  }
 
   /**
    * 按章节标题在目录里找**目录下标**（数字优先："第N章"；标题互含兜底）。
@@ -6397,223 +6230,16 @@ oAnimInitNode 配套） */
     return -1
   }
 
-  /**
-   * 摘录 → 引擎位置（node/char）：在目标章块节点文本中做规整化子串匹配，
-   * 命中后经 domPosFor 还原引擎 domPos ⇒ startPlay 精确落位（行级）。
-   * 章定位：数字优先（"第N章"），标题互含兜底。
-   *
-   * ⚠️ 2026-10-05 修（审计 H4）：这里原先把**目录下标**直接当 **spine 号**用
-   * （`spine = i` → `previewNodeTexts(spine)` / `startPlay(spine, …)`）。官方文档
-   * 原文（documentId `API参考/Reader_Kit_阅读服务/ArkTS_API/bookParser_书籍解析能力/reader-book-parser`）：
-   *   「CatalogItem 对应一个目录节点，而 SpineItem 对应一个内容资源文件，**两者并不总是一一对应的**」
-   * ⇒ epub/多级目录书会跳到错误的章。现改为与 `jumpToCatalogItem`（`:6301`）、
-   *   `jumpToBookmark`（`:6341`）同款的 `getResourceItemByCatalog(item).index` 换算。
-   */
-  private async anchorJump(excerpt: string, title: string, ratio: number = -1,
-    posRatio: number = -1): Promise<void> {
-    // 匹配键 12 → **20 字**（2026-10-05 收紧：键太短时重复句子会命中错处；显示仍用短摘录）
-    const key = excerptKey(excerpt, 20)
-    const total: number = this.CatalogList.totalCount()
-    // ① 章定位：标题匹配优先（数字优先 + 前 8 字互含）
-    let catalogIdx: number = this.catalogIndexByTitle(title)
-    // ② 章定位兜底：跨端比例（两端切分不同，索引不可用，比例可换算）
-    if (catalogIdx < 0 && ratio >= 0 && total > 0) {
-      catalogIdx = ratioToIndex(ratio, total)
-    }
-    if (catalogIdx < 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '未能定位该进度' })
-      return
-    }
-    const catalogItem = this.CatalogList.getData(catalogIdx)
-    if (catalogItem === undefined || catalogItem === null) {
-      this.getUIContext().getPromptAction().showToast({ message: '未能定位该进度' })
-      return
-    }
-    // 目录下标 → spine 号（二者不总一一对应，必须换算）
-    const spine: number = this.getResourceItemByCatalog(catalogItem).index
-    const nodes = await TtsEngine.previewNodeTexts(this.BookHandler ?? null, spine)
-    if (nodes === null || nodes.length === 0) {
-      this.readerComponentController.startPlay(spine, `${spine}`)
-      return
-    }
-    // ③ 章内定位：文本锚优先（行级最准）；**多个命中时取离"比例推算位置"最近的那个**
-    //    （2026-10-05 收紧：旧实现取首个命中，重复句子会落到本章靠前的位置）
-    const targetNode: number = posRatio >= 0 ? ratioToIndex(posRatio, nodes.length) : -1
-    let bestNode: number = -1
-    let bestChar: number = 0
-    let bestDist: number = -1
-    if (key !== '') {
-      for (let n = 0; n < nodes.length; n++) {
-        const normed = normEx(nodes[n] ?? '')
-        const hit = normed.indexOf(key)
-        if (hit < 0) {
-          continue
-        }
-        const dist: number = targetNode >= 0 ? Math.abs(n - targetNode) : 0
-        if (bestNode < 0 || dist < bestDist) {
-          bestNode = n
-          bestChar = hit
-          bestDist = dist
-          if (targetNode >= 0 && dist === 0) {
-            break
-          }
-        }
-      }
-    }
-    if (bestNode >= 0) {
-      // 规整化偏移 ≈ 原文偏移（差异仅为被压缩的空白，行级可接受）
-      this.readerComponentController.startPlay(spine, domPosFor(bestNode, bestChar))
-      return
-    }
-    // ④ 章内兜底：跨端章内比例 → 块节点号
-    if (posRatio >= 0) {
-      this.readerComponentController.startPlay(spine, domPosFor(ratioToIndex(posRatio, nodes.length), 0))
-      return
-    }
-    this.readerComponentController.startPlay(spine, `${spine}`)
-  }
+  // 2026-12-02：`anchorJump()`（摘录 → 引擎位置的行级跳转）已随跨端同步删除。
+  //   它原本唯一的两个调用方是"电脑端阅读进度"的两个弹窗（连同 v1/v2 两条路径），
+  //   而那条链路自 2026-10-31 起就已恒不触发 ⇒ 本函数自那以后一直没有调用方。
+  //   随之删除的还有只为它服务的 `common/utils/TextAnchor.ets`（normEx/excerptKey/ratioToIndex）。
+  //   书签跳转走的是 `jumpToBookmark()`，与它无关。
 
-  private checkWebSyncAnchor(defaultIndex: number): void {
-    try {
-      const name: string = this.bookData?.bookName ?? ''
-      if (name === '') {
-        return
-      }
-      setTimeout((): void => {
-        try {
-          // ── v2 路径（2026-10-05，用户确认的结构化方案）────────────────────────
-          // 判据全部交给 `SyncConfig.pendingWebPos`：水位按 **webId** 分别记（多台电脑互不干扰）、
-          // 同章且位置差 < 一页则不打扰（只推进水位），手机自己的槽结构上不可能自弹。
-          if (SYNC_V2_ENABLED) {
-            this.checkWebSyncAnchorV2(name)
-            return
-          }
-          // ── v1 回退路径（开关关闭时保持原行为，便于一键比较/回退）────────────
-          const raw = PreferencesUtil.getSync(`WebSync_${name}`, '') as string
-          if (raw === '' || raw === null) {
-            return
-          }
-          const obj = JSON.parse(raw) as Record<string, number | string>
-          const ts: number = Number(obj['ts'] ?? 0)
-          const title: string = String(obj['title'] ?? '')
-          // v3.20 双锚：web/手机同写的"页首行、页末行"摘录（行级定位键）
-          const topEx: string = String(obj['topEx'] ?? '')
-          const botEx: string = String(obj['botEx'] ?? '')
-          // ── 写者判定（2026-10-05 修"幽灵弹窗"，审计 H2/P0-1）────────────────
-          // `src` 由手机写锚点时写死为 'phone'（`:2619`），服务端写网页锚点时记为 'web'。
-          // 这里**必须先判写者**：手机自己刚写回去的锚点不该弹"电脑端阅读进度"。
-          // （`ts > seen` 那道水位只保证"没提示过"，它拦不住自写自读。）
-          const src: string = String(obj['src'] ?? '')
-          if (src === 'phone') {
-            return
-          }
-          const seen = Number(PreferencesUtil.getSync(`WebSyncSeen_${name}`, 0) as number)
-          if (ts <= seen || (topEx === '' && botEx === '' && title === '')) {
-            return
-          }
-          const nl: string = String.fromCharCode(10)
-          const ui = this.getUIContext()
-          ui.showAlertDialog({
-            title: '电脑端阅读进度',
-            // v3.20 双锚（用户设计）：电脑页首/页末各显示一句，用户手动选跳哪个
-            message: `电脑读到：${title !== '' ? `「${title.slice(0, 16)}」` : ''}` +
-              `${topEx !== '' ? `${nl}页首：${topEx.slice(0, 18)}` : ''}` +
-              `${botEx !== '' ? `${nl}页末：${botEx.slice(0, 18)}` : ''}`,
-            primaryButton: {
-              value: topEx !== '' ? '跳到页首' : '知道了',
-              action: (): void => {
-                PreferencesUtil.putSync(`WebSyncSeen_${name}`, ts)
-                if (topEx !== '') {
-                  this.anchorJump(topEx, title)
-                }
-              }
-            },
-            secondaryButton: {
-              value: botEx !== '' ? '跳到页末' : '取消',
-              action: (): void => {
-                PreferencesUtil.putSync(`WebSyncSeen_${name}`, ts)
-                if (botEx !== '') {
-                  this.anchorJump(botEx, title)
-                }
-              }
-            },
-            cancel: (): void => {
-              PreferencesUtil.putSync(`WebSyncSeen_${name}`, ts)
-            }
-          })
-        } catch (e) {
-          hilog.error(0x0000, 'testTag', `webSync check failed: ${(e as Error).message}`)
-        }
-      }, 1200)
-    } catch (err) {
-      hilog.error(0x0000, 'testTag', `webSync anchor setup failed: ${(err as Error).message}`)
-    }
-  }
-
-  /**
-   * 双端同步 v2：开书时的"电脑端阅读进度"提示（设计文档 §3 R2/R3）。
-   * 判据与水位都在 `SyncConfig.pendingWebPos()`；这里只负责**展示**与**跳转**。
-   * 跳转优先级：① `topEx/botEx` 文本锚（`anchorJump` 内）→ ② `ratio` 定位章
-   * → ③ `posRatio` 定位章内位置（见 `anchorJump`）。
-   */
-  private checkWebSyncAnchorV2(name: string): void {
-    const ownTitle: string = this.bookData?.durChapterTitle ?? ''
-    const node: number = this.session.pageRange?.startNode ?? 0
-    const ownPosRatio: number = this.anchorNodeCount > 0 ? node / this.anchorNodeCount : -1
-    const pending = syncConfig.pendingWebPos(name, ownTitle, ownPosRatio)
-    if (pending === null || pending === undefined) {
-      return
-    }
-    const pos: SyncPos = pending.pos
-    const id: string = pending.id
-    const nl: string = String.fromCharCode(10)
-    /**
-     * 三按钮（2026-10-05 用户反馈"没有忽略按钮"）：
-     * 原来用 `AlertDialogParamWithButtons`（**只有** primary/secondary 两个按钮，SDK
-     * `alert_dialog.d.ts:965-1000`），忽略只能靠右上角 ✕/返回 ⇒ 用户根本看不到"忽略"。
-     * 改用 `AlertDialogParamWithOptions.buttons: Array<AlertDialogButtonOptions>`
-     * （SDK `alert_dialog.d.ts:1006` + `:1016`，`@since 10`）⇒ 三个并列按钮；
-     * 官方注释也写明"超过两个按钮建议用 auto 方向（自动竖向排布）"（`:1017-1021`），
-     * 故 `buttonDirection` 用默认 AUTO。
-     */
-    this.getUIContext().showAlertDialog({
-      title: '电脑端阅读进度',
-      message: `电脑读到：${pos.chTitle !== '' ? `「${pos.chTitle.slice(0, 16)}」` : ''}` +
-        `${pos.topEx !== '' ? `${nl}页首：${pos.topEx.slice(0, 18)}` : ''}` +
-        `${pos.botEx !== '' ? `${nl}页末：${pos.botEx.slice(0, 18)}` : ''}`,
-      buttons: [
-        {
-          value: '跳到页首',
-          action: (): void => {
-            syncConfig.setWatermark(name, id, pos.seq)
-            this.anchorJump(pos.topEx, pos.chTitle, pos.ratio, pos.posRatio)
-          }
-        },
-        {
-          value: '跳到页末',
-          action: (): void => {
-            syncConfig.setWatermark(name, id, pos.seq)
-            this.anchorJump(pos.botEx, pos.chTitle, pos.ratio, pos.posRatio)
-          }
-        },
-        {
-          value: '忽略',
-          action: (): void => {
-            // 忽略 = 消费这一版（水位推进到该 seq）。语义（用户确认）：
-            // "对方**再有新的**进展会再提示一次"，而不是永久静默 —— 否则手机永远不知道
-            // 电脑后来读到了 100 章，同步等于失效。
-            syncConfig.setWatermark(name, id, pos.seq)
-            hilog.info(0x0000, 'testTag', 'webSync ignored: seq=%{public}d', pos.seq)
-          }
-        }
-      ],
-      cancel: (): void => {
-        // 点弹窗外/返回键：同样按"忽略"处理（否则会出现"没选任何按钮但水位没推进"的悬空态，
-        // 下次进来又弹同一个）
-        syncConfig.setWatermark(name, id, pos.seq)
-      }
-    })
-  }
+  // 2026-12-02：`checkWebSyncAnchor()` / `checkWebSyncAnchorV2()` 已随跨端同步删除。
+  //   它们依赖的 `SyncConfig.pendingWebPos()` 自 2026-10-31 起恒返回 null（物理隔离），
+  //   即整条"开书提示电脑端进度"的链路早已是死代码；模块本身也一并删除。
+  // 2026-12-02：`checkWebSyncAnchorV2()` 已随跨端同步删除（同上方注释）。
 
   /**
    * `readerSetting` 的字段级纠正与版本迁移（按书）。
@@ -7020,7 +6646,9 @@ oAnimInitNode 配套） */
         hilog.warn(0x0000, 'testTag', 'pageShow: bookName is empty, skip per-book persist')
       }
       // ── 进度同步 v2（2026-10-01，用户设计）：页首/页末双锚写给 web 端 ──
-      this.writeWebSyncAnchors();
+      // 2026-12-02：原 `writeWebSyncAnchors()`（写网页同步槽）已删除。
+      // 改为只刷新**本地滑条**需要的章节点缓存。
+      this.ensureAnchorNodeCache();
       // ReaderKit 页内容范围（唯一坐标来源）：startDomPos/endDomPos 是字符级的页内容映射
       const s = parseDomPos(data.startDomPos);
       const e = parseDomPos(data.endDomPos);
@@ -8021,7 +7649,7 @@ oAnimInitNode 配套） */
     // 解绑进度同步的进程级监听（2026-10-05，审计 P1-4）：`emitter.on` 不解绑会让
     // 闭包连同本实例（CatalogList / anchorNodeCache）一起驻留，开书次数越多漏得越多。
     // 放在 `disposed = true` 之后：即使有事件在途，回调体也会先被 `disposed` 拦掉。
-    this.unregisterWebSyncListener();
+    // 2026-12-02：原 `unregisterWebSyncListener()` 已随跨端同步删除（监听本身已不存在）。
     // ── 屏闪修复（2026-09-23）：Ability 配色还原**已迁出**本方法 ────────────────
     // 原来在这里（返回转场开始）就 `setReaderActive(false)+sync` ⇒ 退出动画中途
     // Ability 配色翻转，正在缩回的深色书面被系统级重涂闪成浅色（用户实测明显）。
@@ -12571,7 +12199,8 @@ oAnimInitNode 配套） */
     this.syncBookmarkState();
     this.session.checkFinished(this.bookData);
     this.session.persistReadProgress(this.bookData);
-    this.writeWebSyncAnchors();
+    // 2026-12-02：原 `writeWebSyncAnchors()` 已随跨端同步删除；只保留本地滑条缓存刷新。
+    this.ensureAnchorNodeCache();
     // ★ 2026-12-01 进度重构（步骤 3）：自绘档的**位置权威更新点**统一走 ProgressStore。
     //   一次 `save` 同时完成：内存立即更新 + RDB 按 PERSIST_GAP_MS 节流写。
     //   取代了两条并存通路：

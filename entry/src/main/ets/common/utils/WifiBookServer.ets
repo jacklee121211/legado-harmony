@@ -12,8 +12,10 @@ import booksDao from '../../database/dao/BooksDao'
 import bookmarksDao from '../../database/dao/BookmarksDao'
 import { Books } from '../../database/entities/Books'
 import { PreferencesUtil, AppUtil } from '@pura/harmony-utils'
-import { emitter } from '@kit.BasicServicesKit'
-import syncConfig, { SyncPos, SYNC_V2_ENABLED, normEx } from './SyncConfig'
+// 2026-12-02：`emitter` 随跨端同步删除（原本只用于 `/sync` POST 后向阅读页发 20261001 事件）
+// 2026-12-02：`SyncConfig`（跨端进度同步）已随该功能整体删除。
+// 本文件不再有 `syncConfig` / `SyncPos` / `SYNC_V2_ENABLED` / `normEx` 依赖；
+// 网页端 `GET /sync` 保留为墓碑端点（见路由处注释）。
 import webCredential, { DevToken, DEVICE_COOKIE, PAIR_QUERY_KEY } from './WebCredential'
 import uploadSessions, { UploadInitResult, UploadSessionMeta, MAX_FILE_BYTES } from './UploadSession'
 import CommonConstants from '../../common/constants/CommonConstants'
@@ -937,8 +939,13 @@ export class WifiBookServer {
                     WifiBookServer.textBytes('{"ok":false,"msg":"PC bookmarks are local-only now"}'));
             }
             else if (req.method === 'GET' && req.path.startsWith('/sync')) {
-                // 进度同步 v1（章节级，2026-10-01 专项）：web 打开时取手机端阅读位置
-                await WifiBookServer.handleSyncGet(client, WifiBookServer.queryId(req.target));
+                // 2026-12-02：**跨端进度同步已整体删除**（用户决定放弃该功能）。
+                // 这里保留一个**墓碑端点**而不是直接 404：
+                //   网页端历史版本仍会 `fetch('/sync?id=N')`，返回结构化的 `{ok:false}`
+                //   能它让安静地"没有数据"，而不是抛网络错误/控制台红字。
+                // 数据来源（`SyncConfig` 的手机位置槽）已随模块一起删除。
+                WifiBookServer.respond(client, 200, 'application/json; charset=utf-8',
+                    WifiBookServer.textBytes('{"ok":false,"msg":"cross-device sync removed"}'));
             }
             else if (req.method === 'POST' && req.path === '/sync') {
                 // 2026-10-31 物理隔离：电脑进度只存浏览器本地，**禁止回写手机**
@@ -2218,134 +2225,6 @@ fetch('/book?id='+id).then(function(r){return r.text()}).then(render);
             WifiBookServer.respondJson(client, ok, ok ? 'removed' : 'not found');
         }
         catch (err) {
-            WifiBookServer.respondJson(client, false, 'bad json');
-        }
-    }
-    /**
-     * 进度同步 GET：把**手机的位置槽**给网页（网页据此弹「手机进度」提示条）。
-     *
-     * v2（2026-10-05）：手机的位置在 `SyncPos_phone_<书名>`，**与网页槽彻底分开**
-     * （v1 一槽两用是 H1 根因）。返回字段同时给新旧两套字段名（`title`/`chTitle`），
-     * 老网页 JS 也能读。v1 老键作为兜底（手机还没升到 v2 时）。
-     */
-    private static async handleSyncGet(client: socket.TCPSocketConnection, id: number): Promise<void> {
-        try {
-            // 2026-11-10：按 id 直取也必须过正常域可见性——否则配对网页可用 /sync?id=N
-            // 读到隐藏书的章节标题/进度（与 /read、/cover 同口径）。
-            const book: Books | null = await WifiBookServer.bookById(id);
-            if (book === null) {
-                WifiBookServer.respond(client, 200, 'application/json; charset=utf-8', WifiBookServer.textBytes(JSON.stringify({ ok: false })));
-                return;
-            }
-            const name: string = book.bookName ?? '';
-            // v2 手机槽；没有（ts<=0）则回退读 v1 老键里"手机写的那份"
-            let pos: SyncPos = syncConfig.readPhonePos(name);
-            if (pos.ts <= 0) {
-                pos = syncConfig.readLegacyPhonePos(name);
-            }
-            // 中继站（2026-10-05）：把"最新写者"一并下发给网页，让网页判断
-            // "现在最新进度是不是我" ⇒ 只有落后的一端才提示（用户要的"谁最新谁不弹"）。
-            const latest: SyncPos | null = syncConfig.readLatest(name);
-            WifiBookServer.respond(client, 200, 'application/json; charset=utf-8', WifiBookServer.textBytes(JSON.stringify({
-                ok: true,
-                src: 'phone',
-                title: pos.chTitle,
-                chTitle: pos.chTitle,
-                topEx: pos.topEx,
-                botEx: pos.botEx,
-                ts: pos.ts,
-                seq: pos.seq,
-                ratio: pos.ratio,
-                posRatio: pos.posRatio,
-                chCount: pos.chCount,
-                latestWriter: latest === null ? '' : latest.writer,
-                latestSeq: latest === null ? 0 : latest.seq
-            })));
-        }
-        catch (err) {
-            // ⚠️ 旧实现这条 then 链**没有 catch** ⇒ 数据库抛错时浏览器干等到超时（审计 P2）
-            console.error(`${TAG} sync get failed: ${(err as Error).message}`);
-            WifiBookServer.respond(client, 500, 'application/json; charset=utf-8', WifiBookServer.textBytes(JSON.stringify({ ok: false })));
-        }
-    }
-    /**
-     * 进度同步 POST：把**网页自己的位置**写进 `SyncPos_web_<书名>` 里属于它的那条
-     * （`webId` 由网页在 localStorage 里生成 ⇒ 多台电脑各占一条，互不覆盖）。
-     *
-     * v2 起不再需要冲突检测：各写各的槽，网页写它自己的那份永远不会顶掉手机的位置
-     * （v1 的 `baseTs` 冲突判定因此废弃；字段仍然接收，老 JS 不受影响）。
-     */
-    private static async handleSyncPost(client: socket.TCPSocketConnection, req: ParsedHttp): Promise<void> {
-        try {
-            const body = JSON.parse(bytesToUtf8(req.body)) as Record<string, number | string>;
-            const bid = Number(body['id'] ?? -1);
-            // webId 收敛（审计 P2：旧实现接受任意长度/任意内容的 webId，且
-            // `SyncConfig.writeWebSlot` 会按它无限新增槽位 ⇒ 恶意刷写能把偏好存储撑爆）
-            let webId = String(body['webId'] ?? '');
-            if (webId === '') {
-                webId = 'v1';
-            }
-            webId = webId.replace(/[^A-Za-z0-9_-]/g, '').substring(0, 24);
-            if (webId === '') {
-                webId = 'v1';
-            }
-            const title = String(body['chTitle'] ?? body['title'] ?? '').substring(0, 200);
-            const topEx = String(body['topEx'] ?? '').substring(0, 200);
-            const botEx = String(body['botEx'] ?? '').substring(0, 200);
-            if (bid < 0 || (title === '' && topEx === '' && botEx === '')) {
-                WifiBookServer.respondJson(client, false, 'bad params');
-                return;
-            }
-            const book: Books | null = await WifiBookServer.bookById(bid);
-            if (book === null) {
-                WifiBookServer.respondJson(client, false, 'book not found');
-                return;
-            }
-            const name: string = book.bookName ?? '';
-            if (name === '') {
-                WifiBookServer.respondJson(client, false, 'book not found');
-                return;
-            }
-            const pos: SyncPos = {
-                v: 2,
-                // seq 由 `syncConfig.writeWebSlot` → `stamp()` 统一分配（手机进程是唯一共享点
-                // ⇒ 全局单调、对两端时钟免疫）；这里给 0 当占位
-                seq: 0,
-                chTitle: title,
-                // 网页自己的章序/总章数：仅供它自己用（手机端不读网页槽的 chIndex —— 两端切分不同）
-                chIndex: Number(body['chIndex'] ?? -1),
-                chCount: Number(body['chCount'] ?? 0),
-                ratio: Number(body['ratio'] ?? -1),
-                topEx: normEx(topEx),
-                botEx: normEx(botEx),
-                posRatio: Number(body['posRatio'] ?? -1),
-                ts: Date.now(),
-                writer: 'web:' + webId
-            };
-            if (SYNC_V2_ENABLED) {
-                syncConfig.writeWebSlot(name, webId, pos);
-            }
-            else {
-                // 回退路径：保持 v1 单槽行为
-                const payload: Record<string, number | string> = {
-                    'title': title,
-                    'topEx': topEx,
-                    'botEx': botEx,
-                    'ts': pos.ts,
-                    'src': 'web'
-                };
-                PreferencesUtil.putSync(`WebSync_${name}`, JSON.stringify(payload));
-            }
-            // 同进程事件：手机正开着这本书时即时知会（不打断；开书场景走锚点弹窗）
-            const data: emitter.EventData = {
-                data: { 'name': name, 'title': title }
-            };
-            emitter.emit({ eventId: 20261001 }, data);
-            WifiBookServer.respondJson(client, true, 'synced');
-        }
-        catch (err) {
-            // ⚠️ 旧实现这条 then 链**没有 catch** ⇒ 数据库抛错时浏览器干等（审计 P2）
-            console.error(`${TAG} sync post failed: ${(err as Error).message}`);
             WifiBookServer.respondJson(client, false, 'bad json');
         }
     }
