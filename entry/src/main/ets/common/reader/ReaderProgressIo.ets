@@ -109,13 +109,22 @@ export interface ReaderPosition {
  * @param selfDrawn 是否处于**任一自绘阅读层**（原 `this.selfDrawnModeOn()`）
  * @param scrollSpine 自绘层实时章节号（原 `this.scrollSpine`）
  * @param scrollNode 自绘层实时块节点号（原 `this.scrollNode`）
+ * @param scrollChar 自绘层实时**块内字符偏移**（原 `this.liveChar`，2026-12-01 重构新增）
  * @param durPos 分页模式落盘的进度（原 `this.bookData.localBookDurChapterPos`）
  * @param range 当前页范围（原 `this.pageRange`）
+ *
+ * ⚠️ 2026-12-01 重构：`scrollChar` 形参是本函数**唯一的行为修正**。
+ *   旧实现自绘分支硬编码 `char: 0`（原文 `return { spine: scrollSpine, node: scrollNode, char: 0 }`），
+ *   导致「退书补最后一笔」「应用接续」两条出口写出去的 `domPos` 字符位恒为 0
+ *   ⇒ 若页首是上一页延续下来的半段，恢复时会落到**该段起点所在的那一页**，
+ *   用户观感就是「退出重进退一页/几页」（真机日志实锤，见事实清单 D1）。
+ *   分页分支本来就从 `pd.startDomPos` 解析出真实 char，**不受影响、逻辑未动**。
  */
 export function currentPosition(selfDrawn: boolean, scrollSpine: number, scrollNode: number,
-  durPos: readerCore.PageDataInfo | null | undefined, range: PageRange | null): ReaderPosition {
+  scrollChar: number, durPos: readerCore.PageDataInfo | null | undefined,
+  range: PageRange | null): ReaderPosition {
   if (selfDrawn) {
-    return { spine: scrollSpine, node: scrollNode, char: 0 };
+    return { spine: scrollSpine, node: scrollNode, char: Math.max(0, Math.floor(scrollChar)) };
   }
   const pd: readerCore.PageDataInfo | null | undefined = durPos;
   if (pd !== null && pd !== undefined) {

@@ -152,6 +152,14 @@ export interface PublishFacts {
   /** 自绘层实时块节点号（原 `this.scrollNode`；同上） */
   scrollNode: number;
   /**
+   * 自绘层实时**块内字符偏移**（原 `this.liveChar`，2026-12-01 进度重构新增）。
+   *
+   * ⚠️ 为什么要它：重构前 `currentPosition()` 自绘分支硬编码 `char: 0`，
+   *   导致应用接续上报出去的 `domPos` 字符位恒为 0 ⇒ 对端落到「该段起点那页」。
+   *   分页模式该值无意义（`selfDrawn=false` 时不读）。
+   */
+  scrollChar: number;
+  /**
    * 本书书签的**便携快照 JSON**（2026-11-09 新增，`ContinueBookmarks.serialize()` 的产物）。
    * 由页面在"进入本书 / 加删书签"时刷新后随每次发布带出；空串 = 无书签。
    * ⚠️ 为什么由页面给、不在这里查库：本类**不持有** DB / 异步状态（文件头契约），
@@ -389,7 +397,7 @@ export class ReaderSession {
   publishContinueState(facts: PublishFacts): void {
     // 位置统一走 `currentPosition()`（滚动=实时值 / 分页=pageShow 值）
     const pos: ReaderPosition = currentPosition(facts.selfDrawn, facts.scrollSpine,
-      facts.scrollNode, facts.book.localBookDurChapterPos, this.pageRange);
+      facts.scrollNode, facts.scrollChar, facts.book.localBookDurChapterPos, this.pageRange);
     // 双坐标：domPos 与 (node, char) 一并带（对端 domPos 异常时用 node/char 重算）
     this.publishContinueStateWith(facts, pos.spine, domPosFor(pos.node, pos.char),
       pos.node, pos.char, TtsEngine.getState() !== 'stopped');

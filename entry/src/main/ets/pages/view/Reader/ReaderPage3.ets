@@ -1127,6 +1127,26 @@ export default struct ReaderPage3 {
    */
   private effectiveBookPath: string = ''
   @State firstPageReady: boolean = false
+  /**
+   * **当前页首的块内字符偏移**（2026-12-01 进度重构新增，重构步骤 2）。
+   *
+   * ── 为什么必须单独有个字段 ──────────────────────────────────────────────────
+   * `scrollInitChar` 只在**切档交接**时写（"把位置交给自绘层"），语义是**输入**；
+   * 而本字段是**自绘层实时上报回来的"此刻页码首那个字"**，语义是**输出**。
+   * 两者混用会导致：切档后再滚动，`scrollInitChar` 不更新 ⇒ 退出时写回的是切档那一刻的 char。
+   *
+   * ── 谁写它（三个权威更新点，缺一不可）──────────────────────────────────────
+   *   ① 分页档 `pageShow`：从引擎 `data.startDomPos` 解析
+   *   ② 自绘档 `applySelfDrawnPos`：直接用上报的 `startChar`
+   *   ③ 进书初始化：用 `ProgressStore.load()` 出来的 char
+   *      ⚠️ 这一条是防「进书一页没翻就退出」把 char 写回 0（真机日志第 3 次进出已实证：
+   *         `23:38:20 写 9` → `23:38:22 又写回 3`，即写回了进书初值）。
+   *
+   * ── 谁读它 ────────────────────────────────────────────────────────────────
+   * `currentPosition()` 的自绘分支（`common/reader/ReaderProgressIo.ets`）与
+   * `ProgressStore.save()` 落盘 —— 两者都必须拿到真实 char。
+   */
+  private liveChar: number = 0
 
   // ══════════════════════════════════════════════════════════════════════════
   // 上下滚动阅读（2026-10-20 新增：阅读方式第三档）
@@ -5551,17 +5571,27 @@ oAnimInitNode 配套） */
         : (this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
       let nd: number = memPos !== null ? parseDomPos(memPos.domPos)[0]
         : parseDomPos(this.bookData.localBookDurChapterPos?.startDomPos ?? '')[0];
+      // ★ 2026-12-01 进度重构（步骤 2）：进书时也要还原**字符偏移**，否则
+      //   「进书一页没翻就退出」会把 char 写回 0（真机日志第 3 次进出已实证：
+      //   `23:38:20 写 9` → `23:38:22 又写回 3`，写回的就是进书初值）。
+      let ch0: number = memPos !== null ? parseDomPos(memPos.domPos)[1]
+        : parseDomPos(this.bookData.localBookDurChapterPos?.startDomPos ?? '')[1];
       if (cSpine >= 0) {
         // 接续落点优先（continueNode 由 Index 从 wantParam 带来，备用坐标）
         ri = cSpine;
         const cNode: number = temp.continueNode ?? -1;
         nd = cNode >= 0 ? cNode : parseDomPos(temp.continueDomPos ?? '')[0];
+        // 接续同样要还原 char：接续主坐标就是 `continueDomPos`（字符级锚点）
+        ch0 = temp.continueChar ?? parseDomPos(temp.continueDomPos ?? '')[1];
         hilog.info(0x0000, 'ContinueIdx',
-          'selfDrawn init from CONTINUE: spine=%{public}d node=%{public}d (local was spine=%{public}d)',
-          ri, nd, this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
+          'selfDrawn init from CONTINUE: spine=%{public}d node=%{public}d char=%{public}d (local was spine=%{public}d)',
+          ri, nd, ch0, this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
       }
       this.scrollSpine = ri;
       this.scrollNode = nd;
+      // ★ 2026-12-01 进度重构（步骤 2）：进书即对齐 `liveChar`，
+      //   保证"一页没翻就退出"写回的是进书那一刻的 char，而不是 0。
+      this.liveChar = Math.max(0, Math.floor(ch0));
       // 两档各自有自己的载入序列号：只递增**当前这一档**，否则另一档也会跟着重建窗口
       if (this.readMode === READ_MODE_SCROLL) {
         this.scrollInitSpine = ri;
@@ -6819,6 +6849,11 @@ oAnimInitNode 配套） */
         return;
       }
       this.bookData.localBookDurChapterPos = data;
+      // ★ 2026-12-01 进度重构（步骤 2）：分页档的**字符偏移权威更新点**。
+      //   引擎回报的 `startDomPos` 本身就带页首字符（格式 `X=0#char;@;0`），
+      //   旧实现只用它的 node 部分、把 char 丢了 ⇒ 退书/接续写出去的 char 恒 0。
+      //   `parseDomPos` 的返回是 `[块节点号, 块内字符]`（见 ReaderProgressIo）。
+      this.liveChar = parseDomPos(data.startDomPos ?? '')[1];
       // 媒体（v2）：按当前章**按需扫**，同章只扫一次（护栏见 `scanChapterMedia`）。
       // 放在这里而不是 `startPlay`：① 章号是引擎排完版给出的真值，不是我们猜的；
       // ② 首屏排版早已完成，6ms 的单章扫描不影响任何感知。
@@ -12399,11 +12434,12 @@ oAnimInitNode 配套） */
     }
     this.scrollSpine = spine;
     this.scrollNode = node;
-    // ⚠️⚠️ 2026-10-27 用**真实字符偏移**（不再写死 0）：
-    //   startChar 原来恒为 0，于是当页首是「上一页延续下来的半段」时，
-    //   playFromCurrentPage() 会 seekToChapter(spine, startNode, 0) 从该段开头读，
-    //   听书一开就从上一页的最后一段开始（用户实测反馈）。
-    //   现在由位置上报把页首行的 charFrom 一起带上来，起点精确到「页首那个字」。
+    // ★ 2026-12-01 进度重构（步骤 2）：自绘档的**字符偏移权威更新点**。
+    //   这是"用户此刻可看到的首字"的唯一真值来源（两个自绘层 `reportAt` 都传真值：
+    //   `ReaderPageNoAnim.ets:691` / `ReaderScrollView.ets:863` 的 `charFrom`）。
+    //   ⚠️ 必须在这里写（而不是只在切档时写 `scrollInitChar`）：
+    //     `scrollInitChar` 是"交给自绘层的输入"，滚动之后就不再有意义了。
+    this.liveChar = Math.max(0, Math.floor(startChar));
     const range: PageRange = {
       spine: spine, startNode: node, startChar: Math.max(0, startChar),
       // endChar 兜底：上报方没给（<=0）时仍用「到段尾」的大值，避免页末段被误判出页
@@ -12537,6 +12573,9 @@ oAnimInitNode 配套） */
       selfDrawn: this.selfDrawnModeOn(),
       scrollSpine: this.scrollSpine,
       scrollNode: this.scrollNode,
+      // 2026-12-01 进度重构（步骤 2）：接续上报也要带真实字符偏移，
+      // 否则对端 `domPos` 的 char 恒 0、落到「该段起点那一页」。
+      scrollChar: this.liveChar,
       bookmarksJson: this.continueBookmarksJson
     };
   }
@@ -12701,9 +12740,12 @@ oAnimInitNode 配套） */
       return;
     }
     try {
+      // ⚠️ 2026-12-01 进度重构（步骤 2）：`currentPosition` 增加 `scrollChar` 形参后，
+      //   这里必须把 `this.liveChar`（自绘档实时字符偏移）一起传进去 ——
+      //   否则退回旧行为（char 恒 0），"退书补最后一笔"又会写错 char。
       const pos: ReaderPosition = currentPosition(this.selfDrawnModeOn(),
-        this.scrollSpine, this.scrollNode, this.bookData.localBookDurChapterPos,
-        this.session.pageRange);
+        this.scrollSpine, this.scrollNode, this.liveChar,
+        this.bookData.localBookDurChapterPos, this.session.pageRange);
       if (pos.spine < 0) {
         return;
       }
