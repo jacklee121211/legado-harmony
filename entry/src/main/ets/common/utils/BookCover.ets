@@ -173,35 +173,97 @@ function isCoverBook(bookPath: string): boolean {
 }
 
 /**
- * `getDefaultHandler` 的超时包装：超时/失败统一返回 `null`。
+ * ══════════════════════════════════════════════════════════════════════════
+ * **解析器串台防护**（2026-12-02 封面错位修复 · 缺陷 C）
+ * ══════════════════════════════════════════════════════════════════════════
+ * ── 旧实现为什么会产生"错的封面"而不是"没有封面" ─────────────────────────────
+ * 旧 `handlerWithTimeout()` 在 5s 时 `resolve(null)` 就算放弃 —— 但**底层解析继续在跑**。
+ * `bookParser.getDefaultHandler()` 是共享的默认解析器实例，工程自己留过记录：
+ *   「`releaseBook()` 会连带作废 TtsEngine 手里的 `BookParserHandler`」
+ *   （`tts/TtsEngine.ets:1718-1719`）
+ * ⇒ 上一本还在解析时就去解析下一本，拿到的 handler 可能**仍绑在上一本上**，
+ *   于是 `getBookContent(-1, rel)` 取到**上一本的封面字节**，写进**下一本的文件名**。
+ *   用户看到的就是"封面错位"，而且错得很随机。
  *
- * ⚠️ 落败的 promise 仍会继续跑完，这里**必须**挂 `.catch` 吞掉它的 reject，
- *    否则会变成 unhandled rejection（ArkTS 运行时会打红日志）。
+ * ── 新做法：串台窗口从结构上消除 ─────────────────────────────────────────────
+ * 关键洞察：**"本书没有封面"是可接受的，"本书拿到别人的封面"不可接受。**
+ * 所以超时语义改成：
+ *   · 超时只表示**本书这次不取封面**（`inflight` 仍保留）；
+ *   · 下一本进来时，**先 `await` 上一次真正 settle**，然后才发起自己的解析。
+ * ⇒ 任何时刻都只有"一个已结束的解析 + 一个新的解析"，不存在两个在飞。
+ *
+ * ── 为什么不依赖"校验 handler 归属" ─────────────────────────────────────────
+ * SDK 未提供 handler → 书路径的反查接口（`BookParserHandler` 只有
+ * `getBookInfo/getCatalogList/getSpineList/getSpineItemContent/getResourceContent/
+ * getDomPosByCatalogHref/getAbsoluteResourcePath`，见
+ * `@hms.core.readerservice.bookParser.d.ts:28-136`），
+ * `getAbsoluteResourcePath()` 是否包含书路径**未验证**。⇒ 用"串行化"这种
+ * 不依赖未验证行为的做法，结论确定。
+ *
+ * ── 死锁兜底 ───────────────────────────────────────────────────────────────
+ * 若上一次解析**永不 settle**（原生挂死），下一本最多等 `HARD_WAIT_MS`；
+ * 等不到就**本书放弃封面**（返回 null），但 `inflight` 依旧保留 ——
+ * 后面每一本都会再试等一次，一旦它终于结束就自动恢复。
+ * ⇒ 既不会死锁导入，也永远不会拿到串台的封面。
  */
-function handlerWithTimeout(p: Promise<bookParser.BookParserHandler>): Promise<bookParser.BookParserHandler | null> {
-  return new Promise<bookParser.BookParserHandler | null>((resolve: (v: bookParser.BookParserHandler | null) => void) => {
-    let settled: boolean = false
-    const timer: number = setTimeout(() => {
-      if (!settled) {
-        settled = true
-        resolve(null)
-      }
-    }, EXTRACT_TIMEOUT_MS)
-    p.then((handler: bookParser.BookParserHandler) => {
-      if (!settled) {
-        settled = true
-        clearTimeout(timer)
-        resolve(handler)
-      }
-    }).catch((e: Object) => {
-      if (!settled) {
-        settled = true
-        clearTimeout(timer)
-        console.warn('BookCover: getDefaultHandler rejected: ' + errMsg(e))
-        resolve(null)
-      }
-    })
+let inflight: Promise<bookParser.BookParserHandler> | null = null
+
+/** 等上一次解析结束的硬上限：超了就本书不取封面（宁缺勿错） */
+const HARD_WAIT_MS: number = 30000
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => {
+    setTimeout(resolve, ms)
   })
+}
+
+/**
+ * 等到"上一次解析真正结束"。
+ * @returns true = 已结束（可以安全发起新的解析）；false = 硬上限内仍未结束（本次放弃封面）
+ */
+async function waitPrevSettled(): Promise<boolean> {
+  const prev: Promise<bookParser.BookParserHandler> | null = inflight
+  if (prev === null) {
+    return true
+  }
+  // 包一层：无论成功失败都算"已结束"（失败本身不污染下一本）
+  const settled: Promise<boolean> = prev.then((): boolean => true, (): boolean => true)
+  const timedOut: Promise<boolean> = sleepMs(HARD_WAIT_MS).then((): boolean => false)
+  const ok: boolean = await Promise.race([settled, timedOut])
+  if (ok) {
+    inflight = null
+  }
+  return ok
+}
+
+/**
+ * 取**本书**的解析器（带串台防护 + 取封面超时）。
+ *
+ * @returns handler；`null` = 本次不取封面（超时 / 上一本仍未结束 / 解析失败）
+ */
+async function acquireHandler(bookPath: string): Promise<bookParser.BookParserHandler | null> {
+  if (!(await waitPrevSettled())) {
+    console.warn('BookCover: previous parse still running, skip cover (avoid mismatch)')
+    return null
+  }
+  const p: Promise<bookParser.BookParserHandler> = bookParser.getDefaultHandler(bookPath)
+  inflight = p
+  // 本次最多等 EXTRACT_TIMEOUT_MS 用于"取封面"；超时**不取消** inflight —— 下一本会先等它
+  const okP: Promise<bookParser.BookParserHandler | null> =
+    p.then((h: bookParser.BookParserHandler): bookParser.BookParserHandler | null => h,
+      (e: Object): bookParser.BookParserHandler | null => {
+        console.warn('BookCover: getDefaultHandler rejected: ' + errMsg(e))
+        return null
+      })
+  const timeoutP: Promise<bookParser.BookParserHandler | null> =
+    sleepMs(EXTRACT_TIMEOUT_MS).then((): bookParser.BookParserHandler | null => null)
+  const h: bookParser.BookParserHandler | null = await Promise.race([okP, timeoutP])
+  if (h === null) {
+    // 超时或失败：inflight 仍指向那个在飞的 promise，交给下一本 await
+    return null
+  }
+  inflight = null
+  return h
 }
 
 class BookCoverUtil {
@@ -225,9 +287,9 @@ class BookCoverUtil {
     }
     const started: number = Date.now()
     try {
-      const handler: bookParser.BookParserHandler | null = await handlerWithTimeout(bookParser.getDefaultHandler(bookPath))
+      const handler: bookParser.BookParserHandler | null = await acquireHandler(bookPath)
       if (handler === null) {
-        console.warn('BookCover: no handler (timeout/fail), skip: ' + bookName)
+        console.warn('BookCover: no handler (timeout/fail/busy), skip: ' + bookName)
         return ''
       }
       const info: bookParser.BookInfo = handler.getBookInfo()

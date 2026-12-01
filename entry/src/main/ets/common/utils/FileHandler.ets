@@ -51,6 +51,74 @@ let options: Options = {
   encoding: 'utf-8'
 };
 
+/**
+ * **给导入文件算一个唯一的目标文件名**（2026-12-02 封面错位修复 · 缺陷 A/B 的核心）。
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ * 修的是什么病
+ * ══════════════════════════════════════════════════════════════════════════
+ * 旧实现 `const dstPath = filesDir + '/' + file.name;` **直接用原文件名**，
+ * 而同名的 `BookNaming.nextFreeName()` 去重发生在**拷贝和取封面之后**。
+ * 后果（两本同名的书，例如重复导入同一本 / 同系列的相同文件名）：
+ *   ① `fs.copyFile` 把**上一本的书文件覆盖**掉（第一本内容变成第二本 —— 比封面错位严重）；
+ *   ② 封面文件按书名命名，也被覆盖 ⇒ 两本显示同一张封面（用户看到的"封面错位"）。
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ * 为什么后缀加在**扩展名之前**
+ * ══════════════════════════════════════════════════════════════════════════
+ * `BookNaming.nextFreeName()` 是给"书名"用的，加在末尾会得到 `神墓.epub (2)`
+ * ⇒ 扩展名不再是 `.epub`，`BookSourceResolver.extOf()` / `COVER_BOOK_EXT` 全部认不出，
+ * 书籍会退化成"格式异常"路径。所以这里把 stem 与 ext 拆开，产出 `神墓 (2).epub`。
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ * 唯一性判据 = **DB 书名 ∪ 磁盘已存在文件**
+ * ══════════════════════════════════════════════════════════════════════════
+ * 只看 DB 不够：用户可能删过书（DB 行没了但文件残留），也可能反过来。
+ * 两者都查才能保证"既不撞库里的书、也不覆盖磁盘上的文件"。
+ *
+ * 用尽 99 个后缀时**不再退回原名**（`BookNaming` 对"书名"是宁可重名也不造怪名，
+ * 但这里重名 = 覆盖 = 数据丢失）⇒ 改用时间戳兜底，保证**永不覆盖**。
+ *
+ * @param dir 目标目录（沙箱 filesDir）
+ * @param base 原始文件名（含扩展名，如 `神墓.epub`）
+ * @param takenNames DB 里已占用的书名（与文件名同口径：`books.bookName` 就是文件名）
+ * @returns 唯一文件名（含原扩展名）
+ */
+function uniqueFileName(dir: string, base: string, takenNames: string[]): string {
+  const name: string = (base ?? '').trim()
+  if (name === '') {
+    return 'book_' + Date.now()
+  }
+  const dot: number = name.lastIndexOf('.')
+  const hasExt: boolean = dot > 0
+  const stem: string = hasExt ? name.substring(0, dot) : name
+  const ext: string = hasExt ? name.substring(dot) : ''
+  // 候选判定：既不在 DB 名单里，也不在磁盘上
+  const free = (cand: string): boolean => {
+    if (BookNaming.isTaken(cand, takenNames)) {
+      return false
+    }
+    let exists: boolean = false
+    try {
+      exists = fs.accessSync(dir + '/' + cand)
+    } catch (e) {
+      exists = false   // access 失败按"不存在"处理，交给后续 copyFile 报错
+    }
+    return !exists
+  }
+  if (free(name)) {
+    return name
+  }
+  for (let n = 2; n <= BookNaming.MAX_SUFFIX; n++) {
+    const cand: string = stem + ' (' + n + ')' + ext
+    if (free(cand)) {
+      return cand
+    }
+  }
+  // 后缀用尽：时间戳兜底（**绝不覆盖**，这是与 BookNaming 的刻意差异，理由见上）
+  return stem + ' (' + Date.now() + ')' + ext
+}
+
 export class FileHandler {
   /**
    * 拷贝单本书进沙箱并写入书架数据库。
@@ -68,7 +136,15 @@ export class FileHandler {
     let file: fs.File | null = null;
     try {
       file = fs.openSync(srcUrl, fs.OpenMode.READ_WRITE);
-      const dstPath = appCtx().filesDir + '/' + file.name; // file.name:《幽影之冰》.txt
+      const dir: string = appCtx().filesDir
+      // ★ 2026-12-02 封面错位修复（缺陷 A/B）：**先把目标文件名确定成唯一的，再拷贝**。
+      //   旧实现直接 `dir + '/' + file.name`，而同名去重发生在拷贝之后 ⇒
+      //   同名书会**覆盖上一本的书文件**，封面也因同名而互相覆盖。
+      //   详见 `uniqueFileName()` 的头注释（含为什么后缀加在扩展名之前）。
+      //   ⚠️ 必须先查 DB 名单：`book.bookName` 与文件名同口径，`uniqueFileName` 会绕开它们。
+      const takenNames: string[] = await booksDao.bookNamesByAuthor('暂无')
+      const uniqueName: string = uniqueFileName(dir, file.name, takenNames)
+      const dstPath = dir + '/' + uniqueName; // uniqueName 例：`神墓 (2).epub`
       // ⚠️ 自拷贝防护（2026-10-19）：外部入口（分享/用其他应用打开）可能把**已经在沙箱里**的
       //    文件再次送进来（例如从"最近文件"里重开）。此时 src==dst，
       //    `fs.copyFile(fd, dstPath)` 会先截断目标再读源 ⇒ 文件被清零（书直接损坏）。
@@ -85,7 +161,10 @@ export class FileHandler {
       //    "先入库、再异步补封面"导致的二次写库与刷新竞态。
       // ⚠️ 提取失败/超时必须静默（`BookCover` 内部吞异常并返回 ''）——
       //    它只是"这本书没有自带封面"，绝不能把导入本身判成失败。
-      const builtinCover: string = await bookCover.extractBuiltinCover(dstPath, file.name)
+      // ★ 2026-12-02：第二个实参从 `file.name` 改成 `uniqueName`。
+      //   封面文件按这个 stem 命名（`BookCover.sanitizeStem`），
+      //   传原名会让同名书共用同一个封面文件 ⇒ 互相覆盖（缺陷 B）。
+      const builtinCover: string = await bookCover.extractBuiltinCover(dstPath, uniqueName)
       // ── 新格式（2026-10-19）：PDF / DOCX 的封面 ─────────────────────────────
       // `BookCover` 只认 ReaderKit 能解析的 epub/mobi/azw/azw3（其 `COVER_BOOK_EXT`），
       // 所以 PDF/DOCX 在这里补一手：
@@ -94,11 +173,17 @@ export class FileHandler {
       // 失败一律返回 ''（默认封面），绝不阻塞导入。
       let coverPath: string = builtinCover
       if (coverPath === '') {
+        // ★ 2026-12-02：同样传 `uniqueName`（PDF/DOCX 的封面也按它命名，见缺陷 B）
         coverPath = await BookSourceResolver.ensureBuiltinCover(
-          appCtx() as common.UIAbilityContext, dstPath, file.name)
+          appCtx() as common.UIAbilityContext, dstPath, uniqueName)
       }
       const book: Books = {
-        bookName: file.name,
+        // ★ 2026-12-02 封面错位修复：书名直接用**唯一的文件名**。
+        //   旧实现写 `file.name`，再在下面用 `BookNaming.nextFreeName` 改名 ——
+        //   但那时文件已经按旧名拷好、封面也按旧名存好了 ⇒ 改名只改了 DB，
+        //   文件与封面仍然是"共享/被覆盖"的那一份（这才是封面错位的真因）。
+        //   现在 `uniqueName` 同时满足"不撞 DB 书名 + 不覆盖磁盘文件"，一步到位。
+        bookName: uniqueName,
         bookUrl: dstPath,
         author: '暂无',
         bookGroup: 3,  // v3.21：导入默认「未分组」组（3）——用户心智：未归组即未分组（原 4=本地）
@@ -130,9 +215,13 @@ export class FileHandler {
         hilog.warn(0x0000, 'testTag', 'CopyFile: stat %{public}s failed, fileSize=0', dstPath);
       }
       // 2026-11-04（决策 4 / 批 R-2）：同名同作者即冲突，按分组样板改名（书名 (2)、(3)…）。
-      //   书名为文件名、作者恒为 '暂无' ⇒ 只比书名即可（BookNaming.nextFreeName）。
-      const takenNames: string[] = await booksDao.bookNamesByAuthor(book.author ?? '暂无')
-      book.bookName = BookNaming.nextFreeName(book.bookName, takenNames)
+      // ★ 2026-12-02：**这一步已上移**到拷贝之前（`uniqueFileName()`）——
+      //   放在这里太晚：文件与封面都已按原名落地，改名只会让 DB 名字与磁盘文件脱钩，
+      //   而同名文件/封面仍然互相覆盖。这里只做一次断言式日志，不再改名。
+      //   （保留 `BookNaming` 的引用是因为 `uniqueFileName()` 用了它的 `isTaken`/`MAX_SUFFIX`，
+      //     语义与分组改名保持一致：后缀格式同为 `原名 (n)`、上限同为 99。）
+      hilog.info(0x0000, 'testTag', 'CopyFile: import as %{public}s (src=%{public}s)',
+        uniqueName, file.name)
       await BooksMutation.add(book)
       return true
     } catch (err) {
