@@ -34,6 +34,7 @@ import { Books } from '../database/entities/Books';
 import { TtsEngine } from './TtsEngine';
 import { TtsPrefs, loadTtsPrefs } from './TtsPrefs';
 import { ListenSession } from './ListenSession';
+import { ProgressStore, ProgressRecord } from '../common/reader/ProgressStore';
 // 新格式（PDF/DOCX）：听书必须读**转换后的 epub**，不能读原始 .pdf/.docx
 import { BookSourceResolver } from '../common/format/BookSourceResolver';
 import { showMessage } from '../componets/common/promptShow';
@@ -119,26 +120,31 @@ export class ListenLauncher {
     //   无条件覆盖会话身份、而 `TtsEngine.start` 的 stop 回调被压制那一段）。
     ListenSession.beginExclusive(title, path, book.id ?? -1);
     bookParser.getDefaultHandler(path).then((h: bookParser.BookParserHandler) => {
-      const pos = book.localBookDurChapterPos;
       let spine: number = 0;
       let anchor: number[] = [-1, 0];
-      if (pos !== null && pos !== undefined) {
-        spine = pos.resourceIndex;
-        anchor = ListenLauncher.anchorFrom(pos.startDomPos);
+      // ── 2026-12-01 进度重构（步骤 8）：统一走 `ProgressStore.load()` ──────────────
+      // 它内部按 `updatedAt` 裁决"内存与磁盘谁新"，读的就是 RDB `localSpine/localDomPos`
+      // （迁移 v4 已把老用户的 Preferences 进度搬进来了）。
+      //
+      // ⚠️ 为什么不能再用 `book.localBookDurChapterPos`：
+      //   `BooksDao.getLastReadBook()` 是**按 `LastReadBookName` 回查 `books` 表**返回的，
+      //   而 `localBookDurChapterPos` 是**非 DB 列**（ReaderKit 的 `PageDataInfo`）⇒ 必为 null。
+      //   旧实现因此落 `spineForCatalog(durChapterIndex)` = 章首，句/页全丢
+      //   —— 这正是「书架点圆形听书 → 回到本章开头」的根因。
+      const rec: ProgressRecord | null = ProgressStore.load(book.bookName ?? '');
+      if (rec !== null && rec.spine >= 0) {
+        spine = rec.spine;
+        anchor = [rec.node, rec.char];
       } else if ((book.localSpine ?? -1) >= 0) {
-        // ── 2026-12-08：从 DB 行取精确位置（修复「点圆形听书回到章首」）──────────
-        // 背景：`BooksDao.getLastReadBook()` 是**按 `LastReadBookName` 回查 `books` 表**，
-        //   返回的 `Books` 对象里 `localBookDurChapterPos`（非 DB 列）必然为 null
-        //   ⇒ 旧实现直接落 else 分支 `spineForCatalog(durChapterIndex)` = 章首，句/页全丢。
-        // 现在 `stampReadProgress` 会把同一坐标投影进 `localSpine` / `localDomPos` 两列，
-        //   这里优先用它 ⇒ 恢复到“上次听到的那一段”，与阅读器入口同精度。
+        // 兜底：ProgressStore 读不到时，直接用 DB 行上的两列（同一份数据的静态投影）
         spine = book.localSpine ?? 0;
         anchor = ListenLauncher.anchorFrom(book.localDomPos ?? '');
       } else {
+        // 最后一层：老书/从未记录 ⇒ 按目录号换算（旧行为）
         spine = ListenLauncher.spineForCatalog(h, book.durChapterIndex ?? 0);
       }
-      hilog.info(DOMAIN, TAG, 'start from spine=%{public}d node=%{public}d char=%{public}d',
-        spine, anchor[0], anchor[1]);
+      hilog.info(DOMAIN, TAG, 'start from %{public}s: spine=%{public}d node=%{public}d char=%{public}d',
+        rec !== null ? 'ProgressStore' : 'fallback', spine, anchor[0], anchor[1]);
       TtsEngine.start(context, h, spine, prefs, title, anchor[0], anchor[1])
         .catch((e: Object) => {
           hilog.error(DOMAIN, TAG, 'tts start failed: %{public}s', JSON.stringify(e));
