@@ -56,8 +56,12 @@ export interface DbMigrationStep {
  *   **仅当运行期行数为 0** 才 `DROP TABLE IF EXISTS`；>0 行跳过并 warn（绝不删用户数据）。
  *   这两张表的建表语句已从 `AppDatabase/index.ets` 快照删除、代码零 SQL 引用，
  *   判据与取证见 `MigrationSteps.ets` 的 `LEFTOVER_TABLES` 注释。
+ * v3（2026-11-04）：books(bookName, author) 唯一索引（同名兜底）。
+ * v4（2026-12-01）：**进度真源迁移** —— 把老用户存在 Preferences 的
+ *   `BookCurrentData_<书名>.localBookDurChapterPos` 搬进 RDB `books.localSpine/localDomPos`。
+ *   重构后 RDB 这两列是进度权威真源，不迁移则老书进度全丢。幂等闸门见步骤注释。
  */
-export const CURRENT_SCHEMA_VERSION: number = 3
+export const CURRENT_SCHEMA_VERSION: number = 4
 
 /** 迁移日志统一前缀（排障用：`hdc hilog | findstr DB-MIGRATE`） */
 export const MIGRATION_TAG: string = 'DB-MIGRATE'

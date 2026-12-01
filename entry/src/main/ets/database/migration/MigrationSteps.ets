@@ -21,6 +21,7 @@ import DbUtil from '../../common/utils/DbUtil'
 import { ColumnInfo, ColumnType } from '../types/ColumnInfo'
 import bookGroupsDao from '../dao/BookGroupsDao'
 import { DbMigrationStep, MIGRATION_TAG } from './SchemaVersion'
+import { migrateProgressPrefsToRdb } from './MigrationProgressV4'
 
 /** `sqlite_master.name` 单列结果行（与 `BooksDao.ensureColumn` 的 ColumnNameRow 同写法） */
 interface IndexNameRow {
@@ -246,5 +247,14 @@ export const MIGRATION_STEPS: DbMigrationStep[] = [
     toVersion: 3,
     name: 'books(bookName, author) 唯一索引（同名兜底）',
     run: bookNameAuthorUniqueIndex
+  },
+  // v4（2026-12-01 进度重构）：把老用户存在 Preferences 里的精确阅读进度
+  //   搬进 RDB `books.localSpine / localDomPos`（重构后这两列才是权威真源）。
+  //   幂等闸门 = SQL 的 `WHERE localSpine IS NULL OR localSpine < 0`（迁过就不再选中）。
+  //   判据与安全保证见 `MigrationProgressV4.ets` 文件头。
+  {
+    toVersion: 4,
+    name: '进度真源迁移：Preferences BookCurrentData_ → RDB localSpine/localDomPos',
+    run: migrateProgressPrefsToRdb
   }
 ]
