@@ -6891,16 +6891,12 @@ oAnimInitNode 配套） */
       // 放在这里而不是 `startPlay`：① 章号是引擎排完版给出的真值，不是我们猜的；
       // ② 首屏排版早已完成，6ms 的单章扫描不影响任何感知。
       this.scanChapterMedia(data.resourceIndex);
-      // ★ 进度内存透传同步（2026-11-06 审计补）：分页档的**位置权威更新点**。
-      //   内存快照原来只在形态切换沿写（onOuterMinimalChanged），切换后继续读的
-      //   部分不在内存里 ⇒「切换 → 继续读 → 退出 → 5min 内重进」会用旧内存顶掉
-      //   新磁盘（startPlay LOCAL 分支 recall 优先于磁盘）⇒ 进度回退。
-      //   挂到更新点后内存永远不旧于最后一次已知位置；"重建时写盘未落地"的
-      //   磁盘滞后护栏（ReaderPosMemory 的原始用途）完整保留。
       // ★ 2026-12-01 进度重构（步骤 3）：分页档的**位置权威更新点**统一走 ProgressStore。
-      //   它内部：内存立即更新 + RDB 按 PERSIST_GAP_MS(1200ms) 节流写，
-      //   取代了原来「ReaderPosMemory.remember 写内存」+「pageShow 里 putSync 写 Preferences」
-      //   两条并存通路（那正是"9 个落点各存一份"的主要来源）。
+      //   它内部：内存立即更新 + RDB 按 PERSIST_GAP_MS(1200ms) 节流写。
+      //   这一次调用同时取代了重构前**两条并存通路**：
+      //     · `ReaderPosMemory.remember(...)`（写内存，TTL 5min 且无条件优先于磁盘）
+      //     · `pageShow` 里 `putSync(BookCurrentData_)`（自己再写一遍 Preferences）
+      //   那两条正是"9 个落点各存一份"的主要来源。`ReaderPosMemory.ets` 已随本步删除。
       const ps: number[] = parseDomPos(data.startDomPos ?? '');
       ProgressStore.save(this.bookData.bookName, data.resourceIndex, ps[0], ps[1]);
       // 应用接续观测（2026-10-24）：引擎**实际落点**。与 `engine.startPlay` 一比即知
