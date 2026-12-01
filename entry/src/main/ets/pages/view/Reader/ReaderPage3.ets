@@ -6954,7 +6954,16 @@ oAnimInitNode 配套） */
             writeName, bkName)
           this.bookData.bookName = writeName
         }
-        PreferencesUtil.putSync(`BookCurrentData_${writeName}`, this.bookData)
+        // ★ 2026-12-01 进度重构（步骤 3 补充）：**这里不再写 `BookCurrentData_`**。
+        //   进度（含 `localBookDurChapterPos`）已统一由 `ProgressStore` 负责：
+        //     `pageShow` 末尾的 `ProgressStore.save(...)` → 落盘成功后经 `prefsMirror`
+        //     回调 → `mirrorPrefsProgress()` 写 Preferences（Q1=A 保留镜像）。
+        //   旧实现在这里**每次翻页直接 putSync 一次**（无节流），与 ProgressStore 的
+        //   1200ms 节流写**节奏不同** ⇒ 两份 Preferences 值会分叉（谁后写谁赢，不可控）。
+        //   ⇒ 本段只保留**非进度**的两个键：
+        //     · `LastReadBookName/Url`（桌面快捷方式、书架听书按钮定位"最后读的书"）
+        //     · `ReaderSetting_`（排版设置，与进度无关）
+        //   回退：把 `putSync(\`BookCurrentData_${writeName}\`, this.bookData)` 加回来。
         PreferencesUtil.putSync('LastReadBookName', writeName)
         PreferencesUtil.putSync('LastReadBookUrl', this.bookData.bookUrl ?? '')
         //  保存阅读器设置。
