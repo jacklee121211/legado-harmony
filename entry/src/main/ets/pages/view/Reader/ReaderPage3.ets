@@ -7003,18 +7003,17 @@ oAnimInitNode 配套） */
             writeName, bkName)
           this.bookData.bookName = writeName
         }
-        // ★ 2026-12-01 进度重构（步骤 3 补充）：**这里不再写 `BookCurrentData_`**。
-        //   进度（含 `localBookDurChapterPos`）已统一由 `ProgressStore` 负责：
-        //     `pageShow` 末尾的 `ProgressStore.save(...)` → 落盘成功后经 `prefsMirror`
-        //     回调 → `mirrorPrefsProgress()` 写 Preferences（Q1=A 保留镜像）。
-        //   旧实现在这里**每次翻页直接 putSync 一次**（无节流），与 ProgressStore 的
-        //   1200ms 节流写**节奏不同** ⇒ 两份 Preferences 值会分叉（谁后写谁赢，不可控）。
-        //   ⇒ 本段只保留**非进度**的两个键：
-        //     · `LastReadBookName/Url`（桌面快捷方式、书架听书按钮定位"最后读的书"）
-        //     · `ReaderSetting_`（排版设置，与进度无关）
-        //   回退：把 `putSync(\`BookCurrentData_${writeName}\`, this.bookData)` 加回来。
-        PreferencesUtil.putSync('LastReadBookName', writeName)
-        PreferencesUtil.putSync('LastReadBookUrl', this.bookData.bookUrl ?? '')
+        // ★ 2026-12-01 进度重构（终态）：**这里不再写进度相关的任何键**。
+        //   已移除三处重复写入，理由各自不同：
+        //   ① `BookCurrentData_`：进度统一由 `ProgressStore` → `prefsMirror` → 镜像写入。
+        //   ② `LastReadBookName/LastReadBookUrl`：**同一份语义有两个写者**
+        //      （这里 + `mirrorPrefsProgress`）。`PreferencesUtil.putSync` 内部会**同步
+        //      flush()**，所以旧实现每翻一页多做 2 次同步刷盘 —— 纯浪费。
+        //      统一交给 `mirrorPrefsProgress`（它绑定在"RDB 落盘成功"这个真实时间点上，
+        //      语义更准：读过才算"最后读的书"）。书改名时页面已把 `bookData.bookName`
+        //      换成对账后的新名，镜像读到的是同一个值，行为等价。
+        //   只保留 `ReaderSetting_`：那是**排版设置**，与进度无关，不属于本次重构范围。
+        //   回退：把上面两个 putSync 加回来即可（无副作用，只是多两次 IO）。
         //  保存阅读器设置。
         PreferencesUtil.putSync(`ReaderSetting_${writeName}`, this.settingForBoundary())
       } else {
@@ -12679,7 +12678,6 @@ oAnimInitNode 配套） */
       book: this.bookData,
       setting: this.projectSetting(),
       readMode: this.readMode,
-      selfDrawn: this.selfDrawnModeOn(),
       scrollSpine: this.liveSpine,
       scrollNode: this.liveNode,
       // 2026-12-01 进度重构（步骤 2）：接续上报也要带真实字符偏移，

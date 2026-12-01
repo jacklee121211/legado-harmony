@@ -145,11 +145,7 @@ export interface PublishFacts {
   setting: readerCore.ReaderSetting;
   /** 当前阅读方式（原 `this.readMode`；0=仿真 / 1=横滑 / 2=滚动 / 3=无动画） */
   readMode: number;
-  /** 当前是否处于**任一自绘层**（原 `this.selfDrawnModeOn()`；滚动 / 无动画 = true）
-   *  ⚠️ 2026-12-01 终态：位置已统一为 `live*`，本字段**不再参与位置计算**；
-   *     保留是因为其他上报路径（听书状态）仍需要"是否自绘档"这个信息。 */
-  selfDrawn: boolean;
-  /** 自绘层实时章节号（原 `this.scrollSpine`；分页模式该值无意义，`selfDrawn=false` 时不被读） */
+  /** 自绘层实时章节号（原 `this.scrollSpine`；与分页档共用同一份 `live*` 真理） */
   scrollSpine: number;
   /** 自绘层实时块节点号（原 `this.scrollNode`；同上） */
   scrollNode: number;
