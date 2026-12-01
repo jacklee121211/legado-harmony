@@ -138,6 +138,29 @@ export class ProgressStore {
   private static lastWriteAt: Map<string, number> = new Map<string, number>();
 
   /**
+   * Preferences 兼容镜像回调（用户决策 Q1=A：保留 `BookCurrentData_` 写入）。
+   *
+   * ── 为什么要有它（而不是删掉 Preferences 那份）──────────────────────────────
+   * 用户 2026-12-01 拍板：**保留** Preferences 的 `BookCurrentData_<书名>` 写入。
+   *   代价是每本几百字节，换来的是「回退到旧版本 App 时进度仍可读」。
+   *
+   * ── 为什么用"回调注入"而不是让 ProgressStore 直接写 Preferences ──────────────
+   * `BookCurrentData_` 存的是**整个 `Books` 对象**（含 `localBookDurChapterPos` 等），
+   * 而 `Books` 是页面 `@State`、会被整体替换。ProgressStore 若持有它就会拿到空壳/旧壳
+   * （工程文件头已记过这个坑）。⇒ 由页面注入一个闭包，ProgressStore 只回传
+   * 「书名 + 这条记录」，页面自己决定怎么把它写进 Preferences。
+   *
+   * ⚠️ 只有**真正落盘 RDB 成功**时才镜像（见 `writeRdb` 的 then 分支），
+   *   保证两份存储的写入节奏一致，不会出现"Preferences 比 RDB 新/旧"的分叉。
+   */
+  private static prefsMirror: ((bookName: string, rec: ProgressRecord) => void) | null = null;
+
+  /** 注入 Preferences 镜像回调（传 null 关闭镜像） */
+  static setPrefsMirror(fn: ((bookName: string, rec: ProgressRecord) => void) | null): void {
+    ProgressStore.prefsMirror = fn;
+  }
+
+  /**
    * 校验用：当前书的正文总数（由阅读页在 `startPlay` 后注入）。
    *
    * ── 为什么需要它（**防御性，不是功能**）─────────────────────────────────────
@@ -391,6 +414,16 @@ export class ProgressStore {
       .then((): void => {
         hilog.info(DOMAIN, TAG, 'persisted spine=%{public}d domPos=%{public}s book=%{public}s',
           spine, dp, bookName);
+        // 用户决策 Q1=A：RDB 落盘成功后，镜像一份到 Preferences（供旧版本回退读）
+        const mirror = ProgressStore.prefsMirror;
+        if (mirror !== null) {
+          try {
+            mirror(bookName, ProgressRecord.of(spine, node, char, Date.now()));
+          } catch (e) {
+            hilog.warn(DOMAIN, TAG, 'prefsMirror failed book=%{public}s: %{public}s',
+              bookName, e instanceof Error ? e.message : String(e));
+          }
+        }
       })
       .catch((e: Error): void => {
         hilog.warn(DOMAIN, TAG, 'writeRdb failed book=%{public}s: %{public}s', bookName, e.message);

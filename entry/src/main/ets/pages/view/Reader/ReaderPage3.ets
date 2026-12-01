@@ -158,7 +158,7 @@ import FoldForm from '../../../common/utils/FoldForm';
 // 2026-11-06：外屏固定版式常量（字号/行距/留白），只在投影出口覆盖一次
 import { OuterStyle } from '../../../common/reader/OuterStyle';
 // 2026-11-06：折叠重建前的进度内存透传（真机日志：重建时磁盘值落后于内存）
-import { ReaderPosMemory, ReaderPos } from '../../../common/reader/ReaderPosMemory';
+import { ProgressStore, ProgressRecord } from '../../../common/reader/ProgressStore';
 // 2026-11-02 第 25 轮（P3 弹窗收口 B3）：弹窗打开统一走唯一出口 DialogHost
 import { DialogHost } from '../../../common/dialog/DialogHost'
 // 2026-11-04（P3 批 A-5）：本页**不再** import `ReaderPorts` —— 它在本页最后一个写点
@@ -406,8 +406,9 @@ const TAP_SWAP_MONOPOLIZE: boolean = false;
 
 /** 按书保存阅读方式的 Preferences 键前缀 */
 const READ_MODE_KEY_PREFIX: string = 'ReaderMode_';
-/** 滚动模式下写进度的最小间隔（ms）——滚动回调很密，落盘必须节流 */
-const SCROLL_PERSIST_GAP_MS: number = 1200;
+// 2026-12-01 进度重构（步骤 3）：`SCROLL_PERSIST_GAP_MS` 已删除。
+//   滚动档落盘的节流现在统一由 `ProgressStore` 内部的 `PERSIST_GAP_MS`(=1200ms，同值) 负责，
+//   页面不再自己维护节流计时器（原来那套是"9 个落点各存一份"的来源之一）。
 
 /**
  * 信息窗（含时钟/电量/书签/防窥）里的 symbol 图标**统一字号**（2026-10-19 新增）。
@@ -1211,8 +1212,8 @@ oAnimInitNode 配套） */
   @State noAnimInitNode: number = 0
   @State noAnimInitSerial: number = 0
 
-  /** 滚动模式进度落盘节流时间戳 */
-  private scrollPersistAt: number = 0
+  // 2026-12-01 进度重构（步骤 3）：`scrollPersistAt`（页面自维护的落盘节流时间戳）已删除，
+  //   节流统一由 `ProgressStore` 内部负责。
   /**
    * 最近一次自绘层（滚动 / 无动画）上报的位置 —— 切回分页时用它定位。
    *
@@ -5373,6 +5374,17 @@ oAnimInitNode 配套） */
     //   口径：只算**前台停留**（切后台由 `onAppForegroundChanged` 结算并停表），
     //   60 秒心跳落库防被杀丢段；阈值/一键回退见 `ReadTimeRecorder` 头注释。
     ReadTimeRecorder.get().attach(this.bookData.id ?? 0)
+    // ★ 2026-12-01 进度重构（步骤 3・用户决策 Q1=A）：注入 Preferences 镜像回调。
+    //   ProgressStore 每次真正落盘 RDB 成功后，会把同一条记录回传到这里，
+    //   由本页负责写进 `BookCurrentData_<书名>`（保留旧版存储，换"回退旧版本可用"）。
+    //   ⚠️ 为什么用闭包而不是让 ProgressStore 直接持 `Books`：`bookData` 是 `@State`，
+    //      `aboutToAppear` 会整体替换它（本文件多处注释已记此坑），持引用会拿到空壳。
+    //   回退：把本段删掉 / 传 null ⇒ 只写 RDB，不再镜像 Preferences。
+    ProgressStore.setPrefsMirror((bookName: string, rec: ProgressRecord): void => {
+      if (bookName === this.bookData.bookName) {
+        this.mirrorPrefsProgress(rec.spine, rec.node, rec.char);
+      }
+    })
     // ★ 必须**在 bookData 就绪之后**才注册（详见上面那段注释）：
     //   `registerTtsCallbacks()` 末尾会判断"在听的是不是本页这本"并把听书状态回拉，
     //   早于本行调用会因为 `bookData` 为空而恒判 false。
@@ -5562,19 +5574,18 @@ oAnimInitNode 配套） */
     //   否则退回持久化进度（原有行为，不变）。
     if (this.selfDrawnModeOn()) {
       const cSpine: number = temp.continueSpine ?? -1;
-      // ★ 2026-11-06 审计补：自绘档 boot 也问内存（与分页 LOCAL 分支同款优先级
-      //   CONTINUE > MEMORY > DISK）—— 重建/重进时自绘磁盘是节流滞后值
-      //   （SCROLL_PERSIST_GAP_MS），内存（若同书且未过期）更新。
-      //   domPos → 节点号还原口径与磁盘分支一致（parseDomPos[0]）。
-      const memPos: ReaderPos | null = ReaderPosMemory.recall(this.bookData.bookName);
-      let ri: number = memPos !== null ? memPos.spine
+      // ★ 2026-12-01 进度重构（步骤 3）：读口统一走 `ProgressStore.load()`。
+      //   它内部已经是 "CONTINUE 之外：内存与磁盘按 updatedAt 取新者"，
+      //   取代了原来 `ReaderPosMemory.recall()`（TTL 5min + 无条件优先）的写法。
+      //   `localBookDurChapterPos` 仍是 `startPlay` 之前的兜底来源（同一次进书的旧值）。
+      const rec: ProgressRecord | null = ProgressStore.load(this.bookData.bookName);
+      let ri: number = rec !== null ? rec.spine
         : (this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
-      let nd: number = memPos !== null ? parseDomPos(memPos.domPos)[0]
+      let nd: number = rec !== null ? rec.node
         : parseDomPos(this.bookData.localBookDurChapterPos?.startDomPos ?? '')[0];
-      // ★ 2026-12-01 进度重构（步骤 2）：进书时也要还原**字符偏移**，否则
-      //   「进书一页没翻就退出」会把 char 写回 0（真机日志第 3 次进出已实证：
-      //   `23:38:20 写 9` → `23:38:22 又写回 3`，写回的就是进书初值）。
-      let ch0: number = memPos !== null ? parseDomPos(memPos.domPos)[1]
+      // 进书时也要还原**字符偏移**，否则「进书一页没翻就退出」会把 char 写回 0
+      //（真机日志第 3 次进出已实证：`23:38:20 写 9` → `23:38:22 又写回 3`）。
+      let ch0: number = rec !== null ? rec.char
         : parseDomPos(this.bookData.localBookDurChapterPos?.startDomPos ?? '')[1];
       if (cSpine >= 0) {
         // 接续落点优先（continueNode 由 Index 从 wantParam 带来，备用坐标）
@@ -5731,17 +5742,19 @@ oAnimInitNode 配套） */
       this.continueTargetChar = cOff;
       this.startPlay(this.bookData.bookUrl ?? '', cSpine, dp);
     } else {
-      // ── 2026-11-06 折叠重建：**内存位置比磁盘新** ────────────────────────────
-      //   真机日志实证：进外屏 domPos=15，展开重建时又从磁盘读到 7（写盘还没落地）
-      //   ⇒ 用户看到"进度被重置"。这里先问内存，取不到再退回磁盘（行为同改造前）。
-      const memPos: ReaderPos | null = ReaderPosMemory.recall(this.bookData.bookName);
-      const sp: number = memPos !== null ? memPos.spine
+      // ── 2026-12-01 进度重构（步骤 3）：读口统一走 `ProgressStore.load()` ──────
+      //   它内部已按 `updatedAt` 裁决"内存与磁盘谁新"，取代原来
+      //   `ReaderPosMemory.recall()`（TTL 5min + 无条件优先于磁盘）的写法 ——
+      //   那套在"退出瞬间最后一次上报还没到"时会用旧内存顶掉新磁盘。
+      //   无记录（`rec === null`）⇒ 回退 `localBookDurChapterPos` 的旧口径。
+      const rec: ProgressRecord | null = ProgressStore.load(this.bookData.bookName);
+      const sp: number = rec !== null ? rec.spine
         : (this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
-      const dp: string = memPos !== null ? memPos.domPos
+      const dp: string = rec !== null ? rec.toDomPos()
         : (this.bookData.localBookDurChapterPos?.startDomPos ?? '');
       hilog.info(0x0000, 'ContinueIdx',
         'startPlay from %{public}s: spine=%{public}d domPos=%{public}s book=%{public}s',
-        memPos !== null ? 'MEMORY' : 'LOCAL', sp, dp, this.bookData.bookName);
+        rec !== null ? 'PROGRESS_STORE' : 'LOCAL', sp, dp, this.bookData.bookName);
       this.startPlay(this.bookData.bookUrl ?? '', sp, dp);
     }
     // ── 接续参数**一次性消费**（2026-11-09 修「颜色/落点被重放」）──────────────
@@ -5947,6 +5960,14 @@ oAnimInitNode 配套） */
       // 解析器就绪 ⇒ 允许挂载滚动视图（见 `bookHandlerReady` 字段注释）。
       // ⚠️ 必须放在这里（而不是 startPlay 开头）：此时 `getSpineItemContent()` 才可用。
       this.bookHandlerReady = true;
+      // ★ 2026-12-01 进度重构（步骤 3）：把"本书正文总数"注入 ProgressStore，
+      //   供其 `save()` 做越界防御 —— 防 bookParser 单例串台时把别的书的章号写进本书进度
+      //   （工程已确认该解析器是全局共享的，见 `TtsEngine.ets:1624-1627` 自认注释）。
+      try {
+        ProgressStore.setSpineTotal(this.bookData.bookName, this.BookHandler?.getSpineList().length ?? 0);
+      } catch (e) {
+        // 取不到就不设上界（不能因为取不到就把进度写入全部禁掉）
+      }
       // 换书 ⇒ 正文号↔目录号 的映射缓存作废（见 catalogIndexForSpine）
       this.spineToCatalog = null;
       this.catalogToSpine = null;
@@ -6864,7 +6885,12 @@ oAnimInitNode 配套） */
       //   新磁盘（startPlay LOCAL 分支 recall 优先于磁盘）⇒ 进度回退。
       //   挂到更新点后内存永远不旧于最后一次已知位置；"重建时写盘未落地"的
       //   磁盘滞后护栏（ReaderPosMemory 的原始用途）完整保留。
-      ReaderPosMemory.remember(this.bookData.bookName, data.resourceIndex, data.startDomPos);
+      // ★ 2026-12-01 进度重构（步骤 3）：分页档的**位置权威更新点**统一走 ProgressStore。
+      //   它内部：内存立即更新 + RDB 按 PERSIST_GAP_MS(1200ms) 节流写，
+      //   取代了原来「ReaderPosMemory.remember 写内存」+「pageShow 里 putSync 写 Preferences」
+      //   两条并存通路（那正是"9 个落点各存一份"的主要来源）。
+      const ps: number[] = parseDomPos(data.startDomPos ?? '');
+      ProgressStore.save(this.bookData.bookName, data.resourceIndex, ps[0], ps[1]);
       // 应用接续观测（2026-10-24）：引擎**实际落点**。与 `engine.startPlay` 一比即知
       // 接续的 domPos 有没有被采纳（若两者 spine 相同但 domPos 不同 ⇒ 引擎重算了）。
       hilog.info(0x0000, 'ContinueIdx',
@@ -12462,18 +12488,14 @@ oAnimInitNode 配套） */
     this.session.checkFinished(this.bookData);
     this.session.persistReadProgress(this.bookData);
     this.writeWebSyncAnchors();
-    // ★ 进度内存透传同步（2026-11-06 审计补）：自绘档的**位置权威更新点**（不节流）。
-    //   不挂进 persistScrollProgress 的原因与下方 publishContinueState 相同：
-    //   那条链被 SCROLL_PERSIST_GAP_MS 节流，快速滚动时会记住旧位置。
-    //   domPos 口径与落盘一致（domPosFor(node, char)），boot 侧 parseDomPos 可还原节点号+字符。
-    ReaderPosMemory.remember(this.bookData.bookName, spine, domPosFor(node, Math.max(0, startChar)));
-    // 进度落盘（节流）：合成一个与 pageShow 同构的 `PageDataInfo`，
-    // 这样"退出再进"用的还是同一条恢复链路（`resourceIndex` + `startDomPos`）。
-    const now: number = Date.now();
-    if (now - this.scrollPersistAt >= SCROLL_PERSIST_GAP_MS) {
-      this.scrollPersistAt = now;
-      this.persistScrollProgress(spine, node, startChar);
-    }
+    // ★ 2026-12-01 进度重构（步骤 3）：自绘档的**位置权威更新点**统一走 ProgressStore。
+    //   一次 `save` 同时完成：内存立即更新 + RDB 按 PERSIST_GAP_MS 节流写。
+    //   取代了两条并存通路：
+    //     · `ReaderPosMemory.remember(...)`（写内存，TTL 5min 且无条件优先于磁盘）
+    //     · 下面那段 `persistScrollProgress`（自己再 putSync 一遍 Preferences）
+    //   ⚠️ 节流节奏与原 `SCROLL_PERSIST_GAP_MS` 同值（ProgressStore 内部 PERSIST_GAP_MS=1200），
+    //     所以"落盘频率"与重构前一致，不引入可感知行为变化。
+    ProgressStore.save(this.bookData.bookName, spine, node, Math.max(0, startChar));
     // 手动滚动 ⇒ 暂停自动跟随（与分页模式的 followSuspended 同一语义：
     // 用户自己翻走了就别把他拽回去；点浮条「回到朗读」立即解除）
     //
@@ -12684,7 +12706,22 @@ oAnimInitNode 配套） */
    * @param node  页首块节点号
    * @param char  页首在节点内的字符偏移（0 = 该段起点；**不要传 undefined**）
    */
-  private persistScrollProgress(spine: number, node: number, char: number): void {
+  /**
+   * **Preferences 兼容镜像**（2026-12-01 进度重构步骤 3 改造）。
+   *
+   * ── 它现在只做一件事：把一条进度写进 Preferences 的 `BookCurrentData_<书名>` ──
+   * 为什么保留：用户决策 **Q1=A** —— 保留旧版存储，换取「回退旧版本 App 仍能读进度」。
+   * 为什么不再写 RDB：RDB 的 `localSpine/localDomPos` 已由 `ProgressStore` 统一负责
+   *   （单一写口）。本函数**只镜像**，绝不成为第二套真源。
+   *
+   * ── 谁调它 ────────────────────────────────────────────────────────────────
+   * 由 `ProgressStore.setPrefsMirror(...)` 注入的回调调用（见 `aboutToAppear`），
+   * 触发时机 = `ProgressStore` 每次**真正落盘 RDB 成功**之后 ⇒ 两份存储节奏一致。
+   *
+   * ⚠️ 仍同步写 `LastReadBookName` / `LastReadBookUrl`：桌面快捷方式与书架听书按钮
+   *   靠它们定位"最后读的书"（`BooksDao.getLastReadBook()`），与进度镜像同一时机更新。
+   */
+  private mirrorPrefsProgress(spine: number, node: number, char: number): void {
     const name: string = this.bookData.bookName;
     if (name === undefined || name === null || name.length === 0) {
       return;
@@ -12701,13 +12738,11 @@ oAnimInitNode 配套） */
       pd.state = readerCore.PageState.PAGE_ON_SHOW;
       this.bookData.localBookDurChapterPos = pd;
       this.bookData.totalChapterNum = this.CatalogList.totalCount();
-      // 应用接续：上报已移到 `onScrollPos()` 尾部（每次滚动都刷）——
-      // 这里被 `SCROLL_PERSIST_GAP_MS` 节流，放这里会导致接续上报旧位置。
       PreferencesUtil.putSync(`BookCurrentData_${name}`, this.bookData);
       PreferencesUtil.putSync('LastReadBookName', name);
       PreferencesUtil.putSync('LastReadBookUrl', this.bookData.bookUrl ?? '');
     } catch (e) {
-      hilog.warn(0x0000, 'testTag', 'persistScrollProgress failed');
+      hilog.warn(0x0000, 'testTag', 'mirrorPrefsProgress failed');
     }
   }
 
