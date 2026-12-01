@@ -45,6 +45,8 @@ import { ReaderCustomBg } from './ReaderCustomBg'
 import { ReaderFontLib } from './ReaderFontLib'
 // 2026-12-02：跨端同步（`SyncConfig`）已整体删除 ⇒ 不再 import 它的前缀常量，
 // 遗留键改为上面的字面量（见 `NAME_KEYED_PREF_PREFIXES` 处注释）。
+// 2026-12-03（体检修复 #1）：删书时必须让进度缓存同步失效，否则同名重导会继承旧位置。
+import { ProgressStore } from '../reader/ProgressStore';
 
 /** 改名结果（给 UI 直接用的文案） */
 export class RenameBookResult {
@@ -62,6 +64,15 @@ class BookRename {
   static readonly NAME_KEYED_PREF_PREFIXES: string[] = [
     'BookCurrentData_',   // 阅读进度      ReaderPage3.ets:2388,2896
     'ReaderSetting_',     // 阅读器个性化  ReaderPage3.ets:2393,2822,2907,5659
+    // ── 2026-12-03（体检修复 #2）：这两个键**一直没进清单**，属于真实漏迁 ──────────
+    // `ReaderMode_<书名>`：按书保存的阅读方式（`ReaderPage3.ets:409` READ_MODE_KEY_PREFIX）。
+    //   漏了它的后果：① 在滚动/无动画档读的书**改名后阅读方式自己变回去**（读不到新名的键，
+    //   回落到 flipMode 推导）；② 删书后同名重导**继承被删那本的档位**。
+    'ReaderMode_',
+    // `ReaderSettingVer_<书名>`：排版设置版本号（`ReaderPage3.ets:6273`）。
+    //   漏了它的后果：改名后版本号丢失 ⇒ 下面 `migrateReaderSetting` 的版本迁移被重跑一次
+    //   （通常幂等，但属于"该迁的没迁"），且删书后会留孤儿键。
+    'ReaderSettingVer_',
     // ── 跨端同步时代的**遗留键**（2026-12-02 该功能整体删除）──────────────────
     // 为什么还留着：老版本装过的设备上这些键可能仍然存在。保留在迁移清单里，
     // 改书名时会把它们一并跟着改名（不产生新数据，只是**顺手清理**，
@@ -76,6 +87,22 @@ class BookRename {
     'SyncLatest_',        // v2 中继站：最新写入的位置（遗留）
     'SyncSeq_'            // v2 中继站：全局序号计数器（遗留）
   ]
+
+  /**
+   * 按书名的键**后缀变体**（2026-12-03 体检修复 #2）。
+   *
+   * · `''`   —— 常规键，如 `ReaderMode_神墓.epub`
+   * · `'_x'` —— **展开档**（G 态 / PuraXMax 类）的独立记录。
+   *   来源：`ReaderPage3.readModeStorageKey()`
+   *   `return this.readModeSlotExpanded ? \`${base}_x\` : base;`
+   *   ⇒ 同一本书在"标准档"和"展开档"各存一份阅读方式，**两个键都要跟着改名/清理**。
+   *
+   * ⚠️ 为什么对所有前缀一律套用 `_x`（而不只对 `ReaderMode_`）：
+   *   `hasSync` 对不存在的键返回 false、`deleteSync` 对不存在的键是空操作
+   *   ⇒ 多试一次的代价可忽略（改名/删书都是低频操作），
+   *   换来的是"以后再加别的 `_x` 类变体也不会漏"。
+   */
+  static readonly NAME_KEYED_PREF_SUFFIXES: string[] = ['', '_x']
 
   /**
    * **书名清单**类存储（存的是 `string[]`，里面每个元素是书名，不是键后缀）。
@@ -268,11 +295,25 @@ class BookRename {
       console.error('BookRename.purge db failed: ' + JSON.stringify(err))
     }
     for (const prefix of BookRename.NAME_KEYED_PREF_PREFIXES) {
-      try {
-        PreferencesUtil.deleteSync(prefix + n)
-      } catch (err) {
-        console.error(`BookRename.purge pref failed at ${prefix}: ` + JSON.stringify(err))
+      for (const suffix of BookRename.NAME_KEYED_PREF_SUFFIXES) {
+        try {
+          PreferencesUtil.deleteSync(prefix + n + suffix)
+        } catch (err) {
+          console.error(`BookRename.purge pref failed at ${prefix}${suffix}: ` + JSON.stringify(err))
+        }
       }
+    }
+    // ★ 2026-12-03（体检修复 #1）：**让进度内存缓存同步失效**。
+    //   为什么必须在这里：`ProgressStore.mem` 是**进程级 static Map**、键=书名；
+    //   删书只删了 RDB 行与 Preferences 键，缓存里的记录还在。
+    //   同名文件重新导入后新行 `localSpine` 是默认 -1 ⇒ `readRdb` 返回 null ⇒
+    //   `load()` 走"内存无对手则直接返回"分支，把**已删除那本**的坐标原样交出去。
+    //   用户表现：删掉一本书 → 重导同名文件 → 打开直接落在旧位置（不是第 1 章），
+    //   与工程既定口径「删除=重置」直接冲突。
+    try {
+      ProgressStore.clear(n)
+    } catch (err) {
+      console.error('BookRename.purge progress cache failed: ' + JSON.stringify(err))
     }
     this.removeFromNameLists(n)
     try {
@@ -286,22 +327,24 @@ class BookRename {
     }
   }
 
-  /** 把 `BookCurrentData_/ReaderSetting_/WebSync_/WebSyncSeen_/ReaderBg_` 五类**键**从旧名迁到新名 */
+  /** 把按书名的各类**键**（`NAME_KEYED_PREF_PREFIXES` × `NAME_KEYED_PREF_SUFFIXES`）从旧名迁到新名 */
   private migratePrefKeys(oldName: string, newName: string): void {
     for (const prefix of BookRename.NAME_KEYED_PREF_PREFIXES) {
-      const oldKey: string = prefix + oldName
-      const newKey: string = prefix + newName
-      try {
-        if (!PreferencesUtil.hasSync(oldKey)) {
-          continue
+      for (const suffix of BookRename.NAME_KEYED_PREF_SUFFIXES) {
+        const oldKey: string = prefix + oldName + suffix
+        const newKey: string = prefix + newName + suffix
+        try {
+          if (!PreferencesUtil.hasSync(oldKey)) {
+            continue
+          }
+          // 新名字已有同键（极端情况：新名与另一本已存在的书重名）⇒ 保留既有值，只删旧键
+          if (!PreferencesUtil.hasSync(newKey)) {
+            PreferencesUtil.putSync(newKey, PreferencesUtil.getSync(oldKey, ''))
+          }
+          PreferencesUtil.deleteSync(oldKey)
+        } catch (err) {
+          console.error(`BookRename.migratePrefKeys failed at ${prefix}${suffix}: ` + JSON.stringify(err))
         }
-        // 新名字已有同键（极端情况：新名与另一本已存在的书重名）⇒ 保留既有值，只删旧键
-        if (!PreferencesUtil.hasSync(newKey)) {
-          PreferencesUtil.putSync(newKey, PreferencesUtil.getSync(oldKey, ''))
-        }
-        PreferencesUtil.deleteSync(oldKey)
-      } catch (err) {
-        console.error(`BookRename.migratePrefKeys failed at ${prefix}: ` + JSON.stringify(err))
       }
     }
   }
