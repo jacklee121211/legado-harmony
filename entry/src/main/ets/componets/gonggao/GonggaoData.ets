@@ -116,7 +116,7 @@ export const GONGGAO_OK_TEXT: string = '我知道了';
 export const GONGGAO_SET_VERSION: string = '3.2.2';
 
 /** 本版公告开关：false = 内容保留但本版不弹（下个版本可原样复用） */
-export const GONGGAO_SET_ENABLED: boolean = true;
+export const GONGGAO_SET_ENABLED: boolean = false;
 
 export const GONGGAO_ITEMS: GonggaoItem[] = [
   {
