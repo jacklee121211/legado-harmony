@@ -47,17 +47,6 @@ export interface ReaderBookSnapshot {
   totalChapterNum: number
   finishedTime: number
   /**
-   * 精确位置 · 正文号（`-1` = 本次不涉及）。
-   *
-   * ⚠️ 2026-12-01 自查修正：本字段**不再被 `saveProgress` 写库**。
-   *   `localSpine/localDomPos` 的唯一写者是 `common/reader/ProgressStore.ets`。
-   *   保留在快照里只为**只读投影**（例如将来需要在不进阅读页时读取），
-   *   任何"写库"用途都必须回到 ProgressStore（单一通路）。
-   */
-  localSpine?: number
-  /** 精确位置 · domPos 字符串（只读投影，同 `localSpine` 的说明） */
-  localDomPos?: string
-  /**
    * PDF 当前页码（0 基；`-1` = 非 PDF / 本次不涉及 PDF）。
    * 2026-12-01（Q2=B）新增：PDF 进度**只**走这一列，不再污染 `durChapterIndex`。
    */
@@ -80,10 +69,6 @@ export class ReaderPorts {
         durChapterTitle: book.durChapterTitle ?? '',
         totalChapterNum: book.totalChapterNum ?? 0,
         finishedTime: book.finishedTime ?? 0,
-        // 精确位置从内存里的 ReaderKit 结构投影成两个基础类型（2026-12-08）。
-        // `localBookDurChapterPos` 为空 ⇒ spine = -1 ⇒ 落库时**不覆盖**已有列。
-        localSpine: book.localBookDurChapterPos?.resourceIndex ?? -1,
-        localDomPos: book.localBookDurChapterPos?.startDomPos ?? '',
         // PDF 页码（Q2=B）：从 `book.pdfPage` 投影；`-1` = 本次不涉及 PDF ⇒ 落库时不覆盖。
         pdfPage: book.pdfPage ?? -1
       }

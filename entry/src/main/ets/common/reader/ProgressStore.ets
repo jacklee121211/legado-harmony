@@ -153,8 +153,8 @@ export class ProgressStore {
    * ⚠️ 只有**真正落盘 RDB 成功**时才镜像（见 `writeRdb` 的 then 分支），
    *   保证两份存储的写入节奏一致，不会出现"Preferences 比 RDB 新/旧"的分叉。
    *
-   * ⚠️ 回调只传**书名**：镜像端（阅读页）需要的坐标已由它在写点上**同步**对齐进
-   *   `bookData.localBookDurChapterPos`（见 `ReaderPage3.syncLocalDurChapterPos`），
+   * ⚠️ 回调只传**书名**：镜像端（阅读页）需要的坐标从它自己的**唯一真理**
+   *   `liveSpine/liveNode/liveChar` 投影得到（见 `ReaderPage3.mirrorPrefsProgress`），
    *   这里再传一遍等于给同一事实开第二个来源。
    */
   private static prefsMirror: ((bookName: string) => void) | null = null;

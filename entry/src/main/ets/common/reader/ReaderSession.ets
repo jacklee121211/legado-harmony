@@ -145,7 +145,9 @@ export interface PublishFacts {
   setting: readerCore.ReaderSetting;
   /** 当前阅读方式（原 `this.readMode`；0=仿真 / 1=横滑 / 2=滚动 / 3=无动画） */
   readMode: number;
-  /** 当前是否处于**任一自绘层**（原 `this.selfDrawnModeOn()`；滚动 / 无动画 = true） */
+  /** 当前是否处于**任一自绘层**（原 `this.selfDrawnModeOn()`；滚动 / 无动画 = true）
+   *  ⚠️ 2026-12-01 终态：位置已统一为 `live*`，本字段**不再参与位置计算**；
+   *     保留是因为其他上报路径（听书状态）仍需要"是否自绘档"这个信息。 */
   selfDrawn: boolean;
   /** 自绘层实时章节号（原 `this.scrollSpine`；分页模式该值无意义，`selfDrawn=false` 时不被读） */
   scrollSpine: number;
@@ -395,9 +397,8 @@ export class ReaderSession {
    *   `SCROLL_PERSIST_GAP_MS` 节流，快速滚动时会上报旧位置（真机日志 01:18:00 实证）。
    */
   publishContinueState(facts: PublishFacts): void {
-    // 位置统一走 `currentPosition()`（滚动=实时值 / 分页=pageShow 值）
-    const pos: ReaderPosition = currentPosition(facts.selfDrawn, facts.scrollSpine,
-      facts.scrollNode, facts.scrollChar, facts.book.localBookDurChapterPos, this.pageRange);
+    // ★ 终态：位置只有一份（`live*`），不再按模式分支、不再读 `localBookDurChapterPos`。
+    const pos: ReaderPosition = currentPosition(facts.scrollSpine, facts.scrollNode, facts.scrollChar);
     // 双坐标：domPos 与 (node, char) 一并带（对端 domPos 异常时用 node/char 重算）
     this.publishContinueStateWith(facts, pos.spine, domPosFor(pos.node, pos.char),
       pos.node, pos.char, TtsEngine.getState() !== 'stopped');

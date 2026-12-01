@@ -28,11 +28,11 @@
 //
 // 回退：把本文件的函数原样搬回 `ReaderPage3.ets`（git revert 对应提交即可）。
 
-import { readerCore } from '@kit.ReaderKit';
 import { BookmarkPorts } from './BookmarkPorts';
 import { BookmarkRow } from '../../database/dao/BookmarksDao';
 import { PROGRESS_TIP_W, PROGRESS_UNIT_MAX } from './ReaderConst';
-import { PageRange } from './ReaderCalibMath';
+// 2026-12-01 终态：`readerCore` / `PageRange` 两个 import 已删除 ——
+//   `currentPosition()` 简化为"纯规范化"后不再需要 `PageDataInfo` 与页范围参数。
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 一、位置换算（ReaderKit 坐标系：spine / 块节点 / 节点内字符）
@@ -81,61 +81,52 @@ export interface ReaderPosition {
 }
 
 /**
- * 本页的"当前位置"曾经有**三套表示、三套更新时机**，任何新功能接进来都要先
- * 猜"该读哪一个"——接续功能就因此踩坑（真机日志 01:18:00：滚动模式上报成了章首）。
+ * 把「页面的运行时位置真理」规范化成 `ReaderPosition`（全工程唯一出口）。
  *
- * | 状态 | 更新时机 | 能否代表"用户此刻在哪" |
- * |---|---|---|
- * | `scrollSpine` / `scrollNode` | 滚动模式**每次**滚动事件（`onScrollPos` 开头） | ✅ 滚动模式**实时**位置 |
- * | `bookData.localBookDurChapterPos` | 分页模式每次 `pageShow`；滚动模式只在**节流**落盘时 | ⚠️ 滚动模式是**滞后**值 |
- * | `pageRange` | 两种模式都更新，但是**页范围**不是单点 | ⚠️ 只适合"目标是否在页内"判断 |
+ * ══════════════════════════════════════════════════════════════════════════
+ * 2026-12-01 进度重构（终态）—— 本函数从"4 层分支瀑布"变成"纯规范化"
+ * ══════════════════════════════════════════════════════════════════════════
+ * 旧实现（已删除）的签名是：
+ * ```
+ * currentPosition(selfDrawn, scrollSpine, scrollNode, scrollChar, durPos, range)
+ *   if (selfDrawn) return scroll*
+ *   if (durPos)    return parseDomPos(durPos.startDomPos)
+ *   if (range)     return range 页首
+ *   return (0,0,0)
+ * ```
+ * 那 4 层分支存在的原因，是"位置"在页面里有**多份表示**：
+ *   · `scrollSpine/scrollNode/liveChar`（自绘档）
+ *   · `bookData.localBookDurChapterPos`（分页档，ReaderKit 的 `PageDataInfo`）
+ *   · `session.pageRange`（当前页范围）
+ * 同一事实多份表示 ⇒ 每处取值都要重新判断"哪份有效" ⇒ 分支必然越来越多。
  *
- * ── 谁应该调它 ────────────────────────────────────────────────────────────
- * 任何"需要知道用户此刻读到哪儿"的功能，**一律调本方法**，不要直接读上面三个字段：
- * · 应用接续（`publishContinueState`）✅ 已迁移（2026-11-04 A-5：它本身已搬进 `ReaderSession`）
- * · 书签新增 / 双端同步锚点 / 阅读统计 / TTS 回跳
- *   （这些目前各自读 `pageRange` 或 `localBookDurChapterPos`，**属历史实现**，
- *     行为已验证，暂不强改；但**新增功能必须走本方法**。）
+ * 终态已把页面统一成**一份运行时真理** `liveSpine/liveNode/liveChar`：
+ *   · 分页档由 `pageShow` 更新；
+ *   · 自绘档由 `applySelfDrawnPos` 更新；
+ *   · 进书落点由入口初始化。
+ * 因此取值不再需要知道"当前是什么阅读模式"，本函数只剩**边界规范化**职责：
+ *   去非法值（NaN/Infinity）、去负号、取整。
  *
- * ── 分模式取值 ────────────────────────────────────────────────────────────
- * · **自绘层（滚动 / 无动画）**：读 `scrollSpine` / `scrollNode`（实时，未被节流）
- * · **分页模式**：读 `localBookDurChapterPos`（`pageShow` 每翻一页就更新，够实时）
- * · 两者都拿不到 ⇒ 兜底 `pageRange` 的页首；再不行 ⇒ `(0,0,0)`
+ * ⚠️ `spine` 非法时返回 `-1`（而不是 0）：调用方普遍用 `pos.spine < 0` 判断
+ *   "本次拿不到位置，别写库"。若返回 0 会变成"写到第 0 章"，那是数据污染。
  *
  * ⚠️ 不要在这里做节流/缓存：调用方语义就是"要此刻的准确位置"。
  *
- * 2026-11-04（P3 批 A-5）：本函数现在唯一的调用方是 `ReaderSession.publishContinueState()`。
- *
- * @param selfDrawn 是否处于**任一自绘阅读层**（原 `this.selfDrawnModeOn()`）
- * @param scrollSpine 自绘层实时章节号（原 `this.scrollSpine`）
- * @param scrollNode 自绘层实时块节点号（原 `this.scrollNode`）
- * @param scrollChar 自绘层实时**块内字符偏移**（原 `this.liveChar`，2026-12-01 重构新增）
- * @param durPos 分页模式落盘的进度（原 `this.bookData.localBookDurChapterPos`）
- * @param range 当前页范围（原 `this.pageRange`）
- *
- * ⚠️ 2026-12-01 重构：`scrollChar` 形参是本函数**唯一的行为修正**。
- *   旧实现自绘分支硬编码 `char: 0`（原文 `return { spine: scrollSpine, node: scrollNode, char: 0 }`），
- *   导致「退书补最后一笔」「应用接续」两条出口写出去的 `domPos` 字符位恒为 0
- *   ⇒ 若页首是上一页延续下来的半段，恢复时会落到**该段起点所在的那一页**，
- *   用户观感就是「退出重进退一页/几页」（真机日志实锤，见事实清单 D1）。
- *   分页分支本来就从 `pd.startDomPos` 解析出真实 char，**不受影响、逻辑未动**。
+ * @param spine 正文号（ReaderKit `resourceIndex` / 自绘层 spine），非法 ⇒ 返回 -1
+ * @param node  块节点号（0 基）
+ * @param char  块内字符偏移（0 = 该段起点）
  */
-export function currentPosition(selfDrawn: boolean, scrollSpine: number, scrollNode: number,
-  scrollChar: number, durPos: readerCore.PageDataInfo | null | undefined,
-  range: PageRange | null): ReaderPosition {
-  if (selfDrawn) {
-    return { spine: scrollSpine, node: scrollNode, char: Math.max(0, Math.floor(scrollChar)) };
+export function currentPosition(spine: number, node: number, char: number): ReaderPosition {
+  if (!Number.isFinite(spine)) {
+    return { spine: -1, node: 0, char: 0 };
   }
-  const pd: readerCore.PageDataInfo | null | undefined = durPos;
-  if (pd !== null && pd !== undefined) {
-    const parsed: number[] = parseDomPos(pd.startDomPos ?? '');
-    return { spine: pd.resourceIndex ?? 0, node: parsed[0], char: parsed[1] };
+  const s: number = Math.floor(spine);
+  if (s < 0) {
+    return { spine: -1, node: 0, char: 0 };
   }
-  const r: PageRange | null = range;
-  if (r !== null) {
-    return { spine: r.spine, node: r.startNode, char: r.startChar };
-  }
-  return { spine: 0, node: 0, char: 0 };
+  const n: number = Number.isFinite(node) ? Math.max(0, Math.floor(node)) : 0;
+  const c: number = Number.isFinite(char) ? Math.max(0, Math.floor(char)) : 0;
+  return { spine: s, node: n, char: c };
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

@@ -1212,17 +1212,40 @@ oAnimInitNode 配套） */
   @State noAnimInitNode: number = 0
   @State noAnimInitSerial: number = 0
 
-  // 2026-12-01 进度重构（步骤 3）：`scrollPersistAt`（页面自维护的落盘节流时间戳）已删除，
-  //   节流统一由 `ProgressStore` 内部负责。
+  // 2026-12-01 进度重构（终态）：`scrollPersistAt` 已删除，节流统一由 `ProgressStore` 负责。
   /**
-   * 最近一次自绘层（滚动 / 无动画）上报的位置 —— 切回分页时用它定位。
+   * ══════════════════════════════════════════════════════════════════════════
+   * **运行时唯一位置真理**：`liveSpine` / `liveNode` / `liveChar`
+   * ══════════════════════════════════════════════════════════════════════════
    *
-   * ⚠️ 两档**共用**这两个字段：它们表达的是"自绘层此刻停在哪一段"，
-   *    而两档不会同时生效（`readMode` 是单值），所以共用不会串。
-   *    切档动作只会改写 `scrollInit*` / `noAnimInit*` 之一，不影响这里。
+   * ── 为什么是这三个字段，而不是以前那一堆 ────────────────────────────────────
+   * 重构前，"此刻读到哪儿"有多份表示：
+   *   · `scrollSpine/scrollNode`（自绘档）
+   *   · `bookData.localBookDurChapterPos`（分页档，ReaderKit 的 `PageDataInfo`）
+   *   · `session.pageRange`（当前页范围）
+   *   · `ReaderPosMemory`（TTL 缓存，已删）
+   * 于是每次取值都要写一个"按模式分支的瀑布"（旧 `currentPosition()` 有 4 层）——
+   * 那正是"补丁叠出来的正常"的根源：**同一事实多份表示 ⇒ 必然分叉**。
+   *
+   * 终态只保留这一份：**不论分页还是自绘，位置都以 `live*` 为准**。
+   * 两个模式的差别只体现在"谁负责更新它"：
+   *    · 分页档：`pageShow` 回调（引擎排完版给出的真值）
+   *    · 自绘档：`applySelfDrawnPos`（自绘层滚动/翻页上报）
+   * 其余所有地方（退书、接续上报、切档、进书恢复）**只读这一份**。
+   *
+   * ── `bookData.localBookDurChapterPos` 现在是什么角色 ────────────────────────
+   * 降级为**边界投影**，只有两个用途，运行期不再读它：
+   *   ① 入口：Preferences 里旧版本存下的坐标，作为 `ProgressStore.load()` 取不到时的兜底输入；
+   *   ② 出口：`mirrorPrefsProgress()` 写 `BookCurrentData_` 时临时投影进去（Q1=A 兼容）。
+   * ⇒ 它不再参与任何"当前在哪"的判断，因此也不会再出现"两份表示谁新"的问题。
+   *
+   * ── 三个字段的语义（全部 0 基）──────────────────────────────────────────────
+   *   `liveSpine`：正文号（ReaderKit 的 `resourceIndex` / 自绘层的 spine）
+   *   `liveNode` ：块节点号（`domPos` 里的 `2*node+1` 反解出来那个）
+   *   `liveChar` ：块内字符偏移（页首那个字；分页档从 `startDomPos` 的 `#char` 解析）
    */
-  private scrollSpine: number = 0
-  private scrollNode: number = 0
+  private liveSpine: number = 0
+  private liveNode: number = 0
   /**
    * 「刚从滚动模式切到分页模式时，我们请求落位的那一段」（-1 = 无）。
    *
@@ -5405,8 +5428,7 @@ oAnimInitNode 配套） */
     //   回退：把本段删掉 / 传 null ⇒ 只写 RDB，不再镜像 Preferences。
     ProgressStore.setPrefsMirror((bookName: string): void => {
       if (bookName === this.bookData.bookName) {
-        // 坐标已由写点同步对齐进 `bookData`（见 `syncLocalDurChapterPos`），
-        // 这里只需把 `bookData` 镜像进 Preferences。
+        // 坐标由 `mirrorPrefsProgress` 从唯一真理 `live*` 投影得到，无需再传形参。
         this.mirrorPrefsProgress();
       }
     })
@@ -5623,8 +5645,8 @@ oAnimInitNode 配套） */
           'selfDrawn init from CONTINUE: spine=%{public}d node=%{public}d char=%{public}d (local was spine=%{public}d)',
           ri, nd, ch0, this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
       }
-      this.scrollSpine = ri;
-      this.scrollNode = nd;
+      this.liveSpine = ri;
+      this.liveNode = nd;
       // ★ 2026-12-01 进度重构（步骤 2）：进书即对齐 `liveChar`，
       //   保证"一页没翻就退出"写回的是进书那一刻的 char，而不是 0。
       this.liveChar = Math.max(0, Math.floor(ch0));
@@ -5777,6 +5799,14 @@ oAnimInitNode 配套） */
         : (this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
       const dp: string = rec !== null ? rec.toDomPos()
         : (this.bookData.localBookDurChapterPos?.startDomPos ?? '');
+      // ★ 终态：进书即把落点写入**唯一真理** `live*`。
+      //   为什么必须在这里也写：`pageShow` 要等引擎排完版才来，若用户"进书立刻退出"
+      //   （或排版失败走兜底），`persistFinalPosition` 读的就是 `live*`——
+      //   不先对齐就会写出 0/旧值。这是"入口也必须是真理来源"的一致性要求。
+      const ps0: number[] = parseDomPos(dp);
+      this.liveSpine = sp;
+      this.liveNode = ps0[0];
+      this.liveChar = ps0[1];
       hilog.info(0x0000, 'ContinueIdx',
         'startPlay from %{public}s: spine=%{public}d domPos=%{public}s book=%{public}s',
         rec !== null ? 'PROGRESS_STORE' : 'LOCAL', sp, dp, this.bookData.bookName);
@@ -6894,12 +6924,18 @@ oAnimInitNode 配套） */
         }
         return;
       }
-      this.bookData.localBookDurChapterPos = data;
-      // ★ 2026-12-01 进度重构（步骤 2）：分页档的**字符偏移权威更新点**。
-      //   引擎回报的 `startDomPos` 本身就带页首字符（格式 `X=0#char;@;0`），
-      //   旧实现只用它的 node 部分、把 char 丢了 ⇒ 退书/接续写出去的 char 恒 0。
-      //   `parseDomPos` 的返回是 `[块节点号, 块内字符]`（见 ReaderProgressIo）。
-      this.liveChar = parseDomPos(data.startDomPos ?? '')[1];
+      // ★ 2026-12-01 进度重构（终态）：分页档也把位置写进**唯一真理** `live*`。
+      //   以前这里只写 `bookData.localBookDurChapterPos`，导致"分页档的位置"和
+      //   "自绘档的位置"住在两个地方，取值时必须按模式分支（旧 `currentPosition()`
+      //   的 4 层瀑布）——那正是"补丁叠出来的正常"的根源。
+      //   ⚠️ 现在**不再**写 `localBookDurChapterPos`：它已降级为"仅入口输入 /
+      //   Preferences 镜像输出"的边界投影，运行期唯一真理只有 `live*`。
+      //   引擎回报的 `startDomPos` 格式为 `X=0#char;@;0`，`parseDomPos` 返回
+      //   `[块节点号, 块内字符]`；旧实现只用 node 部分、把 char 丢了 ⇒ 退书写出去 char 恒 0。
+      const pp: number[] = parseDomPos(data.startDomPos ?? '');
+      this.liveSpine = data.resourceIndex;
+      this.liveNode = pp[0];
+      this.liveChar = pp[1];
       // 媒体（v2）：按当前章**按需扫**，同章只扫一次（护栏见 `scanChapterMedia`）。
       // 放在这里而不是 `startPlay`：① 章号是引擎排完版给出的真值，不是我们猜的；
       // ② 首屏排版早已完成，6ms 的单章扫描不影响任何感知。
@@ -10564,7 +10600,7 @@ oAnimInitNode 配套） */
             chapters: this.bookMedia,
             // 当前章：用与"恢复进度"同源的那个字段（`localBookDurChapterPos.resourceIndex`，
             // 见本文件其它恢复链路），面板只拿它做高亮，不参与任何定位/写库。
-            currentSpine: this.bookData.localBookDurChapterPos?.resourceIndex ?? -1,
+            currentSpine: this.liveSpine,
             onClose: (): void => {
               this.showMediaPanel = false
             },
@@ -12191,10 +12227,10 @@ oAnimInitNode 配套） */
       // ── 分页 → 自绘层（滚动 / 无动画）：以"当前页首"为起点 ──────────────────
       // 两档共用同一段算法：坐标同源，只是交给不同的自绘层当初始位置。
       const r = this.session.pageRange;
-      let spine: number = r !== null ? r.spine
-        : (this.bookData.localBookDurChapterPos?.resourceIndex ?? 0);
-      let node: number = r !== null ? r.startNode
-        : parseDomPos(this.bookData.localBookDurChapterPos?.startDomPos ?? '')[0];
+      // ★ 终态：分页档位置也住在 `live*`（`pageShow` 持续更新），不再读
+      //   `localBookDurChapterPos` —— 后者已降级为"仅入口输入/镜像输出"的边界投影。
+      let spine: number = r !== null ? r.spine : this.liveSpine;
+      let node: number = r !== null ? r.startNode : this.liveNode;
       // ⚠️ 反"往回跑"：刚从自绘层切过来、且当前页仍覆盖我们上次请求的那一段 ⇒ 用它。
       //    （理由与实测数据见 `pagedRestoreSpine` 字段注释）
       if (r !== null && this.pagedRestoreSpine === r.spine && this.pagedRestoreNode >= 0
@@ -12223,9 +12259,9 @@ oAnimInitNode 配套） */
       //   ⇒ 退出重进落到错误的段内位置。`scrollInitChar` 是"输入给自绘层"，
       //   `liveChar` 是"当前真实位置"，两者在交接这一刻必须同值。
       this.liveChar = this.scrollInitChar;
-      // 两档共用 `scrollSpine/scrollNode` 这对"自绘层当前位置"字段
-      this.scrollSpine = spine;
-      this.scrollNode = node;
+      // 终态：`liveSpine/liveNode/liveChar` 是**唯一**位置真理（分页/自绘共用）
+      this.liveSpine = spine;
+      this.liveNode = node;
       // 交接本身是程序行为：给锚点一个 500ms 宽限，首次位置上报不会被误判成"用户滚动"
       this.lastNavMs = Date.now();
       if (next === READ_MODE_SCROLL) {
@@ -12263,8 +12299,8 @@ oAnimInitNode 配套） */
       // 自绘层 → 分页：让引擎定位到自绘位置。
       // ⚠️ 先把 `pageRange` 清空：`requestLocate()` 会先判"目标是否已在当前页内"，
       //    而此刻的 pageRange 还是**自绘层的可视范围**，不清就会误判"已可见"而跳过翻页。
-      let spine: number = this.scrollSpine;
-      let node: number = this.scrollNode;
+      let spine: number = this.liveSpine;
+      let node: number = this.liveNode;
       // ★ 锚点优先：自绘层页首（42）不能把书签节点（44）顶掉
       if (useAnchor) {
         spine = this.anchorSpine;
@@ -12281,16 +12317,19 @@ oAnimInitNode 配套） */
       // 同一套坐标、同一份版式 ⇒ 直接把现有位置交给目标层即可，**不碰引擎**。
       // 这正是用户要的"天然自然过渡"：两边版式参数由同一批方法算出，页边界由同一套
       // `EngineLines` 行数据切，所以落在同一段上，不跳。
-      let spine: number = this.scrollSpine;
-      let node: number = this.scrollNode;
+      let spine: number = this.liveSpine;
+      let node: number = this.liveNode;
       if (useAnchor) {
         spine = this.anchorSpine;
         node = this.anchorNode;
         this.scrollInitChar = Math.max(0, this.anchorChar);
       }
-      // ★ 2026-12-01 自查修正：切回自绘档（自绘↔自绘：上下 ↔ 无动画）时同步对齐 `liveChar`。
-      //   理由同上方"分页→自绘"分支：避免"切档后立刻退出"读到上一段会话的残留 char。
-      //   分页→分页 不会走到本分支，无副作用。
+      // ★ 2026-12-01 终态：切档后立即把 `live*` 对齐成**交接后的真实起点**。
+      //   为什么要同时写 spine/node/char 三个：`live*` 是唯一真理，
+      //   "切档 → 新层还没上报 → 用户退出"这段窗口里，`persistFinalPosition`
+      //   只能读到 `live*`；只对齐 char 会让 spine/node 停在切换前的旧值。
+      this.liveSpine = spine;
+      this.liveNode = node;
       this.liveChar = Math.max(0, this.scrollInitChar);
       if (next === READ_MODE_SCROLL) {
         this.scrollInitSpine = spine;
@@ -12498,21 +12537,14 @@ oAnimInitNode 配套） */
     if (!this.selfDrawnModeOn()) {
       return;
     }
-    this.scrollSpine = spine;
-    this.scrollNode = node;
+    this.liveSpine = spine;
+    this.liveNode = node;
     // ★ 2026-12-01 进度重构（步骤 2）：自绘档的**字符偏移权威更新点**。
     //   这是"用户此刻可看到的首字"的唯一真值来源（两个自绘层 `reportAt` 都传真值：
     //   `ReaderPageNoAnim.ets:691` / `ReaderScrollView.ets:863` 的 `charFrom`）。
     //   ⚠️ 必须在这里写（而不是只在切档时写 `scrollInitChar`）：
     //     `scrollInitChar` 是"交给自绘层的输入"，滚动之后就不再有意义了。
     this.liveChar = Math.max(0, Math.floor(startChar));
-    // ★ 2026-12-01 自查修正（时序）：**先把坐标同步对齐进 `bookData`**，再做下面任何写库。
-    //   本方法后面有两条链会读 `bookData.localBookDurChapterPos`：
-    //     · `persistReadProgress()`（5s 节流写 RDB，经 `snapshotOf`）
-    //     · `ProgressStore.save()` → `writeRdb` → `.then` 镜像 Preferences
-    //   只要有一条先读到旧值，RDB/Preferences 就会被旧坐标覆盖（进程重启后仍退页）。
-    //   详见 `syncLocalDurChapterPos()` 的注释。
-    this.syncLocalDurChapterPos(spine, node, startChar);
     const range: PageRange = {
       spine: spine, startNode: node, startChar: Math.max(0, startChar),
       // endChar 兜底：上报方没给（<=0）时仍用「到段尾」的大值，避免页末段被误判出页
@@ -12542,8 +12574,8 @@ oAnimInitNode 配套） */
     //     · 下面那段 `persistScrollProgress`（自己再 putSync 一遍 Preferences）
     //   ⚠️ 节流节奏与原 `SCROLL_PERSIST_GAP_MS` 同值（ProgressStore 内部 PERSIST_GAP_MS=1200），
     //     所以"落盘频率"与重构前一致，不引入可感知行为变化。
-    // ⚠️ 坐标同步对齐已在方法开头做过（见 `syncLocalDurChapterPos` 调用处的注释），
-    //   这里只负责把同一份坐标交给 ProgressStore（内存 + RDB 节流写）。
+    // 终态：位置真理 `live*` 已在方法开头更新，这里把同一份坐标交给 ProgressStore
+    //   （内存立即更新 + RDB 按 1200ms 节流写）。不再有"两份坐标谁新"的问题。
     ProgressStore.save(this.bookData.bookName, spine, node, Math.max(0, startChar));
     // 手动滚动 ⇒ 暂停自动跟随（与分页模式的 followSuspended 同一语义：
     // 用户自己翻走了就别把他拽回去；点浮条「回到朗读」立即解除）
@@ -12642,8 +12674,8 @@ oAnimInitNode 配套） */
       setting: this.projectSetting(),
       readMode: this.readMode,
       selfDrawn: this.selfDrawnModeOn(),
-      scrollSpine: this.scrollSpine,
-      scrollNode: this.scrollNode,
+      scrollSpine: this.liveSpine,
+      scrollNode: this.liveNode,
       // 2026-12-01 进度重构（步骤 2）：接续上报也要带真实字符偏移，
       // 否则对端 `domPos` 的 char 恒 0、落到「该段起点那一页」。
       scrollChar: this.liveChar,
@@ -12765,12 +12797,17 @@ oAnimInitNode 配套） */
    * `localBookDurChapterPos` 的类型是 ReaderKit 的 `readerCore.PageDataInfo`，
    * `snapshotOf()` / `startPlay()` 都按它取 `resourceIndex` 与 `startDomPos`
    * （`ReaderPorts.ets:81-82`）。构造方式与 `mirrorPrefsProgress` 完全一致。
+   *
+   * ⚠️ 2026-12-01 终态：本方法**只剩一个调用点**（`mirrorPrefsProgress`）。
+   *   位置真理已统一为 `live*`，运行期不再有任何地方读 `localBookDurChapterPos`，
+   *   所以不需要在"写点上同步对齐"（那套时序补丁已随之消失）。
+   *   它现在只是"把 `live*` 投影成旧版本能读的 `PageDataInfo`"。
    */
-  private syncLocalDurChapterPos(spine: number, node: number, char: number): void {
+  private projectLiveToPageDataInfo(): void {
     try {
       const pd = new readerCore.PageDataInfo('', '');
-      pd.resourceIndex = spine;
-      pd.startDomPos = domPosFor(node, Math.max(0, Math.floor(char)));
+      pd.resourceIndex = this.liveSpine;
+      pd.startDomPos = domPosFor(this.liveNode, Math.max(0, Math.floor(this.liveChar)));
       pd.endDomPos = pd.startDomPos;
       pd.pageOffset = 0;
       pd.pageHeaderContent = '';
@@ -12779,12 +12816,12 @@ oAnimInitNode 配套） */
       this.bookData.localBookDurChapterPos = pd;
       this.bookData.totalChapterNum = this.CatalogList.totalCount();
     } catch (e) {
-      hilog.warn(0x0000, 'testTag', 'syncLocalDurChapterPos failed');
+      hilog.warn(0x0000, 'testTag', 'projectLiveToPageDataInfo failed');
     }
   }
 
   /**
-   * **Preferences 兼容镜像**（2026-12-01 进度重构步骤 3 改造）。
+   * **Preferences 兼容镜像**（2026-12-01 进度重构终态）。
    *
    * ── 它现在只做一件事：把一条进度写进 Preferences 的 `BookCurrentData_<书名>` ──
    * 为什么保留：用户决策 **Q1=A** —— 保留旧版存储，换取「回退旧版本 App 仍能读进度」。
@@ -12795,10 +12832,10 @@ oAnimInitNode 配套） */
    * 由 `ProgressStore.setPrefsMirror(...)` 注入的回调调用（见 `aboutToAppear`），
    * 触发时机 = `ProgressStore` 每次**真正落盘 RDB 成功**之后 ⇒ 两份存储节奏一致。
    *
-   * ⚠️ 本方法**不再改** `bookData.localBookDurChapterPos`（2026-12-01 自查修正）：
-   *   它跑在异步 `.then()` 里，改 `@State` 既晚于 `snapshotOf()` 又可能落在页面销毁之后。
-   *   内存对齐改由写点同步调 `syncLocalDurChapterPos()` 完成（单一职责）。
-   *   ⇒ 因此本方法**不需要**坐标形参：`bookData` 里已是同步对齐好的最新坐标。
+   * ── 坐标从哪来 ─────────────────────────────────────────────────────────────
+   * 从**唯一真理** `live*` 投影（`projectLiveToPageDataInfo`）。因为运行期没人再读
+   * `localBookDurChapterPos`，所以这里改它不再有"改晚了被别处读到旧值"的风险
+   * —— 那是重构中间态才存在的时序问题，终态已从结构上消失。
    *
    * ⚠️ 仍同步写 `LastReadBookName` / `LastReadBookUrl`：桌面快捷方式与书架听书按钮
    *   靠它们定位"最后读的书"（`BooksDao.getLastReadBook()`），与进度镜像同一时机更新。
@@ -12808,8 +12845,9 @@ oAnimInitNode 配套） */
     if (name === undefined || name === null || name.length === 0) {
       return;
     }
-    // 页面已销毁 ⇒ 只写 Preferences，不再触碰任何页面状态（防写已销毁组件）
     try {
+      // 先把 `live*` 投影成旧版本认识的 `PageDataInfo`（Preferences 里存的是整个 Books）
+      this.projectLiveToPageDataInfo();
       PreferencesUtil.putSync(`BookCurrentData_${name}`, this.bookData);
       PreferencesUtil.putSync('LastReadBookName', name);
       PreferencesUtil.putSync('LastReadBookUrl', this.bookData.bookUrl ?? '');
@@ -12849,20 +12887,15 @@ oAnimInitNode 配套） */
       return;
     }
     try {
-      // `currentPosition` 的 `scrollChar` 形参必须传 `this.liveChar`（真实字符偏移），
-      // 否则退回旧行为（char 恒 0），"退书补最后一笔"又会写错 char。
-      const pos: ReaderPosition = currentPosition(this.selfDrawnModeOn(),
-        this.scrollSpine, this.scrollNode, this.liveChar,
-        this.bookData.localBookDurChapterPos, this.session.pageRange);
+      // ★ 终态：位置只有一个来源 `live*`，不再需要按模式分支、也不再需要 `pageRange` 兜底。
+      const pos: ReaderPosition = currentPosition(this.liveSpine, this.liveNode, this.liveChar);
       if (pos.spine < 0) {
         return;
       }
-      // ★ 2026-12-01 自查修正（时序）：**先同步对齐** `bookData.localBookDurChapterPos`，
-      //   再 save。否则紧随其后的 `flushReadProgressThenNotifyShelf()` 经
-      //   `snapshotOf(book)` 读到旧坐标，会发出第二条 UPDATE 把刚写的新值覆盖掉
-      //   （详见 `syncLocalDurChapterPos()` 的注释）。
-      this.syncLocalDurChapterPos(pos.spine, pos.node, pos.char);
-      // ★ 单一写口：force=true 绕过节流，RDB + Preferences 都由 ProgressStore 驱动
+      // ★ 单一写口：force=true 绕过节流，RDB + Preferences 都由 ProgressStore 驱动。
+      //   终态说明：不再需要"先同步对齐 bookData"那步 —— `stampReadProgress` 已不写
+      //   `localSpine/localDomPos`，`snapshotOf` 也不再有人消费这两个字段，
+      //   所以"后写的旧值覆盖新值"这条路径从结构上不存在了（详见 `BooksDao.stampReadProgress` 注释）。
       ProgressStore.save(name, pos.spine, pos.node, pos.char, true);
       hilog.info(0x0000, 'testTag',
         'persistFinalPosition: spine=%{public}d node=%{public}d char=%{public}d book=%{public}s',
