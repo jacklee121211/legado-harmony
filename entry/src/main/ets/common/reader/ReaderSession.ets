@@ -145,18 +145,24 @@ export interface PublishFacts {
   setting: readerCore.ReaderSetting;
   /** 当前阅读方式（原 `this.readMode`；0=仿真 / 1=横滑 / 2=滚动 / 3=无动画） */
   readMode: number;
-  /** 自绘层实时章节号（原 `this.scrollSpine`；与分页档共用同一份 `live*` 真理） */
-  scrollSpine: number;
-  /** 自绘层实时块节点号（原 `this.scrollNode`；同上） */
-  scrollNode: number;
   /**
-   * 自绘层实时**块内字符偏移**（原 `this.liveChar`，2026-12-01 进度重构新增）。
+   * 当前章节号（正文号）。**与阅读模式无关** —— 分页档由 `pageShow` 更新，
+   * 自绘档由 `applySelfDrawnPos` 更新，页面侧都落在同一个 `liveSpine` 上。
    *
-   * ⚠️ 为什么要它：重构前 `currentPosition()` 自绘分支硬编码 `char: 0`，
-   *   导致应用接续上报出去的 `domPos` 字符位恒为 0 ⇒ 对端落到「该段起点那页」。
-   *   分页模式该值无意义（`selfDrawn=false` 时不读）。
+   * ⚠️ 2026-12-01 终态：原字段名是 `scrollSpine`（"scroll"暗示只属于自绘档），
+   *   而终态下它是**两档共用的一份真理** ⇒ 改名去掉误导。
+   *   这类"名字暗示了错误的适用范围"正是本重构要消灭的分叉来源之一。
    */
-  scrollChar: number;
+  posSpine: number;
+  /** 当前块节点号（同上，与模式无关；原 `scrollNode`） */
+  posNode: number;
+  /**
+   * 当前块内字符偏移（同上，与模式无关；原 `scrollChar`/`liveChar`）。
+   *
+   * ⚠️ 为什么要它：重构前 `currentPosition()` 的自绘分支硬编码 `char: 0`，
+   *   导致应用接续上报出去的 `domPos` 字符位恒为 0 ⇒ 对端落到「该段起点那页」。
+   */
+  posChar: number;
   /**
    * 本书书签的**便携快照 JSON**（2026-11-09 新增，`ContinueBookmarks.serialize()` 的产物）。
    * 由页面在"进入本书 / 加删书签"时刷新后随每次发布带出；空串 = 无书签。
@@ -394,7 +400,7 @@ export class ReaderSession {
    */
   publishContinueState(facts: PublishFacts): void {
     // ★ 终态：位置只有一份（`live*`），不再按模式分支、不再读 `localBookDurChapterPos`。
-    const pos: ReaderPosition = currentPosition(facts.scrollSpine, facts.scrollNode, facts.scrollChar);
+    const pos: ReaderPosition = currentPosition(facts.posSpine, facts.posNode, facts.posChar);
     // 双坐标：domPos 与 (node, char) 一并带（对端 domPos 异常时用 node/char 重算）
     this.publishContinueStateWith(facts, pos.spine, domPosFor(pos.node, pos.char),
       pos.node, pos.char, TtsEngine.getState() !== 'stopped');

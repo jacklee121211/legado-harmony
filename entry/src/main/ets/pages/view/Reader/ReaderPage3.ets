@@ -12678,11 +12678,11 @@ oAnimInitNode 配套） */
       book: this.bookData,
       setting: this.projectSetting(),
       readMode: this.readMode,
-      scrollSpine: this.liveSpine,
-      scrollNode: this.liveNode,
-      // 2026-12-01 进度重构（步骤 2）：接续上报也要带真实字符偏移，
+      posSpine: this.liveSpine,
+      posNode: this.liveNode,
+      // 终态：位置只有一份（`live*`），这里如实透传，接续上报也要带真实字符偏移，
       // 否则对端 `domPos` 的 char 恒 0、落到「该段起点那一页」。
-      scrollChar: this.liveChar,
+      posChar: this.liveChar,
       bookmarksJson: this.continueBookmarksJson
     };
   }
