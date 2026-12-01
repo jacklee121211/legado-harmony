@@ -1196,8 +1196,7 @@ class BooksDao {
    * 故在此连同进度一起补写（传 0 表示本次拿不到，保留原值，不覆盖）。
    */
   async stampReadProgress(id: number, chapterIndex: number, chapterTitle: string,
-    totalChapterNum: number = 0, localSpine: number = -1, localDomPos: string = '',
-    pdfPage: number = -1): Promise<void> {
+    totalChapterNum: number = 0, pdfPage: number = -1): Promise<void> {
     if (id === undefined || id === null || id <= 0) {
       return;
     }
@@ -1206,16 +1205,13 @@ class BooksDao {
       const idx = Math.max(0, Math.floor(chapterIndex));
       const total = Math.max(0, Math.floor(totalChapterNum || 0));
       const totalSql = total > 0 ? `, totalChapterNum = ${total}` : '';
-      // ── 精确位置列（2026-12-08）──────────────────────────────────────────────
-      // `localSpine < 0` = 本次调用方没带精确位置 ⇒ **不覆盖**已有列（保持旧值）。
-      // 为什么用"不写"而不是"写 -1"：`persistReadProgress`（5s 节流）可能先于
-      // `pageShow` 携带坐标的路径触发，把已有坐标清成 -1 会退回章首。
-      let posSql = '';
-      const sp = Math.floor(localSpine);
-      if (sp >= 0) {
-        const dp = (localDomPos ?? '').replace(/'/g, "''");
-        posSql = `, localSpine = ${sp}, localDomPos = '${dp}'`;
-      }
+      // ── 精确位置列（localSpine/localDomPos）**本方法不再写**（2026-12-01 自查修正）──
+      // 重构后这两列的**唯一写者**是 `common/reader/ProgressStore.ts`（`writeRdb`）。
+      // 旧实现在这里也写一次 ⇒ 同一列两个写者、节奏不同（本方法 5s 节流、
+      // ProgressStore 1200ms 节流）⇒ 后写者覆盖先写者，可能把新坐标冲成旧坐标
+      // （本轮自查就抓到过一次"旧值覆盖新值"）。单一通路后该风险从结构上消失。
+      // ⚠️ 本方法仍负责**章级**字段（durChapterIndex/Time/Title/totalChapterNum），
+      //   与 `ProgressStore` 的**段级**坐标是两种语义、两个写者，互不冲突。
       // ── PDF 页码列（2026-12-01 Q2=B）─────────────────────────────────────────
       // `pdfPage < 0` = 本次不是 PDF 的调用 ⇒ **不覆盖**已有值（TXT 路径不碰它）。
       // 语义隔离：PDF 的进度只写这一列，`durChapterIndex` 对 PDF 不再承载进度。
@@ -1224,11 +1220,11 @@ class BooksDao {
       if (chapterTitle.length > 0) {
         await DbUtil.executeSql(
           `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx},`
-            + ` durChapterTitle = '${chapterTitle.replace(/'/g, "''")}'${totalSql}${posSql}${pdfSql}`
+            + ` durChapterTitle = '${chapterTitle.replace(/'/g, "''")}'${totalSql}${pdfSql}`
             + ` WHERE id = ${Math.floor(id)}`);
       } else {
         await DbUtil.executeSql(
-          `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx}${totalSql}${posSql}${pdfSql}`
+          `UPDATE books SET durChapterTime = ${t}, durChapterIndex = ${idx}${totalSql}${pdfSql}`
             + ` WHERE id = ${Math.floor(id)}`);
       }
     } catch (e) {

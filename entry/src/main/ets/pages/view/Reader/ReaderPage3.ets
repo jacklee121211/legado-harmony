@@ -12217,6 +12217,12 @@ oAnimInitNode 配套） */
       //   带上 `r.startChar` 才能落到「包含页首那个字」的同一页。
       this.scrollInitChar = useAnchor ? Math.max(0, this.anchorChar)
         : Math.max(0, r !== null ? r.startChar : 0);
+      // ★ 2026-12-01 自查修正：切档时**同步对齐 `liveChar`**。
+      //   否则「切到自绘档 → 还没收到第一次位置上报就退出」时，
+      //   `persistFinalPosition` 走自绘分支读到的是**上一段会话残留的 liveChar**
+      //   ⇒ 退出重进落到错误的段内位置。`scrollInitChar` 是"输入给自绘层"，
+      //   `liveChar` 是"当前真实位置"，两者在交接这一刻必须同值。
+      this.liveChar = this.scrollInitChar;
       // 两档共用 `scrollSpine/scrollNode` 这对"自绘层当前位置"字段
       this.scrollSpine = spine;
       this.scrollNode = node;
@@ -12282,6 +12288,10 @@ oAnimInitNode 配套） */
         node = this.anchorNode;
         this.scrollInitChar = Math.max(0, this.anchorChar);
       }
+      // ★ 2026-12-01 自查修正：切回自绘档（自绘↔自绘：上下 ↔ 无动画）时同步对齐 `liveChar`。
+      //   理由同上方"分页→自绘"分支：避免"切档后立刻退出"读到上一段会话的残留 char。
+      //   分页→分页 不会走到本分支，无副作用。
+      this.liveChar = Math.max(0, this.scrollInitChar);
       if (next === READ_MODE_SCROLL) {
         this.scrollInitSpine = spine;
         this.scrollInitNode = node;

@@ -47,11 +47,15 @@ export interface ReaderBookSnapshot {
   totalChapterNum: number
   finishedTime: number
   /**
-   * 精确位置 · 正文号（2026-12-08 新增）。`-1` = 本次拿不到（不覆盖库里的旧值）。
-   * 与 `durChapterIndex`（**目录号**）不是同一个坐标系，别混用。
+   * 精确位置 · 正文号（`-1` = 本次不涉及）。
+   *
+   * ⚠️ 2026-12-01 自查修正：本字段**不再被 `saveProgress` 写库**。
+   *   `localSpine/localDomPos` 的唯一写者是 `common/reader/ProgressStore.ets`。
+   *   保留在快照里只为**只读投影**（例如将来需要在不进阅读页时读取），
+   *   任何"写库"用途都必须回到 ProgressStore（单一通路）。
    */
   localSpine?: number
-  /** 精确位置 · domPos 字符串（与 `localBookDurChapterPos.startDomPos` 同构） */
+  /** 精确位置 · domPos 字符串（只读投影，同 `localSpine` 的说明） */
   localDomPos?: string
   /**
    * PDF 当前页码（0 基；`-1` = 非 PDF / 本次不涉及 PDF）。
@@ -117,7 +121,7 @@ export class ReaderPorts {
     }
     try {
       await BooksDao.stampReadProgress(snap.bookId, index, chapterTitle, totalChapterNum,
-        snap.localSpine ?? -1, snap.localDomPos ?? '', snap.pdfPage ?? -1)
+        snap.pdfPage ?? -1)
       return true
     } catch (e) {
       // 落库失败不得影响阅读
