@@ -27,6 +27,8 @@
 import BookmarkPorts from '../../../common/reader/BookmarkPorts';
 import ContinueBookmarks from '../../../common/reader/ContinueBookmarks';
 import { ContinueBridge } from '../../../common/utils/ContinueBridge';
+// 2026-12-02 PDF 统计接入：阅读时长记账（与 ReaderPage3 同一个单例、同一套口径）
+import { ReadTimeRecorder } from '../../../common/utils/ReadTimeRecorder';
 import AppRouter, { PdfRouteParam } from '../../../common/router/AppRouter';
 import { common } from '@kit.AbilityKit';
 import { PdfView, pdfService, pdfViewManager } from '@kit.PDFKit';
@@ -73,6 +75,15 @@ export default struct PdfViewerPage {
   @StorageLink('bottomRectHeight') bottomRectHeight: number = 0;
   /** 沉浸期被 reezeTopRect() 冻结的顶部避让值（≈38.81vp），顶栏让位用（与 ReaderPage3 同源） */
   @StorageLink('topRectHeight') topRectHeight: number = 0;
+  /**
+   * 前台状态（2026-12-02 PDF 统计接入 3/3）。
+   *
+   * 为什么需要：`ReadTimeRecorder` 只算**前台停留**——熄屏/切后台必须结算并停表，
+   * 否则那段时间会被算成"阅读时长"（假数据）。`ReaderPage3.ets:1401` 就是同款写法。
+   * 键名 `appForeground` 由 `EntryAbility.onForeground/onBackground` 维护
+   * （`EntryAbility.ets:836/843`）。
+   */
+  @StorageLink('appForeground') @Watch('onAppForegroundChanged') appForeground: boolean = true;
   @State isBookmarked: boolean = false;
   @State antiPeepScale: number = 1;
   @State bookmarkScale: number = 1;
@@ -108,11 +119,26 @@ export default struct PdfViewerPage {
   /** 接续 · 上次已发布的页码（去重：同一页不重复写 AppStorage） */
   private continuePublishedPage: number = -1;
 
+  /**
+   * 前台/后台切换 ⇒ 让 `ReadTimeRecorder` 结算或重新起表（2026-12-02 PDF 统计接入 3/3）。
+   *
+   * 语义与 `ReaderPage3.onAppForegroundChanged()` 完全一致（那边还顺带管信息窗刷新器，
+   * PDF 页没有那两个 ticker，所以这里只有时长一件事）。
+   */
+  onAppForegroundChanged(): void {
+    ReadTimeRecorder.get().onForegroundChange(this.appForeground)
+  }
+
   aboutToAppear(): void {
     // 参数由父级 NavDestination 注入（`@Prop initParam`），不再走 router.getParams
     if (this.initParam !== undefined && this.initParam !== null) {
       this.book = this.initParam;
     }
+    // ★ 2026-12-02 PDF 统计接入（1/3）：**阅读时长记账起点**。
+    //   与 `ReaderPage3.ets:5422` 完全同款（同一个 `ReadTimeRecorder` 单例、
+    //   同一个口径：只算前台停留、MIN_SESSION_SEC=10 以下不计、心跳 60s 落库）。
+    //   ⚠️ 位置必须在 `this.book` 赋值之后：`attach(0)` 会被直接拒掉（书 id 未就绪）。
+    ReadTimeRecorder.get().attach(this.book.id ?? 0)
     if ((this.book.bookUrl ?? '').length === 0) {
       hilog.error(DOMAIN, TAG, 'initParam missing bookUrl');
     }
@@ -144,6 +170,9 @@ export default struct PdfViewerPage {
 
   aboutToDisappear(): void {
     this.disposed = true;
+    // ★ 2026-12-02 PDF 统计接入（2/3）：退页结算时长并停表（与 `ReaderPage3.ets:7931` 同款）。
+    //   放在 `saveProgress()` 之前：先结算时长、再写进度，与阅读页顺序一致。
+    ReadTimeRecorder.get().detach()
     this.stopInfoTicker();
     this.saveProgress();
     // 接续：离开 PDF 页 ⇒ 关闸（只关开关、不删阅读态，口径同 ReaderPage3）
@@ -451,6 +480,28 @@ export default struct PdfViewerPage {
     ReaderPorts.settleOnExit(snap, idx, this.pageTitle(idx), this.pageCount).catch((e: Error): void => {
       hilog.warn(DOMAIN, TAG, 'save progress failed %{public}s', e.message);
     });
+    // ★ 2026-12-02 PDF「读完」接入（与 TXT 同口径、零新增字段）：
+    //
+    // ── 判据为什么可以直接复用 ────────────────────────────────────────────────
+    // TXT 的读完判定在 `ReaderSession.checkFinished()`（`:241-256`）：
+    //    total = book.totalChapterNum; idx = book.durChapterIndex;
+    //    if (total > 0 && idx >= total - 1) → `ReaderPorts.markFinished()`
+    // 而 PDF 这两个字段存的**恰好就是"页数 / 当前页码"**（见上方 Q2=B 注释：
+    // `durChapterIndex = 页码`、`totalChapterNum = 页数`）
+    // ⇒ 同一套判据对 PDF 天然成立，不需要新列、不需要新函数、不需要改迁移。
+    //
+    // ── 为什么用 `idx` 而不是 `this.book.durChapterIndex` ─────────────────────
+    // `this.book.durChapterIndex` 要等 `settleOnExit` **异步**写完回调后才会变，
+    // 这里必须用**本次要写的** `idx`（即 `this.pageIndex`），否则会晚一页。
+    //
+    // ── `markFinished` 的安全性 ──────────────────────────────────────────────
+    // `BooksDao.markFinished` 的 SQL 本身带"只写一次"语义（`finishedTime = 0` 才更新），
+    // 重复调用安全（`BooksDao.ets:1146`）。
+    if (this.pageCount > 0 && idx >= this.pageCount - 1) {
+      ReaderPorts.markFinished(snap).catch((e: Error): void => {
+        hilog.warn(DOMAIN, TAG, 'markFinished failed %{public}s', e.message);
+      });
+    }
   }
 
   private close(): void {
