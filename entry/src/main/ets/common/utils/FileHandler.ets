@@ -138,8 +138,30 @@ export class FileHandler {
    */
   static importing: number = 0;
 
+  /**
+   * **全工程唯一的导入互斥锁**（2026-12-05，用户决策）。
+   *
+   * 为什么需要：导入有多个入口（书架文件选择器、分享接收页、应用接续、种子书），此前各自串行、
+   * 彼此之间却不互斥。两个入口同时导入**同名文件**时，`uniqueFileName()` 会各自算出同一个名字
+   * （都看到「磁盘上还没有」），后写的盖掉先写的；DOCX 取封面的临时目录按「大小_修改时间」命名，
+   * 两本大小与时间都相同的 DOCX 并发时也会共用同一个目录。
+   * ⇒ 所有入口最终都走 `copyFileInner()`，在这里排一次队，就等于给全部导入入口加了同一把锁。
+   * 实现：Promise 链（前一个无论成败都放行下一个），不依赖任何平台 API。
+   */
+  private static importQueue: Promise<void> = Promise.resolve();
+
+  /** 排在当前导入链的末尾执行；前一个失败不影响后续 */
+  private static runExclusive<T>(job: () => Promise<T>): Promise<T> {
+    const run: Promise<T> = FileHandler.importQueue.then(job, job);
+    FileHandler.importQueue = run.then((): void => {
+    }, (): void => {
+    });
+    return run;
+  }
+
   static async CopyFile(srcUrl: string, currentIndex: number): Promise<boolean> {
-    return await FileHandler.copyFileInner(srcUrl, currentIndex, null);
+    return await FileHandler.runExclusive((): Promise<boolean> =>
+      FileHandler.copyFileInner(srcUrl, currentIndex, null));
   }
 
   /**
@@ -150,7 +172,8 @@ export class FileHandler {
    */
   static async CopyFileTracked(srcUrl: string, currentIndex: number,
     onImported: (book: Books) => void): Promise<boolean> {
-    return await FileHandler.copyFileInner(srcUrl, currentIndex, onImported);
+    return await FileHandler.runExclusive((): Promise<boolean> =>
+      FileHandler.copyFileInner(srcUrl, currentIndex, onImported));
   }
 
   private static async copyFileInner(srcUrl: string, currentIndex: number,
