@@ -1354,6 +1354,36 @@ class BooksDao {
   }
 
   /**
+   * 统计**除给定 id 之外**还有多少书引用同一个**书文件路径**（删书清理书文件用，2026-12-05）。
+   *
+   * 为什么要先数再删：与封面同理（见上一个方法）—— 万一历史上有多条记录指向同一份文件
+   * （例如旧版本同名覆盖留下的），删掉其中一本就把文件删了，其余书会变成打不开的死链。
+   * 正常情况下每个书文件只对应一本书（导入时 `uniqueFileName()` 保证唯一），计数恒为 0。
+   *
+   * @returns 0 = 没有别的书引用，可以删；> 0 = 还有人用（含「查询失败」的保守返回 1）
+   */
+  async countBookUrlRefsExcluding(url: string, excludeIds: number[]): Promise<number> {
+    if (url === undefined || url === null || url === '' || excludeIds.length === 0) {
+      return 1;
+    }
+    try {
+      const validIds: number[] = excludeIds.filter((id: number): boolean => typeof id === 'number');
+      if (validIds.length === 0) {
+        return 1;
+      }
+      const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
+      const predicates = DbUtil.getPredicates(this.TABLE_NAME);
+      predicates.equalTo('bookUrl', url);
+      predicates.notIn('id', validIds);
+      return await DbUtil.queryForCount(predicates, column);
+    } catch (e) {
+      // 查询失败时保守返回 1（当作"还有人用"）⇒ 宁可留下孤儿文件，也不删出死链
+      console.log('countBookUrlRefsExcluding, Error, ', JSON.stringify(e));
+      return 1;
+    }
+  }
+
+  /**
    * 一次性迁移：把「漫画 / 有声书」两个分类页签的数据并回「书架」。
    *
    * 背景（2026-10-11 用户裁定）：书架顶部三个页签（小说/漫画/有声书）在实现上只是

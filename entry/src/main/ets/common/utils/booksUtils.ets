@@ -5,6 +5,10 @@ import bookGroupUtils from './bookGroupUtils'
 import toolsUtils from './ToolsUtils'
 import bookRename from './BookRename'
 import bookCover from './BookCover'
+// 2026-12-05：删书时一并删除沙箱里的书文件（需要 fs 与沙箱目录）
+import fs from '@ohos.file.fs'
+import { common } from '@kit.AbilityKit'
+import { AppUtil } from '@pura/harmony-utils'
 
 class booksUtils{
   // ⚠️ 必须**逐个 await**（2026-09-29，审核问题②）：
@@ -140,6 +144,52 @@ class booksUtils{
       } catch (e) {
         console.log('delBooksById: remove cover file failed, ', JSON.stringify(e))
       }
+    }
+    // ── 书文件清理（2026-12-05）─────────────────────────────────────────────
+    // 此前删书**从不删沙箱里的书文件**：每删一本就留一个打不开的孤儿（大书几十 MB）；
+    // 而导入前的重名检查同时看磁盘（`FileHandler.uniqueFileName()`）⇒ 同一个文件再导入
+    // 只能叫 `书名 (2)`、`(3)`…（真机实证：删掉 6 本测试书后，沙箱里 6 个书文件原封不动，
+    // 再导入全部变成 (2)）。现在删书收尾时一并删掉 —— 只删 App 自己沙箱目录下的文件，
+    // 且确认没有别的书还引用它（见 `removeSandboxBookFile`）。
+    for (const b of removed) {
+      await this.removeSandboxBookFile(b, bookId)
+    }
+  }
+
+  /** 书文件是否位于 App 自己的沙箱目录下（只删这里的；沙箱外的一律不碰） */
+  private isSandboxBookFile(url: string): boolean {
+    if (url === undefined || url === null || url === '') {
+      return false
+    }
+    try {
+      const dir: string = (AppUtil.getContext() as common.Context).filesDir
+      // 必须是 filesDir 下的路径，且不含 `..` 回跳（防止路径拼接绕出沙箱目录）
+      return dir.length > 0 && url.startsWith(dir + '/') && url.indexOf('/../') < 0
+    } catch (e) {
+      return false
+    }
+  }
+
+  /**
+   * 删掉一本书在沙箱里的书文件（删书的收尾，2026-12-05）。
+   * 两道闸：① 必须在 App 沙箱目录下；② 没有别的书还引用同一路径（历史同名覆盖可能共用）。
+   * 任一步查询失败 ⇒ 不删（宁可留孤儿文件，也不删出死链）。失败只记日志，不影响删书本身。
+   */
+  private async removeSandboxBookFile(b: Books, deletedIds: number[]): Promise<void> {
+    const url: string = b.bookUrl ?? ''
+    if (!this.isSandboxBookFile(url)) {
+      return
+    }
+    try {
+      if (await BooksDao.countBookUrlRefsExcluding(url, deletedIds) > 0) {
+        return
+      }
+      if (fs.accessSync(url)) {
+        fs.unlinkSync(url)
+        console.info('delBooksById: removed book file ' + url)
+      }
+    } catch (e) {
+      console.log('delBooksById: remove book file failed, ', JSON.stringify(e))
     }
   }
 

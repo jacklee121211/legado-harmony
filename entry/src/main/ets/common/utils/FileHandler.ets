@@ -140,19 +140,16 @@ export class FileHandler {
    * 带回执的导入（2026-12-05，导入进度弹窗与「取消 = 清掉本次导入」用）。
    *
    * 每成功入库一本就回调一次，把**带 id 的那本书**交回调用方（`BooksDao.insert` 会把新 rowid
-   * 回填到对象上），并告知这本书文件是不是本次**新拷进沙箱**的（源文件本来就在沙箱里时为 false
-   * —— 那种情况回滚时不能删文件）。行为与 `CopyFile` 逐字一致，只多了一次回调。
+   * 回填到对象上），调用方据此回滚。行为与 `CopyFile` 逐字一致，只多了一次回调。
    */
   static async CopyFileTracked(srcUrl: string, currentIndex: number,
-    onImported: (book: Books, copiedFile: boolean) => void): Promise<boolean> {
+    onImported: (book: Books) => void): Promise<boolean> {
     return await FileHandler.copyFileInner(srcUrl, currentIndex, onImported);
   }
 
   private static async copyFileInner(srcUrl: string, currentIndex: number,
-    onImported: ((book: Books, copiedFile: boolean) => void) | null): Promise<boolean> {
+    onImported: ((book: Books) => void) | null): Promise<boolean> {
     let file: fs.File | null = null;
-    // 这本书文件是否是本次新拷进沙箱的（回滚时据此决定要不要删文件）
-    let copiedNew: boolean = false;
     try {
       file = fs.openSync(srcUrl, fs.OpenMode.READ_WRITE);
       const dir: string = appCtx().filesDir
@@ -172,7 +169,6 @@ export class FileHandler {
         hilog.info(0x0000, 'testTag', 'CopyFile: src==dst, skip copy %{public}s', dstPath);
       } else {
         await fs.copyFile(file.fd, dstPath, 0);
-        copiedNew = true;
       }
       // ── 书籍**自带封面**（2026-10-13，方案 C）──────────────────────────────
       // epub/mobi/azw/azw3 用 ReaderKit 的 `bookParser` 取书封并落成沙箱文件；
@@ -245,7 +241,7 @@ export class FileHandler {
       await BooksMutation.add(book)
       // 回执：此时 `book.id` 已由 BooksDao.insert 回填（T5-1），调用方可据此回滚
       if (onImported !== null) {
-        onImported(book, copiedNew);
+        onImported(book);
       }
       return true
     } catch (err) {

@@ -14,7 +14,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
 const srcEts = path.join(repo, 'entry', 'src', 'main', 'ets', 'common', 'format', 'EpubZipCover.ets');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'epub-cover-test-'));
-const tsPath = path.join(tmpDir, 'EpubZipCover.ts');
+// .mts = 明确的 ESM（.ts 在「上级有 package.json 但没写 type:module」的目录里会被当成 CommonJS）
+const tsPath = path.join(tmpDir, 'EpubZipCover.mts');
 fs.copyFileSync(srcEts, tsPath);
 const mod = await import(pathToFileURL(tsPath).href);
 const { extractEpubCover, listZipEntries, readZipEntry, inflateRaw, crc32 } = mod;

@@ -34,10 +34,9 @@ import { PrivacyUnlockDialog } from './components/dialog/PrivacyUnlockDialog'
 import { PrivacyLockManagerDialog } from './components/dialog/PrivacyLockManagerDialog'
 import { PrivacyExitConfirmDialog } from './components/dialog/PrivacyExitConfirmDialog'
 import { PrivacyMode } from '../../../common/privacy/PrivacyMode'
-// 2026-12-05：批量导入的进度弹窗；取消时用 BooksMutation 回滚本次导入、并删掉本次拷进沙箱的书文件
+// 2026-12-05：批量导入的进度弹窗；取消时用 BooksMutation 回滚本次导入（删行 + 派生数据 + 封面 + 沙箱书文件）
 import { ImportProgressDialog } from './components/dialog/ImportProgressDialog'
 import { BooksMutation } from '../../../common/books/BooksMutation'
-import fs from '@ohos.file.fs'
 import { importableExts } from '../../../common/format/FormatFlags'
 // ── 个性化插件屏（2026-10-10 新增）───────────────────────────────────────────
 // 2026-11-02 第 26 轮（B⑤）：按 id 现查书籍（移动至需要"此刻"所在分组，不能依赖快照）
@@ -1175,9 +1174,8 @@ export default struct IndexShelf {
   /** 批量导入期间「取消」是否已被请求（见 `pickLocalBooksBatch`） */
   private importCancelRequested: boolean = false
 
-  /** 一批里的一条回执：入库后的那本书 + 它的文件是不是本次新拷进沙箱的 */
+  /** 本批已入库的书（取消时按相反顺序清掉） */
   private importBatch: Books[] = []
-  private importBatchCopied: boolean[] = []
 
   /** 导入 URI → 显示用文件名（最后一个 `/` 之后，解掉百分号编码） */
   private importDisplayName(uri: string): string {
@@ -1197,9 +1195,12 @@ export default struct IndexShelf {
    *
    * ── 「取消」的语义（用户 2026-12-05 口径）───────────────────────────────────
    * 不是「导入多少算多少」，而是**清掉本次导入**：正在处理的这一本先跑完（拷贝 / 取封面
-   * 不能中途打断），然后按相反顺序删掉本次入库的每一本 —— 书架行 + 按书名的派生数据
-   * + 封面文件（`BooksMutation.remove` 已含）+ 本次新拷进沙箱的书文件。
-   * 源文件本来就在沙箱里的（`src == dst`，没有新拷）只删行，不删文件。
+   * 不能中途打断），然后按相反顺序对本次入库的每一本走系统「删除书籍」同一条写入口
+   * （`BooksMutation.remove`：书架行 + 按书名的派生数据 + 封面文件 + 沙箱里的书文件）。
+   *
+   * ── 弹窗延迟 250ms 才出现 ──────────────────────────────────────────────────
+   * 新的封面提取很快（真机实测 6 本共约 80ms），小批量一眨眼就导完；立刻弹窗只会在屏幕上
+   * 闪一下。250ms 内跑完的批次不弹窗（与改动前体验一致），超过才弹窗挡操作并提供取消。
    *
    * ── 进度数据走 AppStorage ──────────────────────────────────────────────────
    * `importDone / importTotal / importName / importCancelling` 四个键由这里写、
@@ -1208,7 +1209,6 @@ export default struct IndexShelf {
   private async pickLocalBooksBatch(fileResult: string[]): Promise<void> {
     this.importCancelRequested = false
     this.importBatch = []
-    this.importBatchCopied = []
     AppStorage.setOrCreate('importTotal', fileResult.length)
     AppStorage.setOrCreate('importDone', 0)
     AppStorage.setOrCreate('importName', '')
@@ -1236,7 +1236,15 @@ export default struct IndexShelf {
         AppStorage.setOrCreate('importCancelling', true)
       }
     })
-    DialogHost.open(controller)
+    // 弹窗延迟出现：250ms 内导完的批次不弹（见方法注释）
+    let dialogShown: boolean = false
+    let finished: boolean = false
+    const showTimer: number = setTimeout((): void => {
+      if (!finished) {
+        DialogHost.open(controller)
+        dialogShown = true
+      }
+    }, 250)
     let failed: number = 0
     try {
       for (const item of fileResult) {
@@ -1244,23 +1252,23 @@ export default struct IndexShelf {
           break
         }
         AppStorage.setOrCreate('importName', this.importDisplayName(item))
-        const ok = await FileHandler.CopyFileTracked(item, this.currentIndex,
-          (book: Books, copiedFile: boolean): void => {
-            this.importBatch.push(book)
-            this.importBatchCopied.push(copiedFile)
-          })
+        const ok = await FileHandler.CopyFileTracked(item, this.currentIndex, (book: Books): void => {
+          this.importBatch.push(book)
+        })
         if (!ok) {
           failed++
         }
         AppStorage.setOrCreate('importDone', this.importBatch.length + failed)
       }
     } finally {
-      // 无论中途是否抛异常，弹窗都要关、状态都要收尾
+      finished = true
+      clearTimeout(showTimer)
+      // 无论中途是否抛异常，状态都要收尾；弹窗（若已弹出）也由这里关
       if (this.importCancelRequested) {
-        // 回滚：与系统「删除书籍」同一条写入口（删行 + 清按书名的派生数据 + 删封面文件）
+        // 回滚：与系统「删除书籍」同一条写入口
+        // （删行 + 清按书名的派生数据 + 删封面文件 + 删沙箱里的书文件）
         for (let i = this.importBatch.length - 1; i >= 0; i--) {
-          const b: Books = this.importBatch[i]
-          const id: number = b.id ?? -1
+          const id: number = this.importBatch[i].id ?? -1
           if (id > 0) {
             try {
               await BooksMutation.remove([id])
@@ -1268,20 +1276,12 @@ export default struct IndexShelf {
               console.error('import cancel: rollback book failed id=' + id + ': ' + JSON.stringify(e))
             }
           }
-          // 只删「本次新拷进沙箱」的书文件；源文件本来就在沙箱里的不动
-          if (this.importBatchCopied[i] && (b.bookUrl ?? '').length > 0) {
-            try {
-              if (fs.accessSync(b.bookUrl ?? '')) {
-                fs.unlinkSync(b.bookUrl ?? '')
-              }
-            } catch (e) {
-              // 文件不存在 / 已被删 ⇒ 忽略
-            }
-          }
         }
         ShelfRefresh.books()
       }
-      controller.close()
+      if (dialogShown) {
+        controller.close()
+      }
     }
     if (this.importCancelRequested) {
       showMessage(`已取消导入，本次导入的 ${this.importBatch.length} 本已清除`)
