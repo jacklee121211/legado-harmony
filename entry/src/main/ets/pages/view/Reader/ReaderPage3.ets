@@ -5659,6 +5659,36 @@ oAnimInitNode 配套） */
       hilog.info(0x0000, 'testTag',
         'outerMinimal first frame -> readMode=%{public}d (skip ReaderKit init)', this.readMode);
     }
+    // ── ★ 2026-12-05（minibar 听书适配）：进书时**已经在听这本书** ⇒ 首帧就是「无动画」档 ──
+    //
+    // 场景：书架 minibar 起播后点进这本书 / 带着播放退回书架后再进。
+    //
+    // ── 此前的缺口（用户实测：进书是旧的覆盖高亮，暂停再续播才变正常）──────────
+    // `enterListenMode()` 只挂在引擎的 `onState('playing')` 事件上，而进书时引擎
+    // **早就在播、状态没有变化** ⇒ 永远不会有新的 playing 事件 ⇒ 页面停在这本书
+    // 自己的档位（仿真 / 横滑 = ReaderKit 分页），高亮只能走分页档那套"往栅格页上叠色块"。
+    //
+    // ── 为什么不在这里调 `switchReadMode(NONE)` ────────────────────────────────
+    // 上面那段注释已写明：此刻还没 `startPlay()`，`pageRange` 是 null，切档会落到旧章首。
+    // 所以与外屏那个先例同款：**直接定档再起屏** —— 下面的自绘首帧初始化按无动画档走，
+    // 引擎的首次 startPlay 也自然被跳过（`startPlay` 里 `selfDrawnModeOn()` 分支）。
+    //
+    // `listenForcedFrom` 记下这本书自己的档位：退出听书时 `exitListenMode()` 照常还原。
+    // 不落盘（`ReaderMode_` 不动）—— 这是程序化切档，不是用户选择
+    // （与 `switchReadMode` 里"listen-forced, skip persist"同一口径）。
+    if (this.ttsState !== 'stopped' && !this.outerMinimal && this.listenForcedFrom < 0
+      && this.readMode !== READ_MODE_NONE) {
+      this.listenForcedFrom = this.readMode;
+      this.readMode = READ_MODE_NONE;
+      // 与 `switchReadMode()` 同款的轻量副作用（重的那个 —— 重建渲染层 —— 此刻还不存在）
+      this.session.publishReadModeFlag(true);
+      // 定档后立刻算一次句内高亮：此刻 readMode 已是无动画 ⇒ 走自绘分支，
+      // 自绘层稍后挂载时首帧就带着当前朗读句的高亮（否则要等下一句 onSegment 才亮）。
+      this.updateHighlight();
+      hilog.info(0x0000, 'testTag',
+        'listen: enter while playing, first frame readMode %{public}d -> %{public}d (noAnim)',
+        this.listenForcedFrom, READ_MODE_NONE);
+    }
     // ── 滚动模式：首屏初始位置 ────────────────────────────────────────────────
     // ⚠️⚠️ 2026-10-24 修「滚动模式接续落点不生效」（真机日志定案）⚠️⚠️
     //
@@ -12366,6 +12396,10 @@ oAnimInitNode 配套） */
     if (!this.selfDrawnModeOn()) {
       return;
     }
+    // ★ 2026-12-05（minibar 听书适配）：进书时已在听 ⇒ 这次上报是"程序落位"，不是用户翻走。
+    //   两件事靠它：① 下面的"手动滚动挂起跟随"判定对它免疫；
+    //              ② 方法末尾据此做一次「跟到朗读处」（分页档的那个等价物在 pageShow 里）。
+    const entryRestoring: boolean = this.pendingTtsRestoreFollow;
     this.liveSpine = spine;
     this.liveNode = node;
     // ★ 2026-12-01 进度重构（步骤 2）：自绘档的**字符偏移权威更新点**。
@@ -12417,7 +12451,7 @@ oAnimInitNode 配套） */
     //   ⇒ 跟随从此彻底停摆（真机表现为"读着读着就不跟了"）。
     //   1500ms 覆盖动画时长 + 一次回调间隔，足够区分"程序滚动"与"用户滚动"。
     const navRecently: boolean = Date.now() - this.lastNavMs < 1500;
-    if (!navRecently && TtsEngine.getState() === 'playing' && !this.followSuspended) {
+    if (!navRecently && !entryRestoring && TtsEngine.getState() === 'playing' && !this.followSuspended) {
       const seg = TtsEngine.currentSegment();
       if (seg !== null && (seg.spineIndex !== spine
         || seg.nodeIndex < node || seg.nodeIndex > range.endNode)) {
@@ -12448,6 +12482,17 @@ oAnimInitNode 配套） */
     //   节流，快速滚动时接续会上报旧位置（真机日志 01:18:00 实证：上报成了章首）。
     //   这里只写 AppStorage（微秒级、不落盘），不需要节流。
     this.session.publishContinueState(this.publishFacts());
+    // ★ 2026-12-05（minibar 听书适配）：自绘档进书时的「跟到朗读处」——
+    //   分页档的那个等价物在 `pageShow` 里（`pendingTtsRestoreFollow`），而自绘档下
+    //   `pageShow` 开头就早退了，此前这个旗标在自绘档**永远没人消费**。
+    //   自绘层首屏已经落位（本方法就是它的位置上报）⇒ 现在定位是有效的。
+    if (entryRestoring) {
+      this.pendingTtsRestoreFollow = false;
+      hilog.info(0x0000, 'testTag',
+        'tts restore-follow on first self-drawn position: spine=%{public}d',
+        TtsEngine.currentChapter());
+      this.autoFollowTts();
+    }
   }
 
   /**
