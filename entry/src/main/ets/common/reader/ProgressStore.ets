@@ -55,7 +55,23 @@
  *   所以「char 丢失」不是 schema 缺陷，是**写的时候传了 0** —— 修复点在生产端，不在本类。
  *
  * ════════════════════════════════════════════════════════════════════════════
- * 六、回退方式
+ * 六、键的前提：**书名全局唯一**（2026-12-05，P3-6 —— 把隐含前提写成显式声明）
+ * ════════════════════════════════════════════════════════════════════════════
+ * 本类的键是 `books.bookName`。而数据库的唯一约束是 **`(bookName, author)`**
+ * （`MigrationSteps.ets` v3 的 `index_books_bookName_author`）—— 结构上并不禁止
+ * 「同名不同作者」的两行。目前"同名不存在"靠的是下面这条链，**改任何一环都要回来看这里**：
+ *   ① 本地导入只以文件名作书名、`author` 恒为 `'暂无'`；撞名在导入时就改名
+ *      （`FileHandler.uniqueFileName()` / `WifiBookServer`，名单取 `bookNamesByAuthor('暂无')`）；
+ *   ② 手工改名把「仅同名」也拦掉（`BookRename.nameConflictMessage()`：
+ *      同名同作者、同名不同作者两种都拒）；
+ *   ③ 合并 / 解散里的「(2)」改名走同一个 `BookRename.rename()`。
+ * ⇒ 一旦出现同名两行：`writeRdb()` 的 `UPDATE … WHERE bookName = ?` 会**同时改两行**，
+ *   `readRdb()` 只取第一行 —— 两本书的进度会串。
+ * 守卫：`readRdb()` 发现同名多行时打 `POS AMBIGUOUS` 日志（每本书每进程一次），
+ *   **不做自动纠正**（那是数据问题，要人来判断该留哪一行）。
+ *
+ * ════════════════════════════════════════════════════════════════════════════
+ * 七、回退方式
  * ════════════════════════════════════════════════════════════════════════════
  * 本文件是**纯新增**，重构完成前无人引用。回退 = 删掉本文件 + `git revert` 引用的提交。
  * 落盘列与既有 `ReaderPosMemory`/`BookCurrentData_` 并存期间互不影响。
@@ -198,6 +214,12 @@ export class ProgressStore {
    */
   private static spineTotal: Map<string, number> = new Map<string, number>();
 
+  /**
+   * 已打过 `POS AMBIGUOUS` 守卫日志的书名（每本书每进程只打一次，防刷屏）。
+   * 见文件头「六、键的前提」。
+   */
+  private static ambiguousWarned: Set<string> = new Set<string>();
+
   // ══════════════════════════════════════════════════════════════════════════
   // 一、唯一写口
   // ══════════════════════════════════════════════════════════════════════════
@@ -332,6 +354,7 @@ export class ProgressStore {
     ProgressStore.mem.delete(bookName);
     ProgressStore.lastWriteAt.delete(bookName);
     ProgressStore.spineTotal.delete(bookName);
+    ProgressStore.ambiguousWarned.delete(bookName);
   }
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -375,8 +398,9 @@ export class ProgressStore {
     let rs: relationalStore.ResultSet | null = null;
     try {
       // 用参数绑定而不是字符串拼接：书名含单引号时拼接会语法错误（工程既有教训）
+      // `LIMIT 2` 而不是 1：多取一行只为发现"同名多行"（见文件头「六、键的前提」）。
       rs = store.querySqlSync(
-        `SELECT localSpine, localDomPos FROM ${TABLE_BOOKS} WHERE bookName = ? LIMIT 1`,
+        `SELECT localSpine, localDomPos FROM ${TABLE_BOOKS} WHERE bookName = ? LIMIT 2`,
         [bookName]);
       if (!rs.goToFirstRow()) {
         return null;
@@ -391,6 +415,13 @@ export class ProgressStore {
         return null;   // -1 = 从未记录
       }
       const dp: string = iPos >= 0 ? (rs.getString(iPos) ?? '') : '';
+      // 同名守卫（文件头「六、键的前提」）：库里竟有第二行同名 ⇒ 进度会串，只报不纠。
+      if (rs.goToNextRow() && !ProgressStore.ambiguousWarned.has(bookName)) {
+        ProgressStore.ambiguousWarned.add(bookName);
+        hilog.warn(DOMAIN, TAG,
+          'POS AMBIGUOUS: 2+ rows share bookName=%{public}s, progress will cross-contaminate',
+          bookName);
+      }
       const parsed: number[] = parseDomPos(dp);
       // 磁盘记录的 updatedAt 无从得知（表里没有该列）⇒ 用一个"足够旧"的值。
       // 效果：只要本次会话内存里有值，就一定优先于磁盘 —— 与重构前行为一致的部分；
