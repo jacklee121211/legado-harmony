@@ -17,9 +17,17 @@
  *
  * ── 目录约定 ───────────────────────────────────────────────────────────────
  * 封面统一放 `<书籍文件所在目录>/covers/`（即 `filesDir/covers/`），命名：
- *   · 自带封面：`<书籍文件名净化后>.<扩展名>`（同名书覆盖同名文件，天然幂等）
+ *   · 自带封面（epub，2026-12-05 走自己的提取器）：`<书籍文件名净化后>.<内容指纹 8 位>.<扩展名>`
+ *     —— 带内容指纹 ⇒ 两本书即便书名净化后相同、封面不同，也不会共用一个文件、互相覆盖；
+ *   · 自带封面（mobi / azw / azw3，仍走 ReaderKit）：`<书籍文件名净化后>.<扩展名>`
  *   · 自定义图：`custom_<时间戳>.<扩展名>`
  * 存**路径**给 `builtinCoverUrl`、存**URI** 给 `customCoverUrl`（历史契约不变）。
+ *
+ * ── 2026-12-05：epub 的封面不再经过 ReaderKit ──────────────────────────────
+ * 原因与做法见 `common/format/EpubZipCover.ets` 文件头。一句话：ReaderKit 的默认解析器是
+ * **全局共享**的，导入 / 听书 / 阅读页互相抢绑定 ⇒ 取到别人的封面；2026-12-02 只让
+ * 「导入与导入之间」排队。现在 epub 自己读 ZIP，不碰共享解析器。
+ * 回退：`EPUB_OWN_EXTRACTOR = false` ⇒ epub 回到下面的 ReaderKit 通路。
  */
 
 import fs from '@ohos.file.fs'
@@ -27,6 +35,13 @@ import { common } from '@kit.AbilityKit'
 import { fileUri } from '@kit.CoreFileKit'
 import { bookParser } from '@kit.ReaderKit'
 import { AppUtil } from '@pura/harmony-utils'
+import { ByteSource, extractEpubCover, crc32, crcHex } from '../format/EpubZipCover'
+
+/**
+ * **epub 封面走自己的提取器**（2026-12-05）。`false` = 回到旧的 ReaderKit 通路（一键回退点）。
+ * 回退后要验证：导入 epub 能取到自带封面；日志重新出现 ReaderKit 通路那几条。
+ */
+const EPUB_OWN_EXTRACTOR: boolean = true
 
 /**
  * 自带封面提取总开关。
@@ -173,6 +188,54 @@ function isCoverBook(bookPath: string): boolean {
 }
 
 /**
+ * 设备上的字节源（给 `EpubZipCover` 用）。
+ *
+ * ⚠️ 每次按位置读都**新开一个句柄**：`fs.readSync` 的 `offset` 是相对**当前文件指针**的
+ * （SDK `@ohos.file.fs.d.ts:5691`「current filePointer plus offset」），新句柄指针为 0 ⇒ 定位确定。
+ * 每本书只读三四次（文件尾 / 中央目录 / 两三个条目），开销可忽略。
+ */
+class FileByteSource implements ByteSource {
+  private path: string
+  private cachedSize: number = -1
+
+  constructor(path: string) {
+    this.path = path
+  }
+
+  size(): number {
+    if (this.cachedSize < 0) {
+      this.cachedSize = fs.statSync(this.path).size
+    }
+    return this.cachedSize
+  }
+
+  read(offset: number, length: number): Uint8Array {
+    if (offset < 0 || length < 0 || offset + length > this.size()) {
+      return new Uint8Array(0)
+    }
+    const buf: ArrayBuffer = new ArrayBuffer(length)
+    const file: fs.File = fs.openSync(this.path, fs.OpenMode.READ_ONLY)
+    try {
+      const got: number = fs.readSync(file.fd, buf, { offset: offset, length: length })
+      return new Uint8Array(buf, 0, got)
+    } finally {
+      try {
+        fs.closeSync(file)
+      } catch (e) {
+        // 已关闭则忽略
+      }
+    }
+  }
+}
+
+/** `Uint8Array` → 独占的 `ArrayBuffer`（去掉对更大缓冲区的视图引用） */
+function toBuffer(bytes: Uint8Array): ArrayBuffer {
+  const ab: ArrayBuffer = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(ab).set(bytes)
+  return ab
+}
+
+/**
  * ══════════════════════════════════════════════════════════════════════════
  * **解析器串台防护**（2026-12-02 封面错位修复 · 缺陷 C）
  * ══════════════════════════════════════════════════════════════════════════
@@ -285,6 +348,11 @@ class BookCoverUtil {
       // txt 等：本来就没有封面，静默跳过（这是正常路径，不是错误）
       return ''
     }
+    // ★ 2026-12-05：epub 走自己的提取器，**不碰 ReaderKit 的共享解析器**（见文件头）。
+    //   结果要么是「这本书里经 CRC 校验过的封面」，要么是没有 —— 不存在拿到别人封面的可能。
+    if (EPUB_OWN_EXTRACTOR && bookPath.toLowerCase().endsWith('.epub')) {
+      return this.extractEpubOwn(bookPath, bookName)
+    }
     const started: number = Date.now()
     try {
       const handler: bookParser.BookParserHandler | null = await acquireHandler(bookPath)
@@ -316,6 +384,31 @@ class BookCoverUtil {
     } catch (e) {
       // 解析失败（格式不支持/文件损坏/1017xxxx 错误码）⇒ 没有自带封面，不影响导入
       console.error('BookCover: extract failed for ' + bookName + ': ' + errMsg(e as Object))
+      return ''
+    }
+  }
+
+  /**
+   * epub 专用：用 `EpubZipCover`（自己读 ZIP，纯计算）取封面并落盘。
+   * 永不抛异常；取不到一律返回 `''`（渲染回落默认封面），绝不影响导入。
+   */
+  private extractEpubOwn(bookPath: string, bookName: string): string {
+    const started: number = Date.now()
+    try {
+      const bytes: Uint8Array | null = extractEpubCover(new FileByteSource(bookPath), MAX_COVER_BYTES)
+      if (bytes === null || bytes.byteLength === 0) {
+        console.info('BookCover: epub own extractor: no cover for ' + bookName
+          + ' (' + (Date.now() - started) + 'ms)')
+        return ''
+      }
+      // 文件名带内容指纹（见文件头「目录约定」）
+      const path: string = saveBytes(coversDirOfBook(bookPath),
+        sanitizeStem(bookName) + '.' + crcHex(crc32(bytes)), toBuffer(bytes))
+      console.info('BookCover: extracted ' + bookName + ' -> ' + path
+        + ' (' + bytes.byteLength + ' bytes, ' + (Date.now() - started) + 'ms)')
+      return path
+    } catch (e) {
+      console.error('BookCover: epub own extract failed for ' + bookName + ': ' + errMsg(e as Object))
       return ''
     }
   }
