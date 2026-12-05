@@ -196,6 +196,26 @@ const STALL_MSG: string = 'renderer write stalled';
 export const INTERRUPT_REBUILD_WHEN_STUCK: boolean = true;
 /** 连续写失败达到该次数即判定"流已死"。见 T1-D2 说明。 */
 const STREAM_DEAD_FAIL_STREAK: number = 3;
+/**
+ * ── 尊重 `write()` 返回值 + 写循环会话守卫（2026-12-05）────────────────────────
+ *
+ * **HONOR_WRITE_RETURN**：SDK 约定 `write(buffer): Promise<number>` 返回的是
+ * 「实际写入字节数」（`@ohos.multimedia.audio.d.ts:6110` 原文
+ * "Promise used to return the number of written bytes"）。旧写循环不管返回多少都按
+ * 请求长度推进 `off` ⇒ 短写 / 零写时，没写进去的那段音频被静默丢掉且只有连续 3 次
+ * 才打一行 `stream dead`。现在：短写只推进实际写入的字节数，剩余部分下一轮补写；
+ * 零写重试，连续 `SHORT_WRITE_MAX` 次才按写入失败抛出（走既有的「一段播放失败」分支）。
+ * `false` = 旧行为（逐字保留）。
+ *
+ * **PLAY_SESSION_GUARD**：`play()` 不是可重入的。旧实现里，跳段 / 「从此处听书」会立刻
+ * 发起一次新的 `play()`（它把 `abortFlag` 复位），而上一次 `play()` 可能还卡在
+ * `await write()` 里；它醒来后看到 `abortFlag` 已被复位，会**继续把旧块剩下的音频写进去**，
+ * 和新块交错。熄屏低功耗 sink 下一次 `write()` 可以卡好几秒，这个窗口并不小。
+ * 现在每次 `play()` 自增会话号，旧循环发现号变了就退出。`false` = 旧行为。
+ */
+const HONOR_WRITE_RETURN: boolean = true;
+const SHORT_WRITE_MAX: number = 5;
+const PLAY_SESSION_GUARD: boolean = true;
 
 /**
  * ── P1 功耗自检日志开关 ─────────────────────────────────────────────────────
@@ -335,6 +355,12 @@ export class PcmPlayer {
   private streamDeadLogged: boolean = false;
   /** 「write 慢但位置在前进」这条日志的节流时间戳（低功耗 offload 下会频繁发生，别刷屏） */
   private lastSlowWriteAt: number = 0;
+  /** 会话号：每次 play() 自增；旧的写循环发现号变了就退出（见 PLAY_SESSION_GUARD） */
+  private playSession: number = 0;
+  /** 自本次音频流起点以来已写入的采样数（含 sink 里还没播出去的），见 queuedMs() */
+  private writtenFrames: number = 0;
+  /** 音频流起点对应的播放帧位置（懒取：首次成功写入时才读；-1 = 尚未取到） */
+  private frameBase: number = -1;
   /** 音频打断（来电等）：由引擎决定如何响应 */
   onInterrupted: () => void = (): void => {};
   /** 系统**永久**停止音频流（`INTERRUPT_HINT_STOP`）；仅 INTERRUPT_FULL_HANDLING 开启时被调用 */
@@ -426,6 +452,51 @@ export class PcmPlayer {
     });
     this.renderer = r;
     this.rendererRate = sampleRate;
+    this.resetQueueCounter();
+  }
+
+  /** 排队估值的两个计数归零（新渲染器 / stop 之后调用） */
+  private resetQueueCounter(): void {
+    this.frameBase = -1;
+    this.writtenFrames = 0;
+  }
+
+  /**
+   * sink 里还排着多少音频没播（ms）= 已写入采样 − 已播放采样。
+   * 写入侧是本类的计数；播放侧取官方的 `getAudioTimestampInfoSync().framePos`
+   * （`@ohos.multimedia.audio.d.ts:5867`「Position of the current data frame for playback」）。
+   * 取不到播放位置时返回 -1，调用方退回按时间判定。
+   *
+   * 用途：缺口垫片按**真实余量**判定（`TtsEngine.PAD_BY_REAL_MARGIN`）。官方口径
+   * 「应用数据写完不代表已经播完」（低功耗渲染器熄屏缓冲最大 10000ms，
+   * documentId `…/音频播放/低功耗音频播放/低功耗音频播放`）。
+   * 真机对账（`2026-11-25-tts-repeat/live.log`）：framePos 与墙钟严格同速前进，
+   * 且跨块单调累加 —— 681.83s 音频 / 682.09s 墙钟。
+   */
+  queuedMs(): number {
+    const rate: number = this.rendererRate;
+    if (this.frameBase < 0 || this.renderer === null || rate <= 0) {
+      return -1;
+    }
+    const ts: audio.AudioTimestampInfo | null = this.readTs();
+    if (ts === null) {
+      return -1;
+    }
+    if (ts.framePos < this.frameBase) {
+      // 播放位置回退了（同一渲染器 stop→start 后重新计数）：重新对齐基准
+      this.frameBase = ts.framePos;
+      this.writtenFrames = 0;
+    }
+    return Math.max(0, (this.writtenFrames - (ts.framePos - this.frameBase)) * 1000 / rate);
+  }
+
+  /** 记一次成功写入（字节），供 queuedMs() 估算；首次写入时顺手取播放帧基准 */
+  private noteWritten(bytes: number): void {
+    if (this.frameBase < 0) {
+      const ts: audio.AudioTimestampInfo | null = this.readTs();
+      this.frameBase = ts === null ? -1 : ts.framePos;
+    }
+    this.writtenFrames += bytes / 2;
   }
 
   private async ensureRunning(): Promise<void> {
@@ -621,6 +692,8 @@ export class PcmPlayer {
     await this.ensureRenderer(sampleRate);
     const r = this.renderer!;
     this.abortFlag = false;
+    // 会话号自增：上一次 play() 若还卡在 await 里，醒来后发现号变了就退出（见 PLAY_SESSION_GUARD）
+    this.playSession++;
     // T1-D2：新一轮播放重新计数（旧一轮的失败不应污染本轮判定）
     this.writeFailStreak = 0;
     this.streamDeadLogged = false;
@@ -734,7 +807,15 @@ export class PcmPlayer {
     const pwT0: number = Date.now();
     let pwPausedMs: number = 0;
     let pwWrites: number = 0;
+    /** 本次 play() 的会话号（见 PLAY_SESSION_GUARD） */
+    const session: number = this.playSession;
+    /** 短写 / 零写的连续次数（见 HONOR_WRITE_RETURN） */
+    let shortWrites: number = 0;
     while (off < bytes && !this.abortFlag) {
+      if (PLAY_SESSION_GUARD && session !== this.playSession) {
+        // 已被新的 play() 抢占（跳段 / 从此处听书）：旧块的剩余部分不再写，避免与新块交错
+        return;
+      }
       if (this.pausedFlag) {
         const ps: number = Date.now();
         await this.sleep(100);
@@ -744,8 +825,28 @@ export class PcmPlayer {
       const n = Math.min(bufSize, bytes - off);
       // Int16Array 底层 buffer 按 2 字节/样本，直接切 ArrayBuffer 写入
       // 写看门狗：带超时写入；**真停摆**才重建（判据见 writeGuarded）；重建后从 off 续写，不重播
+      /** 本轮实际推进的字节数：默认等于请求长度；短写时只推进写入成功的部分 */
+      let adv: number = n;
       try {
-        this.trackWrite(await this.writeGuarded(pcm.buffer.slice(off, off + n)));
+        const got: number = await this.writeGuarded(pcm.buffer.slice(off, off + n));
+        this.trackWrite(got);
+        shortWrites = HONOR_WRITE_RETURN && got < n ? shortWrites + 1 : 0;
+        if (HONOR_WRITE_RETURN && got < n) {
+          const by: number = Math.floor(got / 2) * 2; // 按采样（2 字节）对齐
+          if (by <= 0) {
+            // 零写：重试；连续太多次按写入失败抛出（走既有的「一段播放失败」分支）
+            if (shortWrites >= SHORT_WRITE_MAX) {
+              throw new Error('write returned ' + got + ' x' + shortWrites);
+            }
+            hilog.warn(DOMAIN, TAG, 'write returned %{public}d (want %{public}d), retry %{public}d',
+              got, n, shortWrites);
+            await this.sleep(20);
+            continue;
+          }
+          // 短写：只推进写进去的部分，剩下的下一轮补写
+          hilog.warn(DOMAIN, TAG, 'write short: got=%{public}d want=%{public}d -> retry the rest', got, n);
+          adv = by;
+        }
       } catch (e) {
         if (!this.isStallErr(e) || this.pausedFlag) {
           throw (e instanceof Error ? e : new Error(String(e)));
@@ -763,8 +864,9 @@ export class PcmPlayer {
         // ⚠️ 2026-11-26：不再 `off = 0`（理由同上面的写循环：避免整块重播造成"重复同一句"）
         continue;
       }
+      this.noteWritten(adv);
       pwWrites++;
-      off += n;
+      off += adv;
       if (onPos !== null) {
         onPos(Math.max(0, Math.min(totalMs, off / bytes * totalMs)));
       }
@@ -949,6 +1051,7 @@ export class PcmPlayer {
   stop(): void {
     this.abortFlag = true;
     this.pausedFlag = false;
+    this.resetQueueCounter(); // sink 里的排队被清空：排队估值从零开始
     const r = this.renderer;
     if (r !== null) {
       const s = r.state;
