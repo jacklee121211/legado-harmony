@@ -4,15 +4,18 @@
 //   原先散在 1.2 万行的 ReaderPage3 顶部，外部还有 4 处重复定义（ReaderPager / CalibMode /
 //   MySetPage / ReaderCustomBg）。搬到这里之后，外部一律改为 import，杜绝"两处各留一份"。
 //
-// ⚠️ 改这里等于改排版标定与滑条行为：`HL_CALIB_KEY` 是线上存量键名（改了老用户的标定值就读不到），
-//   `RS_SETTING_VER` 是 readerSetting 迁移版本号（改默认值必须 +1 并补迁移，见原注释）。
+// ⚠️ 改这里等于改排版标定与滑条行为：`HL_CALIB_KEY` 是线上存量键名（改了老用户的
+//   文本区宽度比例就读不到），`RS_SETTING_VER` 是 readerSetting 迁移版本号
+//   （改默认值必须 +1 并补迁移，见原注释）。
+//
+// ⚠️ 2026-12-05（minibar 听书适配 · 第 10 条 b）：**分页覆盖高亮整套已删除**，
+//   它专属的常量一并删除 —— `HL_DEV_DEFAULT` / `HL_ADVANCE_RATIO` / `HL_DEF_TOP_PX` /
+//   `HL_DEF_LINE_MUL` / `HL_LINE_MUL_MIN` / `HL_LINE_MUL_MAX` / `HL_BOTTOM_RESERVED_PX`。
+//   仍在服役的只有下面两个 `HL_*`：`HL_INDENT_SLOTS`（自绘两档的段首缩进）、
+//   `HL_DEF_WIDTH_RATIO` + `HL_CALIB_KEY`（文本区宽度比例 = 自绘层左右边距的来源）。
 //
 // 回退：把这批常量搬回 ReaderPage3.ets 顶部并把本文件删掉（git revert 对应提交即可）。
 
-export const HL_DEV_DEFAULT: boolean = false;
-
-/** 每行位数 = 文本宽 / (字号px × 该系数)。实测字宽 = 1em ⇒ **1.0** */
-export const HL_ADVANCE_RATIO: number = 1.0;
 /** 段首 text-indent 占几个字位：实测 121.5px = 2em ⇒ **2** */
 export const HL_INDENT_SLOTS: number = 2;
 
@@ -57,14 +60,13 @@ export const PROGRESS_TIP_MS: number = 1200;
  */
 export const PROGRESS_HOLD_MS: number = 700;
 
-// —— 可微调项默认值 ——
-export const HL_DEF_TOP_PX: number = 230;          // 文本区首行顶部 y（px）
-export const HL_DEF_WIDTH_RATIO: number = 0.861;   // 文本区宽度 / 视口宽度（1137px）
-export const HL_DEF_LINE_MUL: number = 1.258;      // 行高系数默认（会被"实测容量自动校准"覆盖）
-/** 自动校准采纳区间：超出即视为页高异常（实测页高会随系统避让区变化），弃用并回退手调/默认值 */
-export const HL_LINE_MUL_MIN: number = 1.05;
-export const HL_LINE_MUL_MAX: number = 1.60;
-export const HL_BOTTOM_RESERVED_PX: number = 0;    // 文本区下方预留（px）
+// —— 文本区宽度比例的默认值 ——
+/**
+ * 文本区宽度 / 视口宽度（1137px / 1320px ≈ 0.861）。
+ * 持久化在 `HL_CALIB_KEY`（`TtsHlCalibV3.widthRatio`）里，**决定自绘两档的左右边距**
+ * （`ReaderPage3.calibWidthRatio` ⇒ `textAreaLeftVp()`）；其余标定项已随覆盖高亮删除。
+ */
+export const HL_DEF_WIDTH_RATIO: number = 0.861;
 
 // 排版档位（FONT_PRESETS / LINE_HEIGHT_PRESETS）2026-09-26 随「字号/行距」滑条
 // 一并迁入「字体管理」弹窗（ReaderFontDialog.ets），此处不再需要。

@@ -51,10 +51,12 @@ import { filePreview } from '@kit.PreviewKit';
 import CommonConstants from '../../../common/constants/CommonConstants';
 import { TtsPrefs, loadTtsPrefs } from '../../../tts/TtsPrefs';
 import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil';
-import { HL_DEV_DEFAULT, HL_ADVANCE_RATIO, HL_INDENT_SLOTS, PROGRESS_UNIT_PER_PCT, PROGRESS_UNIT_MAX, PROGRESS_TIP_W, PROGRESS_TIP_MS, PROGRESS_HOLD_MS, HL_DEF_TOP_PX, HL_DEF_WIDTH_RATIO, HL_DEF_LINE_MUL, HL_LINE_MUL_MIN, HL_LINE_MUL_MAX, HL_BOTTOM_RESERVED_PX, HL_CALIB_KEY, RS_SETTING_VER, SYSTEM_CJK_FONT_NAME } from '../../../common/reader/ReaderConst';
+// 2026-12-05（第 10 条 b）：`HL_*` 里只留 `HL_DEF_WIDTH_RATIO` / `HL_CALIB_KEY` ——
+//   其余全是分页覆盖高亮的标定常数，随那套实现一起删除。
+import { PROGRESS_UNIT_PER_PCT, PROGRESS_UNIT_MAX, PROGRESS_TIP_W, PROGRESS_TIP_MS, PROGRESS_HOLD_MS, HL_DEF_WIDTH_RATIO, HL_CALIB_KEY, RS_SETTING_VER, SYSTEM_CJK_FONT_NAME } from '../../../common/reader/ReaderConst';
 // 2026-11-04（P3 批 A-2）：**排版标定纯计算**已抽到 `common/reader/ReaderCalibMath.ets`
 //   （无 `this.`、不写 AppStorage/@State）。本页只保留调用点，公式真源在那边。
-import { PageRange, effectiveLineMul, geomSelfContained, geom, cplFor, simulatePage,
+import { PageRange,
   scrollLineHeightFp, scrollIndentFp, arkFontName, selfDrawnFontWeight, scrollFontFamily,
   scrollWeightOffset, scrollTopInsetVp,
   scrollBottomInsetVp, densityVp, textAreaLeftVp,
@@ -210,6 +212,7 @@ interface themeItem {
 
 // 2026-11-04（P3 批 A-2）：`PageRange` 随 `simulatePage()` 搬到
 //   `common/reader/ReaderCalibMath.ets`（类型只留一份），此处用 import 引用。
+//   （`simulatePage()` 本身已于 2026-12-05 随分页覆盖高亮删除；`PageRange` 类型仍在。）
 
 // 2026-11-04（P3 批 A-3）：`ReaderPosition` 随 `currentPosition()` 搬到
 //   `common/reader/ReaderProgressIo.ets`（类型只留一份），此处用 import 引用。
@@ -508,22 +511,6 @@ const CUSTOM_BG_APPLY_GAP_MS: number = 60;
  */
 const FONT_ON_LIGHT: string[] = ['#000000', '#3C3C3C', '#4E342E', '#0D47A1', '#1B5E20'];
 const FONT_ON_DARK: string[] = ['#FFFFFF', '#CFCFCF', '#F5E6C8', '#FFCC80', '#B3E5FC'];
-
-/** 测量到的一行（px，相对所属段落的 Text 顶部） */
-interface MeasuredLine {
-  top: number;
-  height: number;
-  left: number;
-  width: number;
-}
-
-/** 一个高亮色块（vp，相对阅读页） */
-interface Band {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
 
 // 迁 Navigation 第 3 期：去掉 `@Entry`，并**必须**补 `export default`
 // （被 `pages/Index.ets` import 当组件用时没有默认导出会编译报错，第 2 期已在详情页上撞到过）。
@@ -1044,36 +1031,6 @@ export default struct ReaderPage3 {
       this.isShowContentSetting = false
     },
   })
-  // 朗读段落高亮叠加层（半透明色块 + 下划线；-1 = 不显示）
-  @State hlLeft: number = 0
-  @State hlTop: number = -1
-  @State hlWidth: number = 0
-  @State hlHeight: number = 0
-  // 标定模式下的标尺（vp）：横向每条对应一个行位，另加左右文本边界
-  @State calibLines: number[] = []
-  @State calibLabel: string = ''
-  @State calibLeft: number = 0
-  @State calibWidth: number = 0
-  // 标定：本页每个段落"算出"的起始行 y（vp），以及首个段落的节点号（用于打标号）
-  @State calibMarks: number[] = []
-  @State calibMarkBase: number = 0
-  /** 本页各段"算出的行数"文本，如 "20:3 21:2 22:3"（用于跟真机逐段核对） */
-  @State calibCounts: string = ''
-  // —— 测量通道：把当前页正文按"一段一个 Text"喂给 ArkUI，读它真实的断行结果 ——
-  @State measureParas: string[] = []
-  private measureCtrls: TextController[] = []
-  private measureSeq: number = 0
-  /** 测量到的每段每行矩形（px）；下标 = pageRange.startNode + i */
-  private measuredParas: MeasuredLine[][] = []
-  private measuredKey: string = ''
-  /** 每段的首行缩进（fp）；页首若为"半段延续"则为 0（ReaderKit 不给续段加缩进） */
-  @State measureIndents: number[] = []
-  // —— 自动校准：行高不再靠调，而是"页高 ÷ 实测每页行数" ——
-  @State learnedCapacity: number = 0      // 实测每页行数（取满页最大值）
-  @State autoLineMul: number = 0          // 由容量反推出的行高系数（0 = 尚未校准）
-  private measurePending: string = ''     // 正在测量的失效键（防重入）
-  /** 标定模式（开发者）：设置面板里的开关，持久化 */
-  @State devMode: boolean = HL_DEV_DEFAULT
   /** 手动翻页后挂起自动跟随（音频继续读，页面留在你翻到的地方） */
   @State followSuspended: boolean = false
   // —— 悬浮条实时前滚 ——
@@ -1417,8 +1374,6 @@ oAnimInitNode 配套） */
   // 2026-11-03（R3 收尾）：PDF 缩放状态字段 —— PDF 已统一进 PdfViewerPage，此段不可达，已删除。
   /** updateHighlight 重入保护（防止 requestLocate 的同步回调形成递归 → 爆栈闪退） */
   private inHighlight: boolean = false
-  /** 遮罩色块（测量优先；无测量时回落到模型单块） */
-  @State hlBands: Band[] = []
   // ---------- 睡眠定时弹窗（2026-09-22 新增，用户设计）------------------------
   // 图标在顶栏「书签」左侧；点击弹出光感弹窗（章节 1-99 / 时:分 + 取消重置确定）。
   // 底层到点暂停能力早已存在且未被改动：`TtsEngine.setSleepTimer/getSleepStopMs` 等。
@@ -1858,10 +1813,18 @@ oAnimInitNode 配套） */
    * 预先建一个再改 `initChapters/initMinutes/statusText` 是不会生效的。
    */
   private sleepDialog: CustomDialogController | null = null
-  // 标定可微调项（持久化）
-  @State calibTopPx: number = HL_DEF_TOP_PX
+  /**
+   * **文本区宽度 / 视口宽度**（默认 0.861；来自持久化键 `TtsHlCalibV3.widthRatio`）。
+   *
+   * ── 它为什么还留着（2026-12-05，分页覆盖高亮整套删除之后）──────────────────
+   * 那个键原是覆盖高亮的标定值，五项里只有这一项**仍在服役**：它是两个自绘层
+   * 左右边距的来源 —— `textAreaLeftVp(…, calibWidthRatio)` ⇒ `sideInsetVp`
+   * （见 `debugAreaLeftVp()` 与 build 里两处自绘组件的入参），测量通道删除后
+   * `textAreaWidthVp()` 也还读它。老用户设备上它可能已被（现已删除的）标定面板
+   * 调成非默认值 ⇒ 必须继续读出来（`loadCalib()`），否则左右留白会突然变掉。
+   * ⚠️ 调整入口已不存在，本值现在**只读不写**。
+   */
   @State calibWidthRatio: number = HL_DEF_WIDTH_RATIO
-  @State calibLineMul: number = HL_DEF_LINE_MUL
   // 精确定位状态机（ReaderKit 坐标系：spine / 块节点 / 节点内字符）
   // 2026-11-04（P3 批 A-4）：`pageRange` / `locateTarget` / `flipSearch` 三个字段 +
   //   `lastPersistAt` / `bmProbeKey` 两个节流/去重键一律收进 `ReaderSession`（见该文件头表格）。
@@ -3108,7 +3071,7 @@ oAnimInitNode 配套） */
    * **纯数据副本**，**只能由模型单向写入**（全工程所有写点都是
    * `this.settingState.X = v;` 紧跟 `this.settingState.X = this.settingState.X;`）。
    * 存在的唯一理由：有 25+ 处把"设置"当**参数**交给纯函数/原生接口
-   * （`geom()` / `scrollFontFamily()` / `textAreaLeftVp()` / `publishLtPageBg()` …）。
+    * （`scrollFontFamily()` / `textAreaLeftVp()` / `publishLtPageBg()` …）。
    * 那些函数签名是 `setting: readerCore.ReaderSetting`，而 ArkTS **禁止结构化类型互赋**
    * （`arkts-no-structural-typing`，实测报错）⇒ 不能直接传模型实例；
    * 且 V2 会给模型实例加 `__ob_` 前缀键（官方 FAQ faqs-arkui-1587），交给按 key 处理的代码会漏脏键。
@@ -6898,8 +6861,6 @@ oAnimInitNode 配套） */
           hilog.info(0x0000, 'testTag', 'follow: resumed (page covers audio again)');
         }
       }
-      // 验证用：把本页正文交给 ArkUI 重新排版，与 ReaderKit 的页边界对账
-      this.refreshMeasure(range);
     });
   }
 
@@ -8799,64 +8760,6 @@ oAnimInitNode 配套） */
     TtsEngine.seekToChapter(target);
   }
 
-  // ---------- 朗读段落高亮（叠加层，ReaderKit 无高亮 API） ----------
-  /**
-   * 依据"当前页字符区间 + 当前朗读节点/字符"推算段落在本页的行区间：
-   * 逐字符模拟 ReaderKit 的排版（块节点强制换行，每行 cpl 个字符），
-   * 得到目标节点的首行与被页尾截断的末行，换算成叠加色块的 y/height。
-   * cpl 与文本区顶部偏移由真机截图标定（见 HL_* 常量）。
-   */
-  /**
-   * 标定标尺：与 updateHighlight 用完全相同的换算，把"我们认为的行位"画出来，
-   * 与 ReaderKit 实际渲染的文字对照，一张截图即可反解出三个几何常量。
-   * 同时把全部输入参数写在左上角，所以截图本身自带证据（不依赖日志）。
-   */
-  // ---------- 测量通道：用 ArkUI 自己量断行，和 ReaderKit 的页边界对账 ----------
-  /**
-   * 把当前页的正文按"一段一个 Text"重建后丢给隐藏 Text 去排版，
-   * 再读 getLayoutManager() 的真实行数与每行字符区间。
-   * 这一步只做**验证**：判断 ArkUI 的断行规律与 ReaderKit 是否同源。
-   */
-  private refreshMeasure(r: PageRange): void {
-    const nodes = TtsEngine.currentNodeTexts();
-    if (nodes === null || r.endNode < r.startNode || TtsEngine.currentChapter() !== r.spine) {
-      // 没有文本（TTS 尚未启动）或 TTS 章与当前页不是同一章 ⇒ 无法测量
-      this.measureParas = [];
-      this.measureCtrls = [];
-      this.measureIndents = [];
-      return;
-    }
-    const paras: string[] = [];
-    for (let n = r.startNode; n <= r.endNode && n < nodes.length; n++) {
-      const text = nodes[n];
-      const from = n === r.startNode ? r.startChar : 0;
-      const to = n === r.endNode ? Math.min(r.endChar, text.length - 1) : text.length - 1;
-      paras.push(from <= to ? text.substring(from, to + 1) : '');
-    }
-    const ctrls: TextController[] = [];
-    for (let i = 0; i < paras.length; i++) {
-      ctrls.push(new TextController());
-    }
-    // 段首缩进：只有"从该段第 0 字开始"的段才有；页首若是半段延续则没有缩进。
-    // （之前对每一段都加缩进 ⇒ 续段多出一行 ⇒ 整页下半部被压下一行，正是观察到的现象）
-    const indents: number[] = [];
-    for (let i = 0; i < paras.length; i++) {
-      const isContinuation = i === 0 && r.startChar > 0;
-      indents.push(isContinuation ? 0 : this.settingState.fontSize * HL_INDENT_SLOTS);
-    }
-    this.measureParas = paras;
-    this.measureCtrls = ctrls;
-    this.measureIndents = indents;
-    const seq = ++this.measureSeq;
-    // 等 ArkUI 完成本帧排版后再读布局结果
-    setTimeout((): void => {
-      if (seq !== this.measureSeq) {
-        return;
-      }
-      this.readMeasure(r, seq);
-    }, 120);
-  }
-
   /** 测量用文本区宽度（vp） */
   private textAreaWidthVp(): number {
     const disp = display.getDefaultDisplaySync();
@@ -8865,258 +8768,16 @@ oAnimInitNode 配套） */
     return Math.max(1, vw * this.calibWidthRatio) / densityPx;
   }
 
-  private readMeasure(r: PageRange, seq: number): void {
-    const nodes = TtsEngine.currentNodeTexts();
-    if (nodes === null || this.measureCtrls.length !== this.measureParas.length) {
-      return;
-    }
-    const g = geom(this.projectSetting(), effectiveLineMul(this.autoLineMul, this.calibLineMul));
-    const fontPx = g[2];
-    const lh = g[3];
-    const vw = this.settingState.viewPortWidth > 0 ? this.settingState.viewPortWidth : this.windowWidth;
-    const textW = Math.max(1, vw * this.calibWidthRatio);
-    const cpl = cplFor(textW, fontPx);
-    // 我们模型的逐段行数
-    const sim = simulatePage(nodes, r, cpl);
-    const arkCnt: number[] = [];
-    let arkTotal = 0;
-    let simTotal = 0;
-    for (let i = 0; i < this.measureCtrls.length; i++) {
-      const lm = this.measureCtrls[i].getLayoutManager();
-      const c = lm !== undefined && lm !== null ? lm.getLineCount() : -1;
-      arkCnt.push(c);
-      if (c > 0) {
-        arkTotal += c;
-      }
-      const s = sim[i * 2 + 1] - sim[i * 2] + 1;
-      simTotal += s;
-      if (c > 0 && c !== s) {
-        hilog.info(0x0000, 'testTag',
-          'measure-diff: node=%{public}d ark=%{public}d sim=%{public}d len=%{public}d head=%{public}s',
-          r.startNode + i, c, s, this.measureParas[i].length, this.measureParas[i].substring(0, 14));
-      }
-    }
-    hilog.info(0x0000, 'testTag',
-      'measure: spine=%{public}d page=[%{public}d#%{public}d..%{public}d#%{public}d] cpl=%{public}d '
-        + 'ark=%{public}s sim=%{public}s arkTot=%{public}d simTot=%{public}d',
-      r.spine, r.startNode, r.startChar, r.endNode, r.endChar, cpl,
-      JSON.stringify(arkCnt), this.calibCounts, arkTotal, simTotal);
-    // 末段的逐行字符区间：用来判断页尾到底断在行首还是行中
-    const last = this.measureCtrls.length - 1;
-    if (last >= 0) {
-      const lm = this.measureCtrls[last].getLayoutManager();
-      if (lm !== undefined && lm !== null) {
-        const cnt = lm.getLineCount();
-        const parts: string[] = [];
-        for (let i = 0; i < cnt; i++) {
-          parts.push(JSON.stringify(lm.getLineMetrics(i)));
-        }
-        hilog.info(0x0000, 'testTag', 'measure-last: node=%{public}d lines=%{public}d %{public}s',
-          r.endNode, cnt, parts.join(' | '));
-      }
-    }
-    // 缓存每段每行的真实矩形 —— 遮罩不再自己数行
-    const measured: MeasuredLine[][] = [];
-    for (let i = 0; i < this.measureCtrls.length; i++) {
-      const lm = this.measureCtrls[i].getLayoutManager();
-      const lines: MeasuredLine[] = [];
-      if (lm !== undefined && lm !== null) {
-        const cnt = lm.getLineCount();
-        for (let j = 0; j < cnt; j++) {
-          const m = lm.getLineMetrics(j);
-          const ln: MeasuredLine = {
-            top: m.topHeight, height: m.height, left: m.left, width: m.width
-          };
-          lines.push(ln);
-        }
-      }
-      measured.push(lines);
-    }
-    this.measuredParas = measured;
-    this.measuredKey = this.measureKeyFor(r);
-    // —— 自动校准行高：行高 = 页高 ÷ 实测每页行数 ——
-    // 满页的行数就是当前排版下的每页容量；取观察到的最大值（单调递增，坏页不会把它拉小）。
-    if (arkTotal > this.learnedCapacity) {
-      this.learnedCapacity = arkTotal;
-      this.recomputeAutoPitch();
-      this.saveCalib();
-      // 行高变了 ⇒ 用新行高重排一次再读（第二遍 derived 与现值相等，不会循环）
-      this.measurePending = '';
-      this.refreshMeasure(r);
-      return;
-    }
-    this.measurePending = '';
-    // 用真实矩形重算遮罩
-    this.updateHighlight();
-  }
-
+  // ---------- 文本区宽度比例（原「标定值」里仍在服役的那一项） ----------
   /**
-   * 用 ArkUI 报的每行真实矩形生成遮罩色块（逐行贴合文字，含标点压缩/避头尾的真值）。
-   * @returns true = 已用测量值覆盖了遮罩
+   * 读取持久化的文本区宽度比例（`TtsHlCalibV3.widthRatio`）。
+   *
+   * ── 为什么只读一项 ─────────────────────────────────────────────────────────
+   * `TtsHlCalibV3` 原是分页覆盖高亮的标定值（topPx / widthRatio / lineMul / cap / dev）。
+   * 覆盖高亮整套 2026-12-05 已删除，五项里**只有 `widthRatio` 还在服役**
+   * （见 `calibWidthRatio` 字段注释）。本方法只读它，其余字段一律忽略。
+   * ⚠️ 只读不写：调整入口（标定面板）已随覆盖高亮删除，本页不再写这个键。
    */
-  private applyMeasuredHighlight(r: PageRange, seg: TtsSegmentPos): boolean {
-    const mp = this.measuredParas;
-    if (this.measuredKey.length === 0 || mp.length === 0) {
-      return false;
-    }
-    const i = seg.nodeIndex - r.startNode;
-    if (i < 0 || i >= mp.length) {
-      return false;
-    }
-    const lines = mp[i];
-    if (lines.length === 0) {
-      return false;
-    }
-    // 该段之前所有段落的累计高度（px）
-    let before = 0;
-    for (let k = 0; k < i; k++) {
-      const ls = mp[k];
-      if (ls.length > 0) {
-        const lastLine = ls[ls.length - 1];
-        before += lastLine.top + lastLine.height;
-      }
-    }
-    const disp = display.getDefaultDisplaySync();
-    const densityPx = disp.densityPixels > 0 ? disp.densityPixels : 1;
-    const vw = this.settingState.viewPortWidth > 0 ? this.settingState.viewPortWidth : this.windowWidth;
-    const textW = Math.max(1, vw * this.calibWidthRatio);
-    // 文本区左边界（px）—— 必须加上它！之前漏了 ⇒ 色块整体左移，"左侧顶格"
-    const leftPx = Math.max(0, (vw - textW) / 2);
-    const vh = this.settingState.viewPortHeight > 0 ? this.settingState.viewPortHeight : this.windowHeight;
-    const bands: Band[] = [];
-    for (let j = 0; j < lines.length; j++) {
-      const ln = lines[j];
-      const yPx = this.calibTopPx + before + ln.top;
-      if (yPx + ln.height > vh) {
-        break; // 超出页面底部不再画
-      }
-      const b: Band = {
-        x: (leftPx + ln.left) / densityPx,
-        y: yPx / densityPx,
-        w: ln.width / densityPx,
-        h: ln.height / densityPx
-      };
-      bands.push(b);
-    }
-    if (bands.length === 0) {
-      return false;
-    }
-    this.hlBands = bands;
-    hilog.info(0x0000, 'testTag',
-      'hl(measured): node=%{public}d lines=%{public}d first=(%{public}s,%{public}s) h=%{public}s',
-      seg.nodeIndex, bands.length, bands[0].x.toFixed(1), bands[0].y.toFixed(1), bands[0].h.toFixed(1));
-    return true;
-  }
-
-  private updateCalibRuler(): void {
-    if (!this.devMode) {
-      this.calibLines = [];
-      this.calibMarks = [];
-      this.calibCounts = '';
-      this.calibLabel = '';
-      return;
-    }
-    const g = geom(this.projectSetting(), effectiveLineMul(this.autoLineMul, this.calibLineMul));
-    const densityPx = g[0];
-    const scale = g[1];
-    const fontPx = g[2];
-    const lh = g[3];
-    const vw = this.settingState.viewPortWidth > 0 ? this.settingState.viewPortWidth : this.windowWidth;
-    const vh = this.settingState.viewPortHeight > 0 ? this.settingState.viewPortHeight : this.windowHeight;
-    const textW = Math.max(1, vw * this.calibWidthRatio);
-    const cpl = cplFor(textW, fontPx);
-    const leftPx = Math.max(0, (vw - textW) / 2);
-    const topPx = this.calibTopPx;
-    const usable = Math.max(lh, vh - HL_BOTTOM_RESERVED_PX - topPx);
-    const capacity = Math.max(1, Math.floor(usable / lh));
-    const count = Math.min(64, capacity);
-    const lines: number[] = [];
-    for (let i = 0; i <= count; i++) {
-      lines.push((topPx + i * lh) / densityPx);
-    }
-    this.calibLines = lines;
-    this.calibLeft = leftPx / densityPx;
-    this.calibWidth = textW / densityPx;
-    // 本页每个段落"算出"的起始行 y —— 用来对照"标号该落在哪一段的第一行"
-    const r = this.session.pageRange;
-    const nodes = TtsEngine.currentNodeTexts();
-    const marks: number[] = [];
-    let base = 0;
-    let counts = '';
-    if (r !== null && nodes !== null && r.endNode >= r.startNode) {
-      const pairs = simulatePage(nodes, r, cpl);
-      const n = Math.floor((pairs.length - 1) / 2);
-      for (let i = 0; i < n; i++) {
-        marks.push((topPx + pairs[i * 2] * lh) / densityPx);
-        counts += `${r.startNode + i}:${pairs[i * 2 + 1] - pairs[i * 2] + 1} `;
-      }
-      base = r.startNode;
-      hilog.info(0x0000, 'testTag', 'calib page lines=%{public}d counts=%{public}s',
-        pairs[pairs.length - 1], counts);
-    }
-    this.calibMarks = marks;
-    this.calibMarkBase = base;
-    this.calibCounts = counts;
-    this.calibLabel = `字号 ${this.settingState.fontSize}  行距 ${this.settingState.lineHeight.toFixed(1)}`
-      + `  dens ${densityPx.toFixed(2)}  scale ${scale.toFixed(2)}\n`
-      + `font ${fontPx.toFixed(1)}px  line ${lh.toFixed(1)}px  每行 ${cpl} 字`
-      + `  实测每页 ${this.learnedCapacity > 0 ? this.learnedCapacity : '—'} 行\n`
-      + `左 ${leftPx.toFixed(0)}  宽 ${textW.toFixed(0)}  顶 ${topPx.toFixed(0)}`
-      + `  行高系数 ${effectiveLineMul(this.autoLineMul, this.calibLineMul).toFixed(3)}`
-      + (this.autoLineMul > 0 ? '(自动)' : '(手调)') + `  宽比 ${this.calibWidthRatio.toFixed(3)}`;
-  }
-
-  /** 测量/几何的失效键：页区间 + 排版参数，任一变化都要重新测量 */
-  private measureKeyFor(r: PageRange): string {
-    return `${r.spine}:${r.startNode}:${r.startChar}:${r.endNode}:${r.endChar}`
-      + `:${this.settingState.fontSize}:${this.settingState.lineHeight.toFixed(1)}`
-      + `:${effectiveLineMul(this.autoLineMul, this.calibLineMul).toFixed(3)}:${this.calibWidthRatio.toFixed(3)}`;
-  }
-
-  /** 由"实测每页行数"反推行高系数：行高 = 页高 / 每页行数 */
-  private recomputeAutoPitch(): void {
-    if (this.learnedCapacity <= 0) {
-      return;
-    }
-    const g = geomSelfContained(this.projectSetting());
-    const vh = this.settingState.viewPortHeight > 0 ? this.settingState.viewPortHeight : this.windowHeight;
-    const targetPitch = (vh - this.calibTopPx) / this.learnedCapacity;
-    const derived = targetPitch / Math.max(1, this.settingState.lineHeight * g);
-    // ⚠️ 护栏（2026-09-20 实测）：阅读器可用页高会被系统/避让区改变（实测从 2848px 掉到 2150px），
-    // 此时"页高÷行数"会把系数压到 0.79 一类的不合理值 → 行距被压塌、整页只占一半、底部大片空白。
-    // 因此只在**合理区间**内采纳自动校准，超出则回退到手调值/默认值。
-    if (derived >= HL_LINE_MUL_MIN && derived <= HL_LINE_MUL_MAX) {
-      this.autoLineMul = derived;
-      hilog.info(0x0000, 'testTag',
-        'autocalib: capacity=%{public}d pitch=%{public}spx lineMul=%{public}s (采纳)',
-        this.learnedCapacity, targetPitch.toFixed(1), derived.toFixed(3));
-    } else {
-      this.autoLineMul = 0;
-      hilog.info(0x0000, 'testTag',
-        'autocalib: capacity=%{public}d pitch=%{public}spx lineMul=%{public}s 超出合理区间[%{public}s,%{public}s] → 弃用，回退 %{public}s',
-        this.learnedCapacity, targetPitch.toFixed(1), derived.toFixed(3),
-        HL_LINE_MUL_MIN.toFixed(2), HL_LINE_MUL_MAX.toFixed(2), this.calibLineMul.toFixed(3));
-    }
-  }
-
-  /**
-   * 确保当前页已有测量数据；没有就发起一次测量。
-   * 之前只在 pageShow 里发起 ⇒ "打开书后直接按播放、没翻页"时永远不测量，
-   * 色块回落到模型单块（行高偏大 19% ⇒ 第二段起覆盖到下一段）。
-   */
-  private ensureMeasured(r: PageRange): void {
-    const key = this.measureKeyFor(r);
-    if (this.measuredParas.length > 0 && this.measuredKey === key) {
-      return;
-    }
-    if (this.measurePending === key) {
-      return;
-    }
-    this.measurePending = key;
-    this.refreshMeasure(r);
-  }
-
-  // ---------- 标定值持久化 + 微调 ----------
   private loadCalib(): void {
     try {
       const raw = PreferencesUtil.getSync(HL_CALIB_KEY, '') as Object;
@@ -9124,174 +8785,48 @@ oAnimInitNode 配套） */
         return;
       }
       const o = JSON.parse(raw as string) as Record<string, Object>;
-      const t = o['topPx'];
       const w = o['widthRatio'];
-      const m = o['lineMul'];
-      const c = o['cap'];
-      if (typeof t === 'number' && Number.isFinite(t as number)) {
-        this.calibTopPx = t as number;
-      }
       if (typeof w === 'number' && Number.isFinite(w as number)) {
         this.calibWidthRatio = w as number;
       }
-      if (typeof m === 'number' && Number.isFinite(m as number)) {
-        this.calibLineMul = m as number;
-      }
-      if (typeof c === 'number' && Number.isFinite(c as number) && (c as number) > 0) {
-        this.learnedCapacity = Math.round(c as number); // 上次实测的每页行数
-      }
-      const d = o['dev'];
-      if (typeof d === 'number') {
-        this.devMode = (d as number) > 0;
-      }
-      this.recomputeAutoPitch();
-      hilog.info(0x0000, 'testTag', 'calib loaded: topPx=%{public}s widthRatio=%{public}s lineMul=%{public}s',
-        this.calibTopPx.toFixed(0), this.calibWidthRatio.toFixed(3), this.calibLineMul.toFixed(3));
+      hilog.info(0x0000, 'testTag', 'calib loaded: widthRatio=%{public}s', this.calibWidthRatio.toFixed(3));
     } catch (e) {
       // 用默认值
     }
   }
 
-  private saveCalib(): void {
-    const t = Math.round(this.calibTopPx);
-    const w = Math.round(this.calibWidthRatio * 1000) / 1000;
-    const m = Math.round(this.calibLineMul * 1000) / 1000;
-    const json = `{"topPx":${t},"widthRatio":${w},"lineMul":${m},"cap":${this.learnedCapacity},`
-      + `"dev":${this.devMode ? 1 : 0}}`;
-    PreferencesUtil.putSync(HL_CALIB_KEY, json);
-    hilog.info(0x0000, 'testTag', 'calib saved: %{public}s', json);
-    this.updateHighlight();
-  }
-
-  /** 微调：top=首行锚点(px) / w=文本宽比例 / line=行高系数 */
-  private nudge(what: string, delta: number): void {
-    if (what === 'top') {
-      this.calibTopPx = Math.max(0, Math.round(this.calibTopPx + delta));
-    } else if (what === 'w') {
-      this.calibWidthRatio = Math.min(1, Math.max(0.5,
-        Math.round((this.calibWidthRatio + delta) * 1000) / 1000));
-    } else {
-      this.calibLineMul = Math.min(1.5, Math.max(0.7,
-        Math.round((this.calibLineMul + delta) * 1000) / 1000));
-    }
-    this.saveCalib(); // 立即持久化并重算
-  }
-
-  private resetCalib(): void {
-    this.calibTopPx = HL_DEF_TOP_PX;
-    this.calibWidthRatio = HL_DEF_WIDTH_RATIO;
-    this.calibLineMul = HL_DEF_LINE_MUL;
-    this.saveCalib();
-  }
-
+  /**
+   * 刷新听书的**句内高亮**（2026-12-05 起只服务自绘档）。
+   *
+   * ── 现在唯一的听书方案 ─────────────────────────────────────────────────────
+   * 所有听书都走同一套：听书 ⇒ 强制「无动画」档，高亮用 `Span.textBackgroundStyle`
+   * **画在自绘层正文的文字内部**（`updateScrollHighlight()` ⇒ `scrollHl*` 传给自绘组件）。
+   *
+   * ── 已删除：分页档的覆盖高亮（2026-12-05，minibar 听书适配 · 第 10 条 b）──────────
+   * 此前分页档（仿真 / 横滑 = ReaderKit 栅格页）另有一套"往页面上叠半透明色块"的实现：
+   * 按标定常数逐字符模拟排版估行位（`hlTop/hlWidth/hlHeight`），或把整页正文喂给隐藏
+   * `Text` 量出每行矩形再叠色块（`hlBands` + 测量通道），外加标定标尺与开发者微调面板。
+   * 听书统一走无动画之后，它只剩一条可达路径 —— minibar 起播后进书时页面没切档
+   * （同日第 10 条 a 已修）—— 而那条路径上它给出的正是用户说的
+   * "古早的覆盖高亮，和正文完全对不上"。
+   * ⇒ 整套删除（本文件 −672 行，另见 ReaderConst / ReaderCalibMath 的同步清理）。
+   * "分页档 + 听书态"现在只是切档瞬间的一帧过渡，这里**什么都不画**。
+   *
+   * ⚠️ 重入保护必须留：updateHighlight ←→ requestLocate/finishLocate 之间有同步回调，
+   *    一旦形成环就会爆栈（真机日志：RangeError: Stack overflow! → PROCESS_KILL）。
+   */
   private updateHighlight(): void {
-    // 重入保护：updateHighlight ←→ requestLocate/finishLocate 之间有同步回调，
-    // 一旦形成环就会爆栈（真机日志：RangeError: Stack overflow! → PROCESS_KILL）。
     if (this.inHighlight) {
       return;
     }
     this.inHighlight = true;
     try {
-      this.updateHighlightInner();
+      if (this.selfDrawnModeOn()) {
+        this.updateScrollHighlight();
+      }
+      // 非自绘档：不画高亮（分页覆盖高亮已删除，见方法注释）
     } finally {
       this.inHighlight = false;
-    }
-  }
-
-  private updateHighlightInner(): void {
-    this.updateCalibRuler();
-    // ── 自绘层（滚动 / 无动画）：高亮画在自绘组件的 Text 内部，这里不参与逐行矩形计算 ──
-    // （`hlBands`/`hlTop` 那套是"栅格化页面上叠色块"，自绘层没有栅格页，
-    //   也不需要测量通道 ⇒ 直接算句内字符区间交给自绘组件。）
-    if (this.selfDrawnModeOn()) {
-      this.clearHighlight();
-      this.updateScrollHighlight();
-      return;
-    }
-    const r = this.session.pageRange;
-    if (r === null || this.ttsState === 'stopped') {
-      this.clearHighlight();
-      return;
-    }
-    const seg = TtsEngine.currentSegment();
-    const nodes = TtsEngine.currentNodeTexts();
-    if (seg === null || nodes === null || seg.spineIndex !== r.spine
-      || !this.rangeCovers(r, seg.nodeIndex, seg.charStart)) {
-      this.clearHighlight();
-      return;
-    }
-    // 首选：用 ArkUI 报的每行真实矩形（含标点压缩/避头尾），逐行贴合
-    if (this.applyMeasuredHighlight(r, seg)) {
-      this.hlTop = -1;
-      this.hlHeight = 0;
-      return;
-    }
-    // 还没有测量数据（例如"打开书直接按播放、从未翻页"）⇒ 主动发起测量
-    this.ensureMeasured(r);
-    this.hlBands = [];
-    const g = geom(this.projectSetting(), effectiveLineMul(this.autoLineMul, this.calibLineMul));
-    const densityPx = g[0];
-    const scale = g[1];
-    const fontPx = g[2];
-    const lh = g[3];
-    const vw = this.settingState.viewPortWidth > 0 ? this.settingState.viewPortWidth : this.windowWidth;
-    const textW = Math.max(1, vw * this.calibWidthRatio);
-    const cpl = cplFor(textW, fontPx);
-    const pairs = simulatePage(nodes, r, cpl);
-    const idx = seg.nodeIndex - r.startNode;
-    if (idx < 0 || idx * 2 + 1 >= pairs.length) {
-      this.clearHighlight();
-      return;
-    }
-    const top = pairs[idx * 2];
-    let bottom = pairs[idx * 2 + 1];
-    if (top < 0 || bottom < top) {
-      this.clearHighlight();
-      return;
-    }
-    // 每页最多能放几行（由文本区高 / 行高决定）——超出即裁到页内，避免"遮罩溢出页面"
-    const vh0 = this.settingState.viewPortHeight > 0 ? this.settingState.viewPortHeight : this.windowHeight;
-    const capacity = Math.max(1,
-      Math.floor((vh0 - this.calibTopPx - HL_BOTTOM_RESERVED_PX) / Math.max(1, lh)));
-    if (top >= capacity) {
-      this.clearHighlight();
-      return;
-    }
-    if (bottom >= capacity) {
-      bottom = capacity - 1;
-    }
-    const yPx = this.calibTopPx + top * lh;
-    let hPx = (bottom - top + 1) * lh;
-    const vh = vh0;
-    const maxY = vh - HL_BOTTOM_RESERVED_PX;
-    if (yPx + hPx > maxY && maxY > yPx) {
-      hPx = maxY - yPx;
-    }
-    // px → vp：ArkUI 的 position / width / height 数字单位是 vp
-    this.hlLeft = Math.max(0, (vw - textW) / 2) / densityPx;
-    this.hlWidth = textW / densityPx;
-    this.hlTop = yPx / densityPx;
-    this.hlHeight = Math.max(lh, hPx) / densityPx;
-    hilog.info(0x0000, 'testTag',
-      'hl: node=%{public}d char=%{public}d line=%{public}d..%{public}d cpl=%{public}d '
-        + 'font=%{public}s lh=%{public}s topPx=%{public}s dens=%{public}s scale=%{public}s '
-        + 'lineMul=%{public}s wRatio=%{public}s topVp=%{public}s hVp=%{public}s',
-      seg.nodeIndex, seg.charStart, top, bottom, cpl,
-      fontPx.toFixed(1), lh.toFixed(1), this.calibTopPx.toFixed(0),
-      densityPx.toFixed(2), scale.toFixed(2),
-      this.calibLineMul.toFixed(3), this.calibWidthRatio.toFixed(3),
-      this.hlTop.toFixed(1), this.hlHeight.toFixed(1));
-  }
-
-  private clearHighlight(): void {
-    if (this.hlTop !== -1) {
-      this.hlTop = -1;
-    }
-    if (this.hlHeight !== 0) {
-      this.hlHeight = 0;
-    }
-    if (this.hlBands.length !== 0) {
-      this.hlBands = [];
     }
   }
 
@@ -9308,33 +8843,6 @@ oAnimInitNode 配套） */
     //   可确保提示条不跟着动（它就是用来盖住缺口的），也让命中链保持原样。
     Stack() {
       Stack() {
-      // 不可见测量通道：一段一个 Text，交给 ArkUI 真实排版，只用于读断行结果（getLayoutManager）。
-      // ⚠️ 必须放在 ReadPageComponent **之前**（z 序之下）：HitTestMode.None 只让容器自身退出命中
-      // 测试，它的**子节点仍会参与**——之前放在上面，这些隐藏 Text 把左右点击/滑动都吃掉了，
-      // 导致"左右点/滑翻页失效"（日志里表现为命中链路只到 Stack、到不了 XComponent）。
-      if (this.measureParas.length > 0) {
-        Column() {
-          ForEach(this.measureParas, (p: string, i: number) => {
-            Text(p, { controller: this.measureCtrls[i] })
-              .fontSize(this.settingState.fontSize)
-              // 字体管理（2026-09-26）：测量通道必须与引擎渲染同字体，否则换字体后
-              // 高亮/沉浸层的行高测量错位。导入字体由 migrateReaderSetting 里的
-              // ensureRegistered 注册到 ArkUI（@ohos.font）。
-              .fontFamily(scrollFontFamily(this.projectSetting()))
-              .fontWeight(this.settingState.fontWeight + scrollWeightOffset(this.projectSetting()))
-              .lineHeight(this.settingState.lineHeight * this.settingState.fontSize * effectiveLineMul(this.autoLineMul, this.calibLineMul))
-              .textIndent(this.measureIndents.length > i ? this.measureIndents[i] : 0)
-              .width('100%')
-              .fontColor(Color.Transparent)
-              .hitTestBehavior(HitTestMode.None)
-          }, (p: string, i: number) => `mp-${this.measureSeq}-${i}`)
-        }
-        .width(this.textAreaWidthVp())
-        .position({ x: this.calibLeft, y: 0 })
-        .opacity(0)
-        .hitTestBehavior(HitTestMode.None)
-      }
-
       // ── 仅预览格式（.doc）：不创建 ReadPageComponent（2026-10-19）─────────────
       // 不创建组件 = 引擎不会被初始化，翻页/选词/排版全部无从触发，天然满足
       // 「关闭所有预览以外的功能」。下方的说明卡（`PreviewOnlyPanel`）替代它。
@@ -9599,30 +9107,6 @@ oAnimInitNode 配套） */
         .backgroundColor($r('app.color.page_bg'))
       }
 
-      // 朗读段落高亮：首选"逐行真实矩形"（由 ArkUI getLayoutMetrics 测得）
-      if (this.hlBands.length > 0) {
-        ForEach(this.hlBands, (b: Band, i: number) => {
-          Column()
-            .width(b.w)
-            .height(b.h)
-            .backgroundColor('rgba(0, 125, 255, 0.16)')
-            .border({ width: { bottom: 2 }, color: 'rgba(0, 125, 255, 0.8)' })
-            .borderRadius(3)
-            .position({ x: b.x, y: b.y })
-            .hitTestBehavior(HitTestMode.None)
-        }, (b: Band, i: number) => `hb-${i}-${b.y.toFixed(1)}`)
-      } else if (this.hlTop >= 0 && this.hlHeight > 0) {
-        // 回落：没有测量数据时用模型单块
-        Column()
-          .width(this.hlWidth)
-          .height(this.hlHeight)
-          .backgroundColor('rgba(0, 125, 255, 0.16)')
-          .border({ width: { bottom: 2 }, color: 'rgba(0, 125, 255, 0.8)' })
-          .borderRadius(4)
-          .position({ x: this.hlLeft, y: this.hlTop })
-          .hitTestBehavior(HitTestMode.None)
-      }
-
       // ── 「正在排版…」占位（2026-10-09）──────────────────────────────────────
       // 为什么需要：格式/结构异常的书 ReaderKit 解析走兜底路径，真机实测 **4.59 秒**
       //   才出第一个 `pageShow`，这期间页面全黑，看起来像卡死/黑屏（用户反馈原话）。
@@ -9661,40 +9145,6 @@ oAnimInitNode 配套） */
         .backgroundColor(this.pageBaseColor())
         // 不拦截触摸：排版期间用户仍可以点返回
         .hitTestBehavior(HitTestMode.None)
-      }
-
-      // 几何标定标尺（HL_CALIB_MODE）：红线=我们认为的每个行位，绿线=我们认为的文本左右边界。
-      // 与真实文字对照即可反解 top / 左右留白 / 行高；左上角文字是本次全部输入参数。
-      if (this.devMode && this.calibLines.length > 0) {
-        Column().width(1).height('100%').backgroundColor('rgba(0,200,0,0.9)')
-          .position({ x: this.calibLeft, y: 0 }).hitTestBehavior(HitTestMode.None)
-        Column().width(1).height('100%').backgroundColor('rgba(0,200,0,0.9)')
-          .position({ x: this.calibLeft + this.calibWidth, y: 0 }).hitTestBehavior(HitTestMode.None)
-        ForEach(this.calibLines, (y: number, idx: number) => {
-          Column()
-            .width(this.calibWidth)
-            .height(1)
-            .backgroundColor(idx % 5 === 0 ? 'rgba(255,0,0,0.95)' : 'rgba(255,0,0,0.45)')
-            .position({ x: this.calibLeft, y: y })
-            .hitTestBehavior(HitTestMode.None)
-        }, (y: number, idx: number) => `calib-${idx}-${y}`)
-        // 段落标号：每个标号画在"我们算出的该段第一行"位置，标号数字 = 真实节点号。
-        // 对齐正确时，标号应压在对应段落首行的左侧。
-        ForEach(this.calibMarks, (y: number, idx: number) => {
-          Text(`${this.calibMarkBase + idx}`)
-            .fontSize(11)
-            .fontColor('rgba(200,0,200,1)')
-            .backgroundColor('rgba(255,255,255,0.7)')
-            .position({ x: Math.max(0, this.calibLeft - 26), y: y - 14 })
-            .hitTestBehavior(HitTestMode.None)
-        }, (y: number, idx: number) => `mark-${idx}-${y}`)
-        Text(this.calibLabel)
-          .fontSize(9)
-          .fontColor('rgba(255,0,0,1)')
-          .backgroundColor('rgba(255,255,255,0.75)')
-          .padding(2)
-          .position({ x: 2, y: 2 })
-          .hitTestBehavior(HitTestMode.None)
       }
 
       // ── 阅读器信息窗（2026-10-07 用户设计）：仅全屏（菜单栏隐藏）且开关开启时显示 ──
@@ -10672,6 +10122,7 @@ oAnimInitNode 配套） */
       // 「把字体甚至原有的字号、间距都提取到一个新的弹窗中，新的入口就在标定模式这一行，
       //   替换标定模式的位置，叫做字体管理」；标定模式开关移到 我的-设置（解锁后可见，
       //   见 MySetPage），devMode 仍控制本面板的标定功能区（下方 if (this.devMode) 原样）。
+      //   （2026-12-05：标定功能区已随分页覆盖高亮整套删除，`devMode` 不复存在。）
       // ⚠️ 2026-10-13 方案 A：字体管理 / 更多材质 / 更多方案**保留**在精简模式。
       //   「导入字体 / 更多材质 / 更多方案」是 VIP 权益且**全部本地**（字体走
       //   `ReaderFontLib` 无网络依赖，材质是 rawfile）⇒ 藏了等于这三项卖不出去。
@@ -10709,66 +10160,6 @@ oAnimInitNode 配套） */
             this.openSchemeDialog()
           }
         })
-      }
-
-      // 我们算出来的几何（标定模式）：与截图/日志逐项对照
-      if (this.devMode) {
-        Text(this.calibLabel.length > 0 ? this.calibLabel : '几何标定中…')
-          .fontSize(11)
-          .fontColor('#D24A00')
-          .width('100%')
-          .maxLines(3)
-
-        // 本页逐段行数（节点号:行数）——用于直接跟屏幕上数出来的行数核对
-        Text(`逐段行数 ${this.calibCounts.length > 0 ? this.calibCounts : '—'}`)
-          .fontSize(11)
-          .fontColor('#0A6E0A')
-          .width('100%')
-          .maxLines(3)
-
-        Row({ space: 6 }) {
-          // ★ 2026-11-02：开发者可选（`if (this.devMode)`）标定键也补齐显式字色 ——
-          //   原来只有蓝底没有字色 ⇒ 系统暗 + 阅读器亮时是浅底白字。与上面「亮度」行同一类漏网。
-          Text('首行').fontSize(12).width(28)
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-          Text('-8').fontSize(13).padding({ left: 9, right: 9, top: 4, bottom: 4 })
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-            .borderRadius(10).backgroundColor('rgba(0,125,255,0.12)')
-            .onClick(() => { Haptics.tap(); this.nudge('top', -8) })
-          Text('+8').fontSize(13).padding({ left: 9, right: 9, top: 4, bottom: 4 })
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-            .borderRadius(10).backgroundColor('rgba(0,125,255,0.12)')
-            .onClick(() => { Haptics.tap(); this.nudge('top', 8) })
-          Text('行高').fontSize(12).width(28)
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-          Text('-.02').fontSize(13).padding({ left: 7, right: 7, top: 4, bottom: 4 })
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-            .borderRadius(10).backgroundColor('rgba(0,125,255,0.12)')
-            .onClick(() => { Haptics.tap(); this.nudge('line', -0.02) })
-          Text('+.02').fontSize(13).padding({ left: 7, right: 7, top: 4, bottom: 4 })
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-            .borderRadius(10).backgroundColor('rgba(0,125,255,0.12)')
-            .onClick(() => { Haptics.tap(); this.nudge('line', 0.02) })
-        }
-
-        Row({ space: 6 }) {
-          Text('宽比').fontSize(12).width(28)
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-          Text('-.005').fontSize(13).padding({ left: 7, right: 7, top: 4, bottom: 4 })
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-            .borderRadius(10).backgroundColor('rgba(0,125,255,0.12)')
-            .onClick(() => { Haptics.tap(); this.nudge('w', -0.005) })
-          Text('+.005').fontSize(13).padding({ left: 7, right: 7, top: 4, bottom: 4 })
-            .fontColor(this.colorMode == 0 ? 'rgba(248, 249, 250, 1)' : 'rgba(19, 19, 19, 1.00)')
-            .borderRadius(10).backgroundColor('rgba(0,125,255,0.12)')
-            .onClick(() => { Haptics.tap(); this.nudge('w', 0.005) })
-          Text(`首行${this.calibTopPx.toFixed(0)} 行高×${this.calibLineMul.toFixed(3)} 宽比${this.calibWidthRatio.toFixed(3)}`)
-            .fontSize(11).fontColor('#D24A00').layoutWeight(1).maxLines(2)
-          Text('重置').fontSize(12).fontColor('#D24A00')
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .borderRadius(10).backgroundColor('rgba(210,74,0,0.12)')
-            .onClick(() => { Haptics.tap(); this.resetCalib() })
-        }
       }
 
       // ══ 背景选择（2026-09-25 用户改版）══════════════════════════════════════
@@ -11974,8 +11365,8 @@ oAnimInitNode 配套） */
     // ⚠️⚠️ 听书模式**锁死无动画**（2026-10-27 用户实测的漏网之鱼）
     // ──────────────────────────────────────────────────────────────────────
     // 漏洞现场：横滑档开听书 → 自动切到无动画 → 此时在设置里还能手动切回横滑
-    //   ⇒ 页面回到 ReaderKit，而听书高亮走的是**旧的栅格色块方案**（`hlBands`），
-    //     既不跟手也不沉浸，等于把已经淘汰的实现又顶上来。
+    //   ⇒ 页面回到 ReaderKit，而分页档没有任何句内高亮（旧的"栅格页上叠色块"方案
+    //     已于 2026-12-05 整套删除）⇒ 听书时完全没有高亮，既不跟手也不沉浸。
     // 约定：听书期间只有「无动画」是合法档位。
     //   · 用户点其它档 ⇒ 直接失败 + 提示（不静默改，避免"点了没反应"）；
     //   · 退出听书时 `exitListenMode()` 会自己调本方法还原原档，
@@ -12110,7 +11501,8 @@ oAnimInitNode 配套） */
         clearTimeout(this.locateTimer);
         this.locateTimer = -1;
       }
-      this.clearHighlight();
+      // （2026-12-05：这里的 `this.clearHighlight()` 已随分页覆盖高亮整套删除；
+      //   自绘档的句内高亮由本方法末尾的 `updateHighlight()` → `updateScrollHighlight()` 重算。）
     } else if (!nextSelf && prevSelf) {
       // ── 自绘层 → 分页：让引擎定位到自绘层的位置 ────────────────────────────
       if (next === READ_MODE_FLIP_CURL || next === READ_MODE_FLIP_SLIDE) {
@@ -12314,7 +11706,7 @@ oAnimInitNode 配套） */
     try {
       const dv: number = densityVp();
       hilog.info(0x0000, 'testTag',
-        'LAYOUTPROBE mode=%{public}d vp=%{public}sx%{public}s density=%{public}s topInset=%{public}s bottomInset=%{public}s topRect=%{public}s bottomRect=%{public}s infoPos=%{public}d calibTopPx=%{public}s',
+        'LAYOUTPROBE mode=%{public}d vp=%{public}sx%{public}s density=%{public}s topInset=%{public}s bottomInset=%{public}s topRect=%{public}s bottomRect=%{public}s infoPos=%{public}d',
         this.readMode,
         (dv > 0 ? this.settingState.viewPortWidth / dv : 0).toFixed(2),
         (dv > 0 ? this.settingState.viewPortHeight / dv : 0).toFixed(2),
@@ -12323,8 +11715,7 @@ oAnimInitNode 配套） */
         scrollBottomInsetVp().toFixed(2),
         this.topRectHeight.toFixed(2),
         this.bottomRectHeight.toFixed(2),
-        this.infoWinPos,
-        this.calibTopPx.toFixed(1));
+        this.infoWinPos);
       hilog.info(0x0000, 'testTag',
         'FONTPROBE rk: name=%{public}s path=%{public}s weight=%{public}d size=%{public}s lh=%{public}s | sd: family=%{public}s path=%{public}s lhFp=%{public}s',
         this.settingState.fontName,

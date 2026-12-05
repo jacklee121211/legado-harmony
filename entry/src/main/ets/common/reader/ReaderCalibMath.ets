@@ -18,7 +18,7 @@
 
 import { display } from '@kit.ArkUI';
 import { readerCore } from '@kit.ReaderKit';
-import { HL_ADVANCE_RATIO, HL_INDENT_SLOTS, SYSTEM_CJK_FONT_NAME } from './ReaderConst';
+import { HL_INDENT_SLOTS, SYSTEM_CJK_FONT_NAME } from './ReaderConst';
 
 /** ReaderKit 一页的内容范围（ReaderKit 坐标：node 为 0 基块节点号，即 domPos 的 X-1） */
 export interface PageRange {
@@ -158,68 +158,12 @@ export const SELF_DRAWN_BOTTOM_ADJUST_VP: number = 0;   // 2026-11-01：已并�
 // ══════════════════════════════════════════════════════════════════════════════
 // 计算
 // ══════════════════════════════════════════════════════════════════════════════
-
-/** 生效的行高系数：优先用自动校准值 */
-export function effectiveLineMul(autoLineMul: number, calibLineMul: number): number {
-  return autoLineMul > 0 ? autoLineMul : calibLineMul;
-}
-
-/** 字号px（不含行高系数），供 `recomputeAutoPitch` 使用 */
-export function geomSelfContained(setting: readerCore.ReaderSetting): number {
-  const scale = setting.scaledDensity > 0 ? setting.scaledDensity : 1;
-  return Math.max(1, setting.fontSize) * scale;
-}
-
-/** [densityPx, scale, fontPx, linePx] —— 高亮与标尺共用的几何基准 */
-export function geom(setting: readerCore.ReaderSetting, lineMul: number): number[] {
-  const disp = display.getDefaultDisplaySync();
-  const densityPx = disp.densityPixels > 0 ? disp.densityPixels : 1;
-  const scale = setting.scaledDensity > 0 ? setting.scaledDensity : 1;
-  const fontPx = Math.max(1, setting.fontSize) * scale;
-  const lh = Math.max(1, setting.lineHeight) * fontPx * lineMul;
-  return [densityPx, scale, fontPx, lh];
-}
-
-/** 每行字数：按"中文实际字宽 = 字号px × HL_ADVANCE_RATIO"折算 */
-export function cplFor(textWPx: number, fontPx: number): number {
-  return Math.max(4, Math.floor(textWPx / Math.max(1, fontPx * HL_ADVANCE_RATIO)));
-}
-
-/**
- * 逐字模拟本页排版（块级节点强制换行 + 段首 text-indent）。
- * @returns 扁平数组：i*2 = 第 (startNode+i) 个节点的起始行，i*2+1 = 结束行；
- *          最后一项 = 本页总行数。
- */
-export function simulatePage(nodes: string[], r: PageRange, cpl: number): number[] {
-  const pairs: number[] = [];
-  let line = 0;
-  let col = 0;
-  for (let n = r.startNode; n <= r.endNode && n < nodes.length; n++) {
-    const text = nodes[n];
-    const from = n === r.startNode ? r.startChar : 0;
-    const to = n === r.endNode ? Math.min(r.endChar, text.length - 1) : text.length - 1;
-    if (from === 0 && col === 0) {
-      col = HL_INDENT_SLOTS; // ReaderKit 给块级元素加的段首缩进
-    }
-    const startLine = line;
-    let endLine = line;
-    for (let i = from; i <= to; i++) {
-      endLine = line;
-      col++;
-      if (col >= cpl) {
-        col = 0;
-        line++;
-      }
-    }
-    pairs.push(startLine, endLine);
-    if (col !== 0) {
-      col = 0; // 块节点结束：强制换行
-      line++;
-    }
-  }
-  pairs.push(line);
-  return pairs;
-}
+//
+// （2026-12-05，minibar 听书适配 · 第 10 条 b）这里原有 5 个只服务**分页覆盖高亮**的函数：
+//   `effectiveLineMul` / `geomSelfContained` / `geom` / `cplFor` / `simulatePage`
+//   —— 逐字符模拟 ReaderKit 排版来估"高亮该盖住哪几行"。听书统一走「无动画 + 自绘层
+//   句内高亮」之后，覆盖高亮整套（含这 5 个函数的唯一调用方）已从 `ReaderPage3.ets`
+//   删除，全仓零引用 ⇒ 一并删除。`scrollLineHeightFp` 的注释里提到它们的地方是历史说明。
 
 /**
  * 自绘两档（上下 / 无动画）的行高（fp）。
