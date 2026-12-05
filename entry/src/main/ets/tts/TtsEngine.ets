@@ -102,6 +102,16 @@ const NEXT_CHAPTER_HEAD_CHUNKS: number = 6;
  */
 const MAX_SYNTH_IN_FLIGHT: number = 3;
 /**
+ * 预取阶段「提前校验」的原生解码并发上限（见 `TtsEngine.verifyCachedEarly`）。
+ * 真机教训（2026-12-06，`日志.md`）：自检只在播放点做时，判残缺后当场重合成要等
+ * Edge 5~6 秒，坏段多的书听起来「每段都垫几秒」。改到预取窗口里做，修复就被遮住了。
+ */
+const EARLY_VERIFY_CONCURRENCY: number = 2;
+/** `QueueChunk.verifyState`：0 = 未排 / 1 = 已排进提前校验队列 / 2 = 已查过 */
+const VERIFY_NONE: number = 0;
+const VERIFY_QUEUED: number = 1;
+const VERIFY_DONE: number = 2;
+/**
  * 缺口垫片按**真实余量**判定：sink 里还有超过 `PAD_SAFE_QUEUED_MS` 的真音频就不垫。
  * 旧实现按「写入尾部」判断 —— 熄屏后系统把 sink 缓冲放到 7000ms，写入领先播放好几秒，
  * 于是队列里还排着约 4 秒真音频时就开始垫（`2026-11-25-tts-repeat/live.log` 08:53:08）。
@@ -911,9 +921,11 @@ interface QueueChunk {
    * · `repairs`：本块累计修复次数（防死循环）。
    * · `empty`：合成返回空音频（本块没有可读内容）⇒ 允许跳过。
    * · `noAudioRetries`：既不是空块、又没有可播音频时的原地重试次数。
+   * · `verifyState`：预取阶段的提前校验进度（见 `verifyCachedEarly`）。
    */
   fresh: boolean;
   cacheV: number;
+  verifyState: number;
   needsResynth: boolean;
   repairs: number;
   empty: boolean;
@@ -1057,6 +1069,9 @@ export class TtsEngine {
    */
   private static synthWaiters: SynthWaiter[] = [];
   private static synthWaiterPaths: Set<string> = new Set();
+  /** 预取阶段提前校验的排队与在飞数（见 `verifyCachedEarly`） */
+  private static verifyQueue: QueueChunk[] = [];
+  private static verifyInFlight: number = 0;
   /** 短垫片游标（在垫片切片序列里的采样偏移，循环推进，保证连续垫时音乐是连续的） */
   private static padPos: number = 0;
   /** 跨章预取产物（唯一一份；`null` = 没有可用产物，见 `prepareNextChapter`） */
@@ -2950,6 +2965,7 @@ export class TtsEngine {
             prepared: null,
             fresh: false,
             cacheV: 0,
+            verifyState: 0,
             needsResynth: false,
             repairs: 0,
             empty: false,
@@ -3424,6 +3440,7 @@ export class TtsEngine {
       chunk.words = [];
       chunk.fresh = false;
       chunk.cacheV = 0;
+      chunk.verifyState = VERIFY_NONE; // 换了映射：新路径上的缓存要重新走一遍提前校验
     }
     if (chunk.cachePath.length > 0 && chunk.words.length > 0
       && TtsEngine.fileExists(chunk.cachePath)) {
@@ -3665,9 +3682,12 @@ export class TtsEngine {
       return;
     }
     const path = TtsEngine.cachePathFor(c);
-    if (path.length === 0
-      || (TtsEngine.fileExists(path) && TtsEngine.fileExists(path + '.json'))
-      || TtsEngine.synthInFlight.has(path)) {
+    if (path.length === 0 || TtsEngine.synthInFlight.has(path)) {
+      return;
+    }
+    if (TtsEngine.fileExists(path) && TtsEngine.fileExists(path + '.json')) {
+      // 磁盘命中（2026-12-06 改）：在预取阶段就校验 + 预解码，不再等播放点。见 verifyCachedEarly
+      TtsEngine.verifyCachedEarly(c, path);
       return;
     }
     // 并发闸门（2026-12-05，见 MAX_SYNTH_IN_FLIGHT）：在飞的已满 ⇒ 排队，有任务完成再放行。
@@ -3684,11 +3704,69 @@ export class TtsEngine {
     TtsEngine.startPrefetch(c, path);
   }
 
+  /**
+   * 预取阶段的**提前校验**（2026-12-06，用户真机日志驱动）。
+   *
+   * 来由：2026-12-05 那版把历史缓存的残缺自检放在「轮到它播放的那一刻」，判残缺后只能当场
+   * 重新合成 —— 等 Edge 的 5~6 秒全变成了垫片（`日志.md` 00:27:10.873 判残缺 →
+   * 00:27:11.288 垫片开始 → 00:27:16.670 才合成回来，`waited=6025 ms`）。坏段多的书
+   * 听起来就是「每段结束都垫几秒」。
+   *
+   * 现在：磁盘命中的块在预取窗口里（提前约 `PREFETCH_TARGET_SEC`）就预解码，顺带过
+   * `chunkLooksTruncated` 自检；判残缺 ⇒ 立刻在后台重合成。修复被前面正在播的音频遮住，
+   * 播放点拿到的已经是修好的块。顺便这些块也不再在播放点做解码拼接（旧实现约 150ms）。
+   *
+   * 原生解码并发有上限（`EARLY_VERIFY_CONCURRENCY`）：窗口里可能一下子有二三十块磁盘缓存，
+   * 同时起几十个解码器不合适，所以排队串着做；没轮到的下一轮循环还会再排。
+   * 只有「刚点开始 / 跳段」落在坏块上的那一块躲不开（它已经在播放点），垫片只此一次。
+   */
+  private static verifyCachedEarly(c: QueueChunk, path: string): void {
+    if (!PREDECODE_AHEAD) {
+      return; // 预解码关闭时不做提前校验；播放点的即时解码路径仍会自检
+    }
+    if (c.verifyState !== VERIFY_NONE || c.fresh || c.repairs > 0) {
+      return; // 已排上 / 已查过 / 本进程刚合成的
+    }
+    c.verifyState = VERIFY_QUEUED;
+    c.cachePath = path; // 让 prepareChunk 能读盘；播放点的 ensureSynth 会得到同一个路径
+    TtsEngine.verifyQueue.push(c);
+    TtsEngine.pumpVerifyQueue();
+  }
+
+  /** 放行提前校验队列（在飞数未满时逐个启动；完成一块再启下一块） */
+  private static pumpVerifyQueue(): void {
+    while (EARLY_VERIFY_CONCURRENCY > 0 && TtsEngine.verifyInFlight < EARLY_VERIFY_CONCURRENCY
+      && TtsEngine.verifyQueue.length > 0) {
+      const c: QueueChunk | undefined = TtsEngine.verifyQueue.shift();
+      if (c === undefined) {
+        return;
+      }
+      const path: string = c.cachePath;
+      TtsEngine.verifyInFlight++;
+      const done = (): void => {
+        TtsEngine.verifyInFlight--;
+        c.verifyState = VERIFY_DONE;
+        if (c.cachePath.length === 0 && c.needsResynth && path.length > 0
+          && !TtsEngine.synthInFlight.has(path)) {
+          // 历史坏缓存：现在就在后台重合成。修复优先于普通预取，所以不经过并发闸门。
+          TtsEngine.startPrefetch(c, path);
+        }
+        TtsEngine.pumpVerifyQueue();
+      };
+      void TtsEngine.prepareChunk(c).then((): void => {
+        done();
+      }, (): void => {
+        done(); // 预解码异常：交给播放点自行处理
+      });
+    }
+  }
+
   /** 真正发起一次预取合成（`prefetch()` 通过并发闸门后调用） */
   private static startPrefetch(c: QueueChunk, path: string): void {
     const task = TtsEngine.doSynth(c, path, false).then((r: number): number => {
       if (r === 1) {
         c.cachePath = path;
+        c.needsResynth = false; // 后台修复成功：播放点不必再走「原地重合成」分支
         TtsEngine.lastNetFailAt = 0; // 合成成功 ⇒ 网络在通，清除断网标记
         // 合成产物已落盘 ⇒ 立刻做预解码（这是本次"治咔哒"的关键一环：
         // 把本地处理也搬到预取阶段，播放点才能 0 等待）
@@ -3745,6 +3823,11 @@ export class TtsEngine {
   private static resetSynthWaiters(): void {
     TtsEngine.synthWaiters = [];
     TtsEngine.synthWaiterPaths = new Set();
+    // 提前校验队列一并清空：还排着没查的块退回「未排」，新会话的预取窗口会重新排它们
+    for (let i = 0; i < TtsEngine.verifyQueue.length; i++) {
+      TtsEngine.verifyQueue[i].verifyState = VERIFY_NONE;
+    }
+    TtsEngine.verifyQueue = [];
   }
 
   /** 单块音频时长估算（秒）：已预解码用真实值，否则按语速估 —— 只用于预取窗口 */
