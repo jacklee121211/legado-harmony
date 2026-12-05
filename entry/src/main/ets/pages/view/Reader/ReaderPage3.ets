@@ -164,10 +164,11 @@ import { OuterStyle } from '../../../common/reader/OuterStyle';
 import { ProgressStore, ProgressRecord } from '../../../common/reader/ProgressStore';
 // 2026-11-02 第 25 轮（P3 弹窗收口 B3）：弹窗打开统一走唯一出口 DialogHost
 import { DialogHost } from '../../../common/dialog/DialogHost'
-// 2026-11-04（P3 批 A-5）：本页**不再** import `ReaderPorts` —— 它在本页最后一个写点
-//   （`flushReadProgressThenNotifyShelf` → `settleOnExit`）已随函数搬进 `ReaderSession`。
-//   ⇒ `ReaderPage3` 对 `books` 事实的写点从 1 处降为 **0 处**（审计点：`ReaderSession` 3 处 +
-//   `PdfViewerPage` 1 处，全部经 `ReaderPorts` 窄口）。
+// 2026-11-04（P3 批 A-5）：本页对 `books` 事实的**写点为 0**（全部经 `ReaderSession` /
+//   `PdfViewerPage` → `ReaderPorts` 窄口）。
+// 2026-12-05：重新 import `ReaderPorts`，但**只读** —— 进书第一件事用它按 id 同步取书名
+//   （`ReaderPorts.nameOfSync()`，修「改名对账」的时序），不经过它写任何东西。
+import ReaderPorts from '../../../common/reader/ReaderPorts';
 
 interface ParamsObj {
   bookData: Books,
@@ -5294,12 +5295,8 @@ oAnimInitNode 配套） */
     this.disposed = false;
     // ⚠️ 仅预览格式（.doc）的门禁**不在这里**——`bookData` 此刻还是字段初值 `new Books()`，
     //    真正赋值在下面 `this.bookData = temp.bookData` 处；门禁放在那里（见其注释）。
-    // ★ 2026-10-12：把本页书名与 DB 对齐（改名后 `bookData` 快照是旧名，
-    //   而 `pageShow` 会用它写 `LastReadBookName` / `BookCurrentData_` 等按名存储的键）。
-    //   不 await：解析失败/慢都不该拖住进页；`resolvedBookName` 为空时调用方回落旧逻辑。
-    this.refreshResolvedBookName().catch((e: Error): void => {
-      hilog.warn(0x0000, 'testTag', 'refreshResolvedBookName(aboutToAppear) err %{public}s', e.message)
-    });
+    // （2026-12-05：这里原有一次 `refreshResolvedBookName()` —— 它跑在 `bookData` 赋值**之前**，
+    //    首次进书读到空 id 直接返回，从没生效过；书名对账改为下面拿到书之后的**同步**版本。）
     // 听书入口解锁位（2026-09-25）：AppStorage 里还没有这个键（冷启动）时从 Preferences 回填。
     this.listenUnlocked = ListenUnlock.isUnlocked()
     // 睡眠定时：进页先回读一次引擎真实状态（闹钟图标实心/空心、剩余量文案），
@@ -5400,6 +5397,32 @@ oAnimInitNode 配套） */
     //
     // 回退：恢复下面这一行即可（无其它依赖）：
     //   `this.bookData = PreferencesUtil.getSync(\`BookCurrentData_${this.bookData.bookName}\`, this.bookData) as Books`
+
+    // ★ 2026-12-05：进书第一件事 —— **按 id 同步对齐书名**（必须排在一切"按书名取 / 存"之前）。
+    //
+    // ── 对齐什么 ──────────────────────────────────────────────────────────────
+    // 路由传进来的 `bookData` 可能是改名前读出的旧快照：改名提交之后、书架重查完成之前
+    // （`RenameBookDialog` 改完只广播 `ShelfRefresh.books()`，重查是异步的）就点开了这本书。
+    // 而本方法后面的每一步都以书名为键 —— 取排版设置（`ReaderSetting_<书名>`）、
+    // 取进度（`ProgressStore.load(书名)`）、落盘、镜像。旧名不在这里换成数据库真值就会连锁出错：
+    //   · 排版设置按旧名取不到（键已随改名迁到新名下）⇒ 页面用一套默认值；
+    //   · 进度按旧名找不到行 ⇒ 落到章首；
+    //   · 落盘 `UPDATE … WHERE bookName = 旧名` 命中 0 行，且不报错。
+    //
+    // ── 为什么是同步 ──────────────────────────────────────────────────────────
+    // 异步查回来时，设置和进度都已按旧名取完。旧的 `refreshResolvedBookName()`（2026-10-12）
+    // 正是如此 —— 而且它跑在 `bookData` 赋值**之前**，首次进书读到空 id 直接返回，从没生效过。
+    // id 是主键、不随改名变 ⇒ 一定查得到；查不到（没入库 / 库未就绪）就保持手里的名字。
+    // 末尾那行日志同时用于真机验证：正常进书应为 `changed=false`。
+    const handedName: string = this.bookData.bookName ?? '';
+    const dbName: string = ReaderPorts.nameOfSync(this.bookData.id ?? -1);
+    if (dbName !== '' && dbName !== handedName) {
+      this.bookData.bookName = dbName;
+    }
+    hilog.info(0x0000, 'testTag',
+      'enter: name by id=%{public}d handed=%{public}s db=%{public}s changed=%{public}s',
+      this.bookData.id ?? -1, handedName, dbName, String(dbName !== '' && dbName !== handedName));
+
     // 2026-10-31：DOC/DOCX 已取消支持（老书可能在书架里）——兜底：提示并停在原地。
     // 书架点击的正常入口已由 `UnsupportedDoc.show` 拦截；这里防"接续/快捷方式/外部入口"绕过。
     if (UnsupportedDoc.isUnsupported(this.bookData.bookUrl ?? '')) {
@@ -6547,37 +6570,6 @@ oAnimInitNode 配套） */
   }
 
   /**
-   * **本页当前书名与 DB 对齐后的真值**（2026-10-12 新增）。
-   *
-   * 背景：`this.bookData` 是路由传入的 `@Prop` 快照，用户在书架**改名后它仍是旧名**。
-   * 而 `pageShow` 会把这个名字写进多个"以书名为键"的 Preferences
-   * （`BookCurrentData_` / `ReaderSetting_` / `LastReadBookName`）——
-   * 写回旧名会让「书架听书圆形按钮」查不到书（`BooksDao.getLastReadBook()` 用
-   * `LastReadBookName` 回查 `books` 表），迷你栏就显示旧名（用户反馈的现象）。
-   *
-   * `pageShow` 是**同步回调不能 await** ⇒ 这里做**缓存**：进页时异步查一次，
-   * 广播刷新时再对账。查不到（书还没入库等）时保持空串，调用方回落旧逻辑。
-   */
-  private resolvedBookName: string = ''
-
-  /** 异步把 `resolvedBookName` 与 DB 对齐（按 id 查，id 是主键不受改名影响） */
-  private async refreshResolvedBookName(): Promise<void> {
-    const id: number = this.bookData.id ?? -1
-    if (id < 0) {
-      return
-    }
-    try {
-      const rows: Books[] = await BooksDao.getBookByIds([id])
-      if (rows.length > 0 && (rows[0].bookName ?? '') !== '') {
-        this.resolvedBookName = rows[0].bookName
-      }
-    } catch (e) {
-      hilog.warn(0x0000, 'testTag', 'refreshResolvedBookName err %{public}s',
-        e instanceof Error ? e.message : String(e))
-    }
-  }
-
-  /**
    * 扫**当前章**的媒体（v2，2026-11-26 事故后重做）。
    *
    * ── 为什么只扫当前章（不是优化，是事故修复）
@@ -6697,36 +6689,21 @@ oAnimInitNode 配套） */
       //    跳过它们会让阅读器自身状态错乱（`writeWebSyncAnchors` 内部已有自己的空名守卫）。
       const bkName: string = this.bookData.bookName ?? ''
       if (bkName !== '') {
-        // ⚠️ 2026-12-08 去掉了一处**重复写入**：旧实现在这里先
-        //   `putSync(\`BookCurrentData_${bkName}\`, this.bookData)`，
-        //   下面又会 `putSync(\`BookCurrentData_${writeName}\`, this.bookData)`。
-        //   书没改名时两个名字逐字相同 ⇒ 一次翻页 **两遍 putSync + 两遍 flush**
-        //   （`PreferencesUtil.putSync` 内部同步 `flush()`）。
-        //   下面那条是**唯一需要的**（`writeName` 已含改名对账，语义更全）⇒ 只留它。
-        //   回退：把这一行加回来即可（无副作用，只是多一次 IO）。
+        // （历史：2026-12-08 这里曾每次翻页写两遍 `BookCurrentData_`，去重后只留一处；
+        //   2026-12-01 重构后连那一处也交给 `ProgressStore` 的镜像回调了，见下方 ①。）
         // ★「最后阅读的书」标记 —— 桌面快捷方式「快速听书 / 快速阅读」据此定位目标书。
         //   为什么不用数据库的 `durChapterTime`：**当前阅读页从不写该字段**
         //   （本文件对 durChapterTime 的引用数为 0，只有旧阅读页 ReaderPage2 会写），
         //   实测导致快捷方式永远取不到书。这里在每次翻页时顺手记两个键，读的时候回查 books 表。
         //   同时记 name + url，避免同名不同源的书串台。
         //
-        // ⚠️ 2026-10-12：**不在本页改名后把旧名写回去**。
-        //   本页的 `bookData` 是路由传入的 `@Prop` 快照，用户在书架改名后它**仍是旧名**；
-        //   而 `BooksDao.getLastReadBook()` 是拿这个键去 `books` 表 `equalTo('bookName', …)`
-        //   回查的（`BooksDao.ets:546-553`）⇒ 写回旧名会让"书架听书圆形按钮"查不到书
-        //   （或取到名字与实际不符的记录，迷你栏就显示旧名 —— 用户反馈
-        //   「改名后 minibar 显示旧名」正是这条链）。
-        //   ⇒ 改用**预先对账好的缓存**（`resolvedBookName`，见 `refreshResolvedBookName()`）：
-        //     `pageShow` 是**同步回调**，不能在这里 await 查库；所以在
-        //     `aboutToAppear` / `onPageShow` 以及广播刷新时异步查一次并缓存。
-        const writeName: string = this.resolvedBookName !== '' ? this.resolvedBookName : bkName
-        if (writeName !== bkName) {
-          hilog.info(0x0000, 'testTag',
-            'pageShow: book renamed, use fresh name %{public}s (page snapshot was %{public}s)',
-            writeName, bkName)
-          this.bookData.bookName = writeName
-        }
-        // ★ 分页档位置权威更新点（2026-12-01 步骤 3；2026-12-05 下移到书名对账之后，见上方注释）。
+        // ★ 2026-12-05：`bkName` 就是数据库真值 —— 进书第一件事已按 id **同步**对齐过书名
+        //   （见 `aboutToAppear` 开头 `ReaderPorts.nameOfSync()` 那一段）。
+        //   这里原有一套"预先异步对账的缓存"（`resolvedBookName` / `refreshResolvedBookName`，
+        //   2026-10-12）：它跑在 `bookData` 赋值之前，首次进书读到空 id 直接返回，从不生效；
+        //   已移除。它当初要解决的问题留作背景 —— 把旧书名写回 `LastReadBookName` 会让
+        //   `BooksDao.getLastReadBook()`（拿这个键回查 `books` 表）查不到书，迷你栏显示旧名。
+        // ★ 分页档位置权威更新点（2026-12-01 步骤 3）。
         //   `pp` 是本回调开头从 `startDomPos` 解析出的 `[块节点号, 块内字符]`。
         ProgressStore.save(this.bookData.bookName, data.resourceIndex, pp[0], pp[1]);
         // ★ 2026-12-01 进度重构（终态）：**这里不再写进度相关的任何键**。
@@ -6736,12 +6713,11 @@ oAnimInitNode 配套） */
         //      （这里 + `mirrorPrefsProgress`）。`PreferencesUtil.putSync` 内部会**同步
         //      flush()**，所以旧实现每翻一页多做 2 次同步刷盘 —— 纯浪费。
         //      统一交给 `mirrorPrefsProgress`（它绑定在"RDB 落盘成功"这个真实时间点上，
-        //      语义更准：读过才算"最后读的书"）。书改名时页面已把 `bookData.bookName`
-        //      换成对账后的新名，镜像读到的是同一个值，行为等价。
+        //      语义更准：读过才算"最后读的书"）。书名以 `bookData.bookName` 为准
+        //      （进书时已按 id 对齐），镜像读到的是同一个值。
         //   只保留 `ReaderSetting_`：那是**排版设置**，与进度无关，不属于本次重构范围。
-        //   回退：把上面两个 putSync 加回来即可（无副作用，只是多两次 IO）。
         //  保存阅读器设置。
-        PreferencesUtil.putSync(`ReaderSetting_${writeName}`, this.settingForBoundary())
+        PreferencesUtil.putSync(`ReaderSetting_${bkName}`, this.settingForBoundary())
       } else {
         hilog.warn(0x0000, 'testTag', 'pageShow: bookName is empty, skip per-book persist')
       }

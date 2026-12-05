@@ -1,6 +1,9 @@
 import { Books } from '../../database/entities/Books'
 import BooksDao from '../../database/dao/BooksDao'
 import { ShelfRefresh } from '../shelf/ShelfRefresh'
+// 2026-12-05：`nameOfSync()` 需要直接拿 RDB 句柄做同步查询（`BooksDao` 的查询层全是异步的）
+import DbUtil from '../utils/DbUtil'
+import { relationalStore } from '@kit.ArkData'
 
 /**
  * 2026-11-03（阶段 Ⅴ-1）：**阅读器对外的两个窄接口**（进书快照 / 退书结算）。
@@ -92,6 +95,62 @@ export class ReaderPorts {
     } catch (e) {
       console.error('[READER-PORT] enterBook failed: ' + JSON.stringify(e))
       return null
+    }
+  }
+
+  /**
+   * ① 进书取快照的**同步**补充：按 id 同步取书名（2026-12-05，修「改名对账」的时序）。
+   *
+   * ── 为什么需要它 ───────────────────────────────────────────────────────────
+   * 阅读页 `aboutToAppear` 是一串**同步**步骤：拿到书 → 取排版设置（`ReaderSetting_<书名>`）→
+   * 取进度（`ProgressStore.load(书名)`）→ 起屏，全部以**书名**为键。而路由传进来的
+   * `bookData` 可能是改名前读出的旧快照（改名提交之后、书架重查完成之前就点开了这本书）。
+   * 旧名必须在这串步骤的**最前面**换成数据库真值，否则会连锁出错：
+   *   · 排版设置按旧名取不到（键已随改名迁到新名下）⇒ 页面用一套默认值；
+   *   · 进度按旧名找不到行 ⇒ 落到章首；
+   *   · 落盘 `UPDATE … WHERE bookName = 旧名` 命中 0 行，且不报错。
+   * 异步查来不及：旧实现 `ReaderPage3.refreshResolvedBookName()`（2026-10-12）等它回来时，
+   * 设置和进度都已按旧名取完 —— 而且它被调用得比 `bookData` 赋值还早，首次进书读到空 id
+   * 直接返回，等于从没生效过。
+   *
+   * ── 依据 ──────────────────────────────────────────────────────────────────
+   * SDK `@ohos.data.relationalStore.d.ts:4837`：
+   *   `querySqlSync(sql: string, bindArgs?: Array<ValueType>): ResultSet;`（@since 12）
+   * 与 `ProgressStore.readRdb()` 用的是同一个 API；本机 SDK API 26。主键查询，开销可忽略。
+   * 声明里列了会抛的 BusinessError（14800000 / 14800014 / 14800015）⇒ 这里必须兜异常。
+   *
+   * @param bookId `books.id`（主键，不随改名变）
+   * @returns 数据库里的书名；`''` = 没有有效 id / 库未就绪 / 查不到行 / 抛异常
+   *          ⇒ 调用方保持手里现有的名字
+   */
+  static nameOfSync(bookId: number): string {
+    if (bookId === undefined || bookId === null || !Number.isFinite(bookId) || bookId <= 0) {
+      return ''
+    }
+    const store: relationalStore.RdbStore | undefined = DbUtil.rdbStore
+    if (store === undefined) {
+      return ''
+    }
+    let rs: relationalStore.ResultSet | null = null
+    try {
+      // 参数绑定而不是拼字符串；表名与 `BooksDao.TABLE_NAME` 同值（字面量，避免为此再引 DAO 实例）
+      rs = store.querySqlSync('SELECT bookName FROM books WHERE id = ? LIMIT 1', [Math.floor(bookId)])
+      if (!rs.goToFirstRow()) {
+        return ''
+      }
+      const i: number = rs.getColumnIndex('bookName')
+      return i >= 0 ? (rs.getString(i) ?? '') : ''
+    } catch (e) {
+      console.error('[READER-PORT] nameOfSync failed: ' + JSON.stringify(e))
+      return ''
+    } finally {
+      if (rs !== null) {
+        try {
+          rs.close()
+        } catch (e) {
+          // 已关闭则忽略
+        }
+      }
     }
   }
 
