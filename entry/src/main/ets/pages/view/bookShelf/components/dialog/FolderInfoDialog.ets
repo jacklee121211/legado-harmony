@@ -17,6 +17,8 @@ import booksDao from '../../../../../database/dao/BooksDao'
 import { BooksMutation } from '../../../../../common/books/BooksMutation'
 import BookSelectGroupDialog from './BookSelectGroupDialog'
 import booksUtil from '../../../../../common/utils/booksUtils'
+// 2026-12-05（P1-2）：合并 / 解散冲突的「重命名」改走级联改名的唯一实现
+import bookRename, { RenameBookResult } from '../../../../../common/utils/BookRename'
 import { GroupTree } from '../../../../../common/group/GroupTree'
 import ThreeActionDialog from '../../../../../componets/common/ThreeActionDialog'
 import GroupMergeDialog, { MergeConflictInfo } from './GroupMergeDialog'
@@ -699,6 +701,40 @@ export default struct FolderInfoDialog{
     return out
   }
 
+  /**
+   * 合并 / 解散冲突里用户选了「重命名」⇒ 书名加 ` (2)`（2026-12-05，P1-2 改走级联改名）。
+   *
+   * ── 为什么不能像以前那样 `b.bookName += ' (2)'` + 整行写 ───────────────────
+   * 本工程多处**以书名为键**：书签表、`BookCurrentData_` / `ReaderSetting_` / `ReaderMode_` /
+   * `ReaderBg_` / `BookToc_` 等 Preferences 键、书名清单、听书会话书名，以及
+   * `ProgressStore` 的内存缓存。只改 `books.bookName` 一列 ⇒ 这些全部失联
+   * （书签丢失、排版/阅读方式/背景回默认、旧名留下孤儿键，同名重导时还会继承旧进度）。
+   * `BookRename.rename()` 是级联改名的唯一实现：冲突检查 + 书签表 + 全部按名键 + 会话书名。
+   *
+   * ── 改名没成怎么办（用户 2026-12-05 拍板：**降级保留原名**）────────────────
+   * `X (2)` 已被占用 / 超长 / DB 失败 ⇒ 书名保持原样，照常移入目标分组，
+   * 不中断本次合并 / 解散；由调用方计数并在收尾提示。
+   *
+   * @returns true = 已改名（`b.bookName` 已同步成新名）；false = 保留原名
+   */
+  private async renameForMerge(b: Books): Promise<boolean> {
+    const bookId: number = b.id ?? -1
+    const oldName: string = b.bookName ?? ''
+    const newName: string = `${oldName} (2)`
+    try {
+      const res: RenameBookResult = await bookRename.rename(bookId, oldName, newName, b.author ?? '')
+      if (res.ok) {
+        b.bookName = newName
+        return true
+      }
+      console.warn(`[GRP-MERGE-RENAME] 《${oldName}》改名未成功，保留原名：${res.reason}（${res.message}）`)
+      return false
+    } catch (e) {
+      console.error(`[GRP-MERGE-RENAME] 《${oldName}》改名异常，保留原名：${JSON.stringify(e)}`)
+      return false
+    }
+  }
+
   /** 按用户选择执行：覆盖=删旧、重命名=书名加 (2)、跳过=落未分组；然后删分组行 */
   private async applyDissolve(gid: number, ids: number[], keepChildren: boolean, parentId: number,
     moving: Books[], target: number, conflicts: MergeConflictInfo[], choices: number[]): Promise<void> {
@@ -730,6 +766,8 @@ export default struct FolderInfoDialog{
     }
     const snapChildId: number[] = []
     const snapChildParent: number[] = []
+    /** 选了「重命名」但没改成、保留原名的本数（收尾提示用） */
+    let keptName: number = 0
     try {
       for (const b of moving) {
         const idx: number = conflicts.findIndex((c: MergeConflictInfo): boolean => c.bookId === (b.id ?? -1))
@@ -746,8 +784,10 @@ export default struct FolderInfoDialog{
           pendingDelete.push(conflicts[idx].oldId)
         }
         if (choice === 1) {
-          b.bookName = `${b.bookName} (2)`
-          await BooksMutation.update(b)
+          // 2026-12-05（P1-2）：走级联改名；没改成 ⇒ 保留原名（降级，不中断解散）
+          if (!(await this.renameForMerge(b))) {
+            keptName++
+          }
         }
         if (b.id !== undefined) {
           await BooksMutation.moveOne(b.id, target)
@@ -775,7 +815,8 @@ export default struct FolderInfoDialog{
           console.error(`[DISSOLVE-CLEANUP] 删除旧书失败 id=${oldId}: ${JSON.stringify(e4)}`)
         }
       }
-      showMessage(`已解散「${this.itemData.groupName ?? ''}」`)
+      const dissolved: string = `已解散「${this.itemData.groupName ?? ''}」`
+      showMessage(keptName > 0 ? `${dissolved}，${keptName} 本书名被占用、保留原名` : dissolved)
     } catch (e) {
       // ── 2026-11-02 失败回滚：书回原分组、子分组回原父级 ──────────────────────
       console.error(`[GRP-ROLLBACK] applyDissolve 失败 gid=${gid}，开始回滚：${JSON.stringify(e)}`)
@@ -1015,6 +1056,8 @@ export default struct FolderInfoDialog{
 
   private async applyMergeMove(gid: number, targetGid: number, moving: Books[],
     conflicts: MergeConflictInfo[], choices: number[]): Promise<void> {
+    /** 选了「重命名」但没改成、保留原名的本数（收尾提示用） */
+    let keptName: number = 0
     try {
       for (const b of moving) {
         const idx: number = conflicts.findIndex((c: MergeConflictInfo): boolean => c.bookId === (b.id ?? -1))
@@ -1029,8 +1072,10 @@ export default struct FolderInfoDialog{
           await BooksMutation.remove([conflicts[idx].oldId])
         }
         if (choice === 1) {
-          b.bookName = `${b.bookName} (2)`
-          await BooksMutation.update(b)
+          // 2026-12-05（P1-2）：走级联改名；没改成 ⇒ 保留原名（降级，不中断合并）
+          if (!(await this.renameForMerge(b))) {
+            keptName++
+          }
         }
         if (b.id !== undefined) {
           await BooksMutation.moveOne(b.id, targetGid)
@@ -1038,7 +1083,7 @@ export default struct FolderInfoDialog{
       }
       // 2026-11-03（A2）：唯一写入口（刷真源 + 单次事件）
       await GroupMutation.remove(gid)
-      showMessage('已合并')
+      showMessage(keptName > 0 ? `已合并，${keptName} 本书名被占用、保留原名` : '已合并')
     } catch (e) {
       showMessage('合并失败')
       console.error('applyMergeMove failed: ' + JSON.stringify(e))
