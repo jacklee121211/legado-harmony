@@ -6,7 +6,8 @@ import { readStatisticsDataList } from '../../../componets/myCenter/readStatisti
 import { readBookList } from '../../../componets/dataList/readBookList';
 import TitleContentDialog from '../../../componets/common/TitleContentDialog'
 import BooksDao from '../../../database/dao/BooksDao';
-import { ProgressStore } from '../../../common/reader/ProgressStore';
+// 2026-12-05（P2-4）：「删除读过记录」的按书名清理收成一个入口（内存缓存 + Preferences 镜像）
+import bookRename from '../../../common/utils/BookRename';
 import { Books } from '../../../database/entities/Books';
 import ImmersiveMaterialUtil from '../../../common/utils/ImmersiveMaterialUtil';
 import AppRouter, { ReadStatisticsRouteParam } from '../../../common/router/AppRouter';
@@ -256,10 +257,10 @@ export default struct readStatistics {
           // ★ 2026-12-01 进度重构（步骤 7）：RDB 清了，**内存缓存也必须同步失效**，
           //   否则同一进程内再进这本书仍会读到 `ProgressStore` 里的旧位置
           //   （重构前 `ReaderPosMemory.clear()` 全仓 0 调用，正是这类"清了库没清缓存"的根源）。
-          const nm: string = this.rawBooks[i].bookName ?? ''
-          if (nm.length > 0) {
-            ProgressStore.clear(nm)
-          }
+          // ★ 2026-12-05（P2-4）：收成 `BookRename.purgeReadRecord()` 一个入口 ——
+          //   内存缓存之外，把 Preferences 的 `BookCurrentData_` 镜像键也一并删掉
+          //   （用户口径：删除 = 必须一起重置，不给"兜底救回"留通路）。
+          bookRename.purgeReadRecord(this.rawBooks[i].bookName ?? '')
         } else {
           await BooksDao.clearFinishRecord(id)
         }

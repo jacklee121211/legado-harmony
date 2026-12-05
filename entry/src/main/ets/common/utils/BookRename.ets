@@ -341,6 +341,42 @@ class BookRename {
     }
   }
 
+  /**
+   * **「删除读过记录」时的按书名清理**（2026-12-05，P2-4）。
+   *
+   * ── 用户口径 ──────────────────────────────────────────────────────────────
+   * 2026-12-05：「已经被删除的，不允许再被唤回或兜底救回 —— 必须一起重置。」
+   *
+   * ── 补的是哪一处 ──────────────────────────────────────────────────────────
+   * 「删除读过记录」此前只清两处：RDB 列（`BooksDao.clearReadRecord`，按 id）与
+   * `ProgressStore` 内存缓存。漏了第三处：Preferences 的 `BookCurrentData_<书名>`
+   * （Q1=A 保留的旧版兼容镜像，里面带整份 `localBookDurChapterPos` 精确坐标）。
+   * 留着它的后果：回退到旧版本后，这本"已删除读过记录"的书会从镜像恢复到老位置。
+   *
+   * ── 与 `purge()` 的分工 ───────────────────────────────────────────────────
+   * `purge()` 是**删书**：书签 / 设置 / 背景等全部按名存储一起清。
+   * 本方法只清**阅读位置**：书签、排版设置一律不动
+   * ——「读过 / 读完 / 设置」相互独立是既定口径（见 `BooksDao.clearReadRecord` 注释）。
+   *
+   * ⚠️ 必须与 `BooksDao.clearReadRecord(id)` **成对调用**（一个按 id 清行、一个按名清缓存）。
+   */
+  purgeReadRecord(bookName: string): void {
+    const n: string = (bookName ?? '').trim()
+    if (n === '') {
+      return
+    }
+    try {
+      ProgressStore.clear(n)
+    } catch (err) {
+      console.error('BookRename.purgeReadRecord progress cache failed: ' + JSON.stringify(err))
+    }
+    try {
+      PreferencesUtil.deleteSync('BookCurrentData_' + n)
+    } catch (err) {
+      console.error('BookRename.purgeReadRecord pref failed at BookCurrentData_: ' + JSON.stringify(err))
+    }
+  }
+
   /** 把按书名的各类**键**（`NAME_KEYED_PREF_PREFIXES` × `NAME_KEYED_PREF_SUFFIXES`）从旧名迁到新名 */
   private migratePrefKeys(oldName: string, newName: string): void {
     for (const prefix of BookRename.NAME_KEYED_PREF_PREFIXES) {

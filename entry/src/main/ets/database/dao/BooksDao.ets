@@ -1149,6 +1149,10 @@ class BooksDao {
    * 删除「读过」记录 —— **只删记录，不删书**。
    * 按用户口径：清掉该书的阅读进度字段，让它从「读过」列表消失；
    * **刻意不动 `finishedTime`** ⇒ 若它曾读完，「读完」里仍保留（三项相互独立）。
+   *
+   * ⚠️ 本方法只清**行上的列**（按 id）。调用方必须**成对**调用
+   *    `BookRename.purgeReadRecord(书名)` —— 它清 `ProgressStore` 内存缓存与
+   *    Preferences 的 `BookCurrentData_` 镜像（2026-12-05：删除 = 一起重置，不留救回通路）。
    */
   async clearReadRecord(id: number): Promise<boolean> {
     if (id === undefined || id === null || id <= 0) {
