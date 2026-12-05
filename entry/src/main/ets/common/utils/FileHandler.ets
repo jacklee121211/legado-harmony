@@ -201,8 +201,8 @@ export class FileHandler {
         await fs.copyFile(file.fd, dstPath, 0);
       }
       // ── 书籍**自带封面**（2026-10-13，方案 C）──────────────────────────────
-      // epub/mobi/azw/azw3 用 ReaderKit 的 `bookParser` 取书封并落成沙箱文件；
-      // txt 没有封面 ⇒ 内部直接跳过。
+      // epub/mobi/azw/azw3 自己读文件取书封并落成沙箱文件（2026-12-05 起不再经过 ReaderKit，
+      // 见 BookCover.ets 文件头）；txt 没有封面 ⇒ 内部直接跳过。
       // ⚠️ 必须放在**插入之前**：这样只需一次 insert 就带齐字段，不会出现
       //    "先入库、再异步补封面"导致的二次写库与刷新竞态。
       // ⚠️ 提取失败/超时必须静默（`BookCover` 内部吞异常并返回 ''）——
@@ -212,7 +212,7 @@ export class FileHandler {
       //   传原名会让同名书共用同一个封面文件 ⇒ 互相覆盖（缺陷 B）。
       const builtinCover: string = await bookCover.extractBuiltinCover(dstPath, uniqueName)
       // ── 新格式（2026-10-19）：PDF / DOCX 的封面 ─────────────────────────────
-      // `BookCover` 只认 ReaderKit 能解析的 epub/mobi/azw/azw3（其 `COVER_BOOK_EXT`），
+      // `BookCover` 只认 epub/mobi/azw/azw3（其 `COVER_BOOK_EXT`），
       // 所以 PDF/DOCX 在这里补一手：
       //   · PDF   → pdfService 渲染第 0 页（实测 ~60ms，见 PdfImporter.renderCover）
       //   · DOCX  → 解压取 docProps/thumbnail.jpeg，退而取 word/media 首图

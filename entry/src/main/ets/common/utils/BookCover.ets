@@ -17,17 +17,18 @@
  *
  * ── 目录约定 ───────────────────────────────────────────────────────────────
  * 封面统一放 `<书籍文件所在目录>/covers/`（即 `filesDir/covers/`），命名：
- *   · 自带封面（epub，2026-12-05 走自己的提取器）：`<书籍文件名净化后>.<内容指纹 8 位>.<扩展名>`
+ *   · 自带封面（epub / mobi / azw / azw3，2026-12-05 起走自己的提取器）：
+ *     `<书籍文件名净化后>.<内容指纹 8 位>.<扩展名>`
  *     —— 带内容指纹 ⇒ 两本书即便书名净化后相同、封面不同，也不会共用一个文件、互相覆盖；
- *   · 自带封面（mobi / azw / azw3，仍走 ReaderKit）：`<书籍文件名净化后>.<扩展名>`
  *   · 自定义图：`custom_<时间戳>.<扩展名>`
  * 存**路径**给 `builtinCoverUrl`、存**URI** 给 `customCoverUrl`（历史契约不变）。
  *
- * ── 2026-12-05：epub 的封面不再经过 ReaderKit ──────────────────────────────
- * 原因与做法见 `common/format/EpubZipCover.ets` 文件头。一句话：ReaderKit 的默认解析器是
- * **全局共享**的，导入 / 听书 / 阅读页互相抢绑定 ⇒ 取到别人的封面；2026-12-02 只让
- * 「导入与导入之间」排队。现在 epub 自己读 ZIP，不碰共享解析器。
- * 回退：`EPUB_OWN_EXTRACTOR = false` ⇒ epub 回到下面的 ReaderKit 通路。
+ * ── 2026-12-05：epub / mobi / azw / azw3 的封面不再经过 ReaderKit ─────────────
+ * 原因见 `common/format/EpubZipCover.ets` 文件头。一句话：ReaderKit 的默认解析器是**全局共享**的，
+ * 导入 / 听书 / 阅读页互相抢绑定 ⇒ 取到别人的封面；2026-12-02 只让「导入与导入之间」排队。
+ * 现在四种格式都自己读文件（epub 见 `EpubZipCover.ets`，mobi 系见 `MobiCover.ets`），不碰共享解析器。
+ * PDF / DOCX 的封面本来就不经过 ReaderKit（系统 PDF 服务渲染首页 / 解压读缩略图），不受影响。
+ * 回退：`OWN_COVER_EXTRACTOR = false` ⇒ 四种格式回到下面的 ReaderKit 通路。
  */
 
 import fs from '@ohos.file.fs'
@@ -36,12 +37,13 @@ import { fileUri } from '@kit.CoreFileKit'
 import { bookParser } from '@kit.ReaderKit'
 import { AppUtil } from '@pura/harmony-utils'
 import { ByteSource, extractEpubCover, crc32, crcHex } from '../format/EpubZipCover'
+import { extractMobiCover } from '../format/MobiCover'
 
 /**
- * **epub 封面走自己的提取器**（2026-12-05）。`false` = 回到旧的 ReaderKit 通路（一键回退点）。
- * 回退后要验证：导入 epub 能取到自带封面；日志重新出现 ReaderKit 通路那几条。
+ * **epub / mobi / azw / azw3 的封面走自己的提取器**（2026-12-05）。`false` = 回到旧的 ReaderKit 通路
+ * （一键回退点）。回退后要验证：导入这四种格式能取到自带封面；日志重新出现 ReaderKit 通路那几条。
  */
-const EPUB_OWN_EXTRACTOR: boolean = true
+const OWN_COVER_EXTRACTOR: boolean = true
 
 /**
  * 自带封面提取总开关。
@@ -348,11 +350,19 @@ class BookCoverUtil {
       // txt 等：本来就没有封面，静默跳过（这是正常路径，不是错误）
       return ''
     }
-    // ★ 2026-12-05：epub 走自己的提取器，**不碰 ReaderKit 的共享解析器**（见文件头）。
-    //   结果要么是「这本书里经 CRC 校验过的封面」，要么是没有 —— 不存在拿到别人封面的可能。
-    if (EPUB_OWN_EXTRACTOR && bookPath.toLowerCase().endsWith('.epub')) {
-      return this.extractEpubOwn(bookPath, bookName)
+    // ★ 2026-12-05：epub / mobi / azw / azw3 走自己的提取器，**不碰 ReaderKit 的共享解析器**（见文件头）。
+    //   结果要么是「这本书里经校验过的封面」，要么是没有 —— 不存在拿到别人封面的可能。
+    if (OWN_COVER_EXTRACTOR) {
+      const lower: string = bookPath.toLowerCase()
+      if (lower.endsWith('.epub')) {
+        return this.extractOwnCover(bookPath, bookName, true)
+      }
+      if (lower.endsWith('.mobi') || lower.endsWith('.azw') || lower.endsWith('.azw3')) {
+        return this.extractOwnCover(bookPath, bookName, false)
+      }
     }
+    // ↓ 旧的 ReaderKit 通路：`OWN_COVER_EXTRACTOR = true` 时到不了这里（四种格式都在上面返回），
+    //   只作一键回退用。
     const started: number = Date.now()
     try {
       const handler: bookParser.BookParserHandler | null = await acquireHandler(bookPath)
@@ -389,15 +399,19 @@ class BookCoverUtil {
   }
 
   /**
-   * epub 专用：用 `EpubZipCover`（自己读 ZIP，纯计算）取封面并落盘。
+   * 自己读文件取封面并落盘：`isEpub` 决定用 EPUB（ZIP + OPF）还是 MOBI 系（PDB + EXTH）提取器。
    * 永不抛异常；取不到一律返回 `''`（渲染回落默认封面），绝不影响导入。
    */
-  private extractEpubOwn(bookPath: string, bookName: string): string {
+  private extractOwnCover(bookPath: string, bookName: string, isEpub: boolean): string {
     const started: number = Date.now()
+    const kind: string = isEpub ? 'epub' : 'mobi'
     try {
-      const bytes: Uint8Array | null = extractEpubCover(new FileByteSource(bookPath), MAX_COVER_BYTES)
+      const source: FileByteSource = new FileByteSource(bookPath)
+      const bytes: Uint8Array | null = isEpub
+        ? extractEpubCover(source, MAX_COVER_BYTES)
+        : extractMobiCover(source, MAX_COVER_BYTES)
       if (bytes === null || bytes.byteLength === 0) {
-        console.info('BookCover: epub own extractor: no cover for ' + bookName
+        console.info('BookCover: own extractor (' + kind + '): no cover for ' + bookName
           + ' (' + (Date.now() - started) + 'ms)')
         return ''
       }
@@ -405,10 +419,10 @@ class BookCoverUtil {
       const path: string = saveBytes(coversDirOfBook(bookPath),
         sanitizeStem(bookName) + '.' + crcHex(crc32(bytes)), toBuffer(bytes))
       console.info('BookCover: extracted ' + bookName + ' -> ' + path
-        + ' (' + bytes.byteLength + ' bytes, ' + (Date.now() - started) + 'ms)')
+        + ' (' + bytes.byteLength + ' bytes, ' + (Date.now() - started) + 'ms, ' + kind + ' own)')
       return path
     } catch (e) {
-      console.error('BookCover: epub own extract failed for ' + bookName + ': ' + errMsg(e as Object))
+      console.error('BookCover: own extract failed for ' + bookName + ': ' + errMsg(e as Object))
       return ''
     }
   }
