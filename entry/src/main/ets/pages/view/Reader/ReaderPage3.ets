@@ -1206,6 +1206,25 @@ oAnimInitNode 配套） */
   /** 无动画层初始位置（`noAnimInitSerial` 变化 = 重新载入窗口） */
   @State noAnimInitSpine: number = 0
   @State noAnimInitNode: number = 0
+  /**
+   * 无动画层初始**段内字符偏移**（2026-12-03 修复「每次进书退一页」）。
+   *
+   * ── 为什么必须单独一个槽 ──────────────────────────────────────────────────
+   * 旧实现把 `initChar` 接到 `scrollInitChar`（滚动档的槽）。而 `scrollInitChar`
+   * **只在切档交接时写**（`:11927`/`:11998`），**进书路径从不写**（`:5650-5657` 只写
+   * Spine/Node）⇒ 冷启动进书时它恒为 0。
+   *
+   * ── char=0 会怎样（真机日志实证）──────────────────────────────────────────
+   * `ReaderPageNoAnim.indexOfNode()`（`:627-649`）：
+   *   ① `if (char > 0)` → 找「**包含这个字**」的那一页；
+   *   ② 否则回退 `cl.pageOfNode[node]` → 该段**首行出现在哪一页**。
+   * 分页时一个页面常常从"上一段延续下来的半段"开始，于是某段的**首行**只出现在
+   * 页面**底部** ⇒ 回退分支给出的是**前一页**，正是该函数注释里写的那个坑
+   * （`ReaderPageNoAnim.ets:622-625`：「只按段号找会落到「该段起始的那一页」…
+   *   ⇒ 切档后无动画**会退到上一页**」）。
+   * 真机实测（神墓.txt，spine=230）：请求 `node=9` → 回报 `11=0#32`（即 node=5）。
+   */
+  @State noAnimInitChar: number = 0
   @State noAnimInitSerial: number = 0
 
   // 2026-12-01 进度重构（终态）：`scrollPersistAt` 已删除，节流统一由 `ProgressStore` 负责。
@@ -5647,17 +5666,26 @@ oAnimInitNode 配套） */
       //   保证"一页没翻就退出"写回的是进书那一刻的 char，而不是 0。
       this.liveChar = Math.max(0, Math.floor(ch0));
       // 两档各自有自己的载入序列号：只递增**当前这一档**，否则另一档也会跟着重建窗口
+      // ★ 2026-12-03 修「每次进书退一页」：**初始 char 也必须交给目标档**。
+      //   旧实现只写了 `*InitSpine/Node`，从不写 char ⇒ 无动画层收到 initChar=0
+      //   ⇒ `ReaderPageNoAnim.indexOfNode()` 跳过"按字符找页"分支，回退到
+      //   `pageOfNode[node]`（该段首行出现在哪一页），而该段首行常常只在页面底部
+      //   ⇒ 落在**前一页**。滚动档同理（offset 归零），一并修。
+      const initCh: number = Math.max(0, Math.floor(ch0));
       if (this.readMode === READ_MODE_SCROLL) {
         this.scrollInitSpine = ri;
         this.scrollInitNode = nd;
+        this.scrollInitChar = initCh;
         this.scrollInitSerial++;
       } else {
         this.noAnimInitSpine = ri;
         this.noAnimInitNode = nd;
+        this.noAnimInitChar = initCh;
         this.noAnimInitSerial++;
       }
-      hilog.info(0x0000, 'testTag', 'selfDrawn mode on enter(mode=%{public}d): spine=%{public}d node=%{public}d',
-        this.readMode, ri, nd);
+      hilog.info(0x0000, 'testTag',
+        'selfDrawn mode on enter(mode=%{public}d): spine=%{public}d node=%{public}d char=%{public}d',
+        this.readMode, ri, nd, initCh);
     }
     // ── 按键翻页（2026-10-07）：阅读页存活期间才订阅（官方要求"确定响应时才激活"），
     //    音量上=上一页、下=下一页；智控键仅支持的机型生效。退订在 aboutToDisappear。
@@ -9344,7 +9372,9 @@ oAnimInitNode 配套） */
             this.chapterCache.set(spine, { nodes: nodes, isTitle: isTitle });
           },
           initNode: this.noAnimInitNode,
-          initChar: this.scrollInitChar,
+          // ★ 2026-12-03 修「每次进书退一页」：这里原来接的是 `this.scrollInitChar`
+          //   （滚动档的槽，进书路径从不写它 ⇒ 恒 0）。改用无动画层自己的槽。
+          initChar: this.noAnimInitChar,
           initSerial: this.noAnimInitSerial,
           seekSpine: this.scrollSeekSpine,
           seekNode: this.scrollSeekNode,
@@ -11924,8 +11954,12 @@ oAnimInitNode 配套） */
       //   只给段号时，新档会落到「该段**起始**的那一页」；而分页档的页首常常是
       //   「上一页延续下来的半段」⇒ 切到无动画后显示的是上一页（用户反馈的观感）。
       //   带上 `r.startChar` 才能落到「包含页首那个字」的同一页。
+      // ★ 2026-12-03：`r === null`（首帧未到、或刚从定位返回）时**不能退回 0**，
+      //   而要沿用当前真实 char（`liveChar`）。退回 0 会把已知的段内位置清零，
+      //   随后 `liveChar = scrollInitChar` 又把清零结果写进唯一真理
+      //   ⇒ 「切档一页没翻就退出」时位置退到段首。这是同族缺陷，一并修。
       this.scrollInitChar = useAnchor ? Math.max(0, this.anchorChar)
-        : Math.max(0, r !== null ? r.startChar : 0);
+        : Math.max(0, r !== null ? r.startChar : this.liveChar);
       // ★ 2026-12-01 自查修正：切档时**同步对齐 `liveChar`**。
       //   否则「切到自绘档 → 还没收到第一次位置上报就退出」时，
       //   `persistFinalPosition` 走自绘分支读到的是**上一段会话残留的 liveChar**
@@ -11944,6 +11978,9 @@ oAnimInitNode 配套） */
       } else {
         this.noAnimInitSpine = spine;
         this.noAnimInitNode = node;
+        // ★ 2026-12-03：无动画层现在读自己的 char 槽（见 noAnimInitChar 字段注释）。
+        //   交接这一刻 `liveChar` 已按 `scrollInitChar` 对齐过，两者同值。
+        this.noAnimInitChar = Math.max(0, this.scrollInitChar);
         this.noAnimInitSerial++;
       }
       // 分页侧的定位/搜索全部作废（否则迟到的 pageShow 会把状态又写回去）
@@ -11996,6 +12033,13 @@ oAnimInitNode 配套） */
         spine = this.anchorSpine;
         node = this.anchorNode;
         this.scrollInitChar = Math.max(0, this.anchorChar);
+      } else {
+        // ★ 2026-12-03：不换位置时 char 必须**沿用当前真值**。
+        //   旧实现只在 useAnchor 分支里写 `scrollInitChar`，非锚点分支保留的是
+        //   **上一次交接残留的旧值**；紧接着 `liveChar = max(0, scrollInitChar)`
+        //   就把它盖到唯一真理上 ⇒ 滚动 ⇄ 无动画来回切一次，字符位置被污染。
+        //   （真机表现：切档后仍在同一段，但退出重进落到该段更靠前的位置。）
+        this.scrollInitChar = Math.max(0, this.liveChar);
       }
       // ★ 2026-12-01 终态：切档后立即把 `live*` 对齐成**交接后的真实起点**。
       //   为什么要同时写 spine/node/char 三个：`live*` 是唯一真理，
@@ -12011,6 +12055,9 @@ oAnimInitNode 配套） */
       } else {
         this.noAnimInitSpine = spine;
         this.noAnimInitNode = node;
+        // ★ 2026-12-03：无动画层现在读自己的 char 槽（见 noAnimInitChar 字段注释）。
+        //   交接这一刻 `liveChar` 已按 `scrollInitChar` 对齐过，两者同值。
+        this.noAnimInitChar = Math.max(0, this.scrollInitChar);
         this.noAnimInitSerial++;
       }
       hilog.info(0x0000, 'testTag',
