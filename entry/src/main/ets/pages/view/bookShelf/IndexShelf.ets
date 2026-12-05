@@ -34,6 +34,10 @@ import { PrivacyUnlockDialog } from './components/dialog/PrivacyUnlockDialog'
 import { PrivacyLockManagerDialog } from './components/dialog/PrivacyLockManagerDialog'
 import { PrivacyExitConfirmDialog } from './components/dialog/PrivacyExitConfirmDialog'
 import { PrivacyMode } from '../../../common/privacy/PrivacyMode'
+// 2026-12-05：批量导入的进度弹窗；取消时用 BooksMutation 回滚本次导入、并删掉本次拷进沙箱的书文件
+import { ImportProgressDialog } from './components/dialog/ImportProgressDialog'
+import { BooksMutation } from '../../../common/books/BooksMutation'
+import fs from '@ohos.file.fs'
 import { importableExts } from '../../../common/format/FormatFlags'
 // ── 个性化插件屏（2026-10-10 新增）───────────────────────────────────────────
 // 2026-11-02 第 26 轮（B⑤）：按 id 现查书籍（移动至需要"此刻"所在分组，不能依赖快照）
@@ -1143,6 +1147,11 @@ export default struct IndexShelf {
       if (fileResult.length === 0) {
         return
       }
+      // ★ 2026-12-05：多本走进度弹窗（挡住操作 + 可取消）；单本仍走下面的无弹窗路径。
+      if (fileResult.length > 1) {
+        await this.pickLocalBooksBatch(fileResult)
+        return
+      }
       // ⚠️ 2026-09-24 导入竞态修复：必须**逐本 await** 到"拷贝+写库"真正完成，
       // 全部结束后再刷书架。旧实现 forEach 不等待 + 固定 500ms 定时器盲刷，
       // 批量导入时写库还没跑完就查了库 ⇒ 书架只出现一部分，重启才恢复。
@@ -1160,6 +1169,128 @@ export default struct IndexShelf {
       }
     } catch (e) {
       showMessage('导入失败：' + (e instanceof Error ? e.message : String(e)))
+    }
+  }
+
+  /** 批量导入期间「取消」是否已被请求（见 `pickLocalBooksBatch`） */
+  private importCancelRequested: boolean = false
+
+  /** 一批里的一条回执：入库后的那本书 + 它的文件是不是本次新拷进沙箱的 */
+  private importBatch: Books[] = []
+  private importBatchCopied: boolean[] = []
+
+  /** 导入 URI → 显示用文件名（最后一个 `/` 之后，解掉百分号编码） */
+  private importDisplayName(uri: string): string {
+    const raw: string = uri.substring(uri.lastIndexOf('/') + 1)
+    try {
+      return decodeURIComponent(raw)
+    } catch (e) {
+      return raw
+    }
+  }
+
+  /**
+   * 批量导入（2 本及以上，2026-12-05）：进度弹窗挡住操作，可随时取消。
+   *
+   * ── 为什么单本不走这里 ─────────────────────────────────────────────────────
+   * 单本导入很快，弹窗只会在屏幕上闪一下；原来的无弹窗路径（`pickLocalBooks`）原样保留。
+   *
+   * ── 「取消」的语义（用户 2026-12-05 口径）───────────────────────────────────
+   * 不是「导入多少算多少」，而是**清掉本次导入**：正在处理的这一本先跑完（拷贝 / 取封面
+   * 不能中途打断），然后按相反顺序删掉本次入库的每一本 —— 书架行 + 按书名的派生数据
+   * + 封面文件（`BooksMutation.remove` 已含）+ 本次新拷进沙箱的书文件。
+   * 源文件本来就在沙箱里的（`src == dst`，没有新拷）只删行，不删文件。
+   *
+   * ── 进度数据走 AppStorage ──────────────────────────────────────────────────
+   * `importDone / importTotal / importName / importCancelling` 四个键由这里写、
+   * `ImportProgressDialog` 用 `@StorageLink` 读（弹窗构造参数不支持动态更新，规范铁律 9）。
+   */
+  private async pickLocalBooksBatch(fileResult: string[]): Promise<void> {
+    this.importCancelRequested = false
+    this.importBatch = []
+    this.importBatchCopied = []
+    AppStorage.setOrCreate('importTotal', fileResult.length)
+    AppStorage.setOrCreate('importDone', 0)
+    AppStorage.setOrCreate('importName', '')
+    AppStorage.setOrCreate('importCancelling', false)
+    const surface = new MaterialColumnModifier(NightMode.isDarkSurface() ? '#2C2C2E' : Color.White, true)
+    const controller = new CustomDialogController({
+      builder: ImportProgressDialog({
+        surface: surface,
+        onCancel: (): void => {
+          this.importCancelRequested = true
+          AppStorage.setOrCreate('importCancelling', true)
+        }
+      }),
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      width: '80%',
+      cornerRadius: 20,
+      customStyle: false,
+      systemMaterial: ImmersiveMaterialUtil.sheetMaterial(),
+      openAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      closeAnimation: UiMotion.motionParam(UiMotion.SPRING_FAST),
+      cancel: (): void => {
+        // 返回键 = 点「取消导入」（系统随后会自己把弹窗关掉，导入循环照常回滚）
+        this.importCancelRequested = true
+        AppStorage.setOrCreate('importCancelling', true)
+      }
+    })
+    DialogHost.open(controller)
+    let failed: number = 0
+    try {
+      for (const item of fileResult) {
+        if (this.importCancelRequested) {
+          break
+        }
+        AppStorage.setOrCreate('importName', this.importDisplayName(item))
+        const ok = await FileHandler.CopyFileTracked(item, this.currentIndex,
+          (book: Books, copiedFile: boolean): void => {
+            this.importBatch.push(book)
+            this.importBatchCopied.push(copiedFile)
+          })
+        if (!ok) {
+          failed++
+        }
+        AppStorage.setOrCreate('importDone', this.importBatch.length + failed)
+      }
+    } finally {
+      // 无论中途是否抛异常，弹窗都要关、状态都要收尾
+      if (this.importCancelRequested) {
+        // 回滚：与系统「删除书籍」同一条写入口（删行 + 清按书名的派生数据 + 删封面文件）
+        for (let i = this.importBatch.length - 1; i >= 0; i--) {
+          const b: Books = this.importBatch[i]
+          const id: number = b.id ?? -1
+          if (id > 0) {
+            try {
+              await BooksMutation.remove([id])
+            } catch (e) {
+              console.error('import cancel: rollback book failed id=' + id + ': ' + JSON.stringify(e))
+            }
+          }
+          // 只删「本次新拷进沙箱」的书文件；源文件本来就在沙箱里的不动
+          if (this.importBatchCopied[i] && (b.bookUrl ?? '').length > 0) {
+            try {
+              if (fs.accessSync(b.bookUrl ?? '')) {
+                fs.unlinkSync(b.bookUrl ?? '')
+              }
+            } catch (e) {
+              // 文件不存在 / 已被删 ⇒ 忽略
+            }
+          }
+        }
+        ShelfRefresh.books()
+      }
+      controller.close()
+    }
+    if (this.importCancelRequested) {
+      showMessage(`已取消导入，本次导入的 ${this.importBatch.length} 本已清除`)
+    } else if (this.importBatch.length > 0) {
+      showMessage(`已导入 ${this.importBatch.length} 本书籍`)
+      // 写库已在上面 await 完成，这里可以**立即**刷新，不再需要延时。
+      ShelfRefresh.books()
+    } else {
+      showMessage('导入失败')
     }
   }
 
