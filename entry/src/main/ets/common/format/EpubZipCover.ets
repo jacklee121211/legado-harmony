@@ -753,9 +753,11 @@ function looksLikeCoverName(path: string): boolean {
  *      X 是 XHTML（封面页）⇒ 取该页第一张图；
  *   ② EPUB3 `<item properties="cover-image">`；
  *   ③ EPUB2 `<guide><reference type="cover" href=…/>` 指向的封面页 ⇒ 第一张图；
+ *   ③b EPUB3 landmarks `<a epub:type="cover" href=…/>` 指向的封面页 ⇒ 第一张图；
  *   ④ 文件名一看就是封面的图片条目；
- *   ⑤ spine 第一项若是**整页基本只有一张图**的 XHTML ⇒ 第一张图（正文页不算）；
- *   ⑥ manifest 里第一张图片（最后兜底）。
+ *   ⑤ spine **前两项**里若有**整页基本只有一张图**的 XHTML ⇒ 第一张图（正文页不算）；
+ *   ⑥ 全书**只有一张图**才用它（最后兜底；多张图又都认不出时不猜 —— 宁可没有封面）。
+ *   （2026-12-05 收紧：⑥ 原为「取 manifest 第一张图」，插图多的书会把插图当封面。）
  */
 function pickCoverPath(entries: Map<string, ZipEntry>, src: ByteSource, opf: string, opfDir: string): string {
   const items: OpfItem[] = parseItems(opf, opfDir);
@@ -770,7 +772,17 @@ function pickCoverPath(entries: Map<string, ZipEntry>, src: ByteSource, opf: str
   const metaTags: string[] = metas === null ? [] : metas;
   for (let i = 0; i < metaTags.length; i++) {
     if (attrOf(metaTags[i], 'name').toLowerCase() === 'cover') {
-      const it: OpfItem | undefined = byId.get(xmlUnescape(attrOf(metaTags[i], 'content')));
+      // content 是条目 id；个别工具写成 href ⇒ id 找不到时再按 href 找一次
+      const target: string = xmlUnescape(attrOf(metaTags[i], 'content'));
+      let it: OpfItem | undefined = byId.get(target);
+      if (it === undefined && target.length > 0) {
+        const asHref: string = normalizePath(opfDir, target);
+        for (let k = 0; k < items.length && it === undefined; k++) {
+          if (items[k].href === asHref) {
+            it = items[k];
+          }
+        }
+      }
       if (it !== undefined) {
         if (isImageType(it.mediaType)) {
           return it.href;
@@ -790,12 +802,28 @@ function pickCoverPath(entries: Map<string, ZipEntry>, src: ByteSource, opf: str
       return items[i].href;
     }
   }
-  // ③ guide reference type="cover"
+  // ③ guide reference type="cover"（EPUB2）
   const refs: RegExpMatchArray | null = opf.match(/<reference\b[^>]*>/gi);
   const refTags: string[] = refs === null ? [] : refs;
   for (let i = 0; i < refTags.length; i++) {
     if (attrOf(refTags[i], 'type').toLowerCase() === 'cover') {
       const href: string = normalizePath(opfDir, xmlUnescape(attrOf(refTags[i], 'href')));
+      for (let k = 0; k < items.length; k++) {
+        if (items[k].href === href) {
+          const p: string = imageInXhtml(entries, src, items[k]);
+          if (p !== '') {
+            return p;
+          }
+        }
+      }
+    }
+  }
+  // ③b EPUB3 landmarks：`<a epub:type="cover" href="…"/>`（Sigil 等 EPUB3 工具用这种方式声明封面页）
+  const anchors: RegExpMatchArray | null = opf.match(/<a\b[^>]*>/gi);
+  const anchorTags: string[] = anchors === null ? [] : anchors;
+  for (let i = 0; i < anchorTags.length; i++) {
+    if (attrOf(anchorTags[i], 'epub:type').toLowerCase() === 'cover') {
+      const href: string = normalizePath(opfDir, xmlUnescape(attrOf(anchorTags[i], 'href')));
       for (let k = 0; k < items.length; k++) {
         if (items[k].href === href) {
           const p: string = imageInXhtml(entries, src, items[k]);
@@ -812,10 +840,15 @@ function pickCoverPath(entries: Map<string, ZipEntry>, src: ByteSource, opf: str
       return items[i].href;
     }
   }
-  // ⑤ spine 第一项是封面页
-  const firstRef: RegExpMatchArray | null = opf.match(/<spine\b[^>]*>\s*<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["']/i);
-  if (firstRef !== null) {
-    const it: OpfItem | undefined = byId.get(xmlUnescape(firstRef[1]));
+  // ⑤ spine **前两项**里是「整页基本只有一张图」的封面页 ⇒ 第一张图
+  //    （常见顺序是「封面页在第一」，也有「扉页在第一、封面页在第二」；正文页不算，见文件头 ⑤）
+  const spineRefs: RegExpMatchArray | null = opf.match(/<spine\b[^>]*>[\s\S]*?<\/spine>/i);
+  const spineBlock: string = spineRefs === null ? '' : spineRefs[0];
+  const itemrefs: RegExpMatchArray | null = spineBlock.match(/<itemref\b[^>]*>/gi);
+  const refTags2: string[] = itemrefs === null ? [] : itemrefs;
+  const limit: number = Math.min(2, refTags2.length);
+  for (let i = 0; i < limit; i++) {
+    const it: OpfItem | undefined = byId.get(xmlUnescape(attrOf(refTags2[i], 'idref')));
     if (it !== undefined && isXhtmlItem(it)) {
       const html: string | null = readText(entries, src, it.href);
       if (html !== null && visibleTextLength(html) <= 200) {
@@ -826,11 +859,20 @@ function pickCoverPath(entries: Map<string, ZipEntry>, src: ByteSource, opf: str
       }
     }
   }
-  // ⑥ 第一张图片
-  for (let i = 0; i < items.length; i++) {
+  // ⑥ 最后兜底：全书**只有一张图**才用它。
+  //    ⚠️ 2026-12-05 收紧：旧版是「取 manifest 第一张图」—— 没有任何封面声明、又有多张插图的书，
+  //    第一张不一定是封面，会把插图当封面。口径是「没有封面可接受，错的封面不可接受」⇒ 多张图且
+  //    都认不出时不猜，交给默认封面。
+  let onlyImage: string = '';
+  let imageCount: number = 0;
+  for (let i = 0; i < items.length && imageCount <= 1; i++) {
     if (isImageType(items[i].mediaType)) {
-      return items[i].href;
+      onlyImage = items[i].href;
+      imageCount++;
     }
+  }
+  if (imageCount === 1) {
+    return onlyImage;
   }
   return '';
 }

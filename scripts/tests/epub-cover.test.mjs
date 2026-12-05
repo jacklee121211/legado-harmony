@@ -244,6 +244,58 @@ const common = [
   check('⑤ 正文页里的插图不算封面页（只有兜底才会拿到它）', out !== null && Buffer.from(out).equals(decoy));
 }
 {
+  // ③b EPUB3 landmarks：封面页在 nav 的 landmarks 里声明，不排在 spine 第一
+  const opf = '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="x">' +
+    manifest([
+      `<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>`,
+      `<item id="cvp" href="text/cover.xhtml" media-type="application/xhtml+xml"/>`,
+      `<item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>`,
+      `<item id="front" href="images/front.png" media-type="image/png"/>`
+    ]) + spine(['nav', 'c1']) + '</package>';
+  const nav = '<nav epub:type="landmarks"><ol><li><a epub:type="toc" href="nav.xhtml"/></li>' +
+    '<li><a href="text/cover.xhtml" epub:type="cover">封面</a></li></ol></nav>';
+  const page = '<html><body><img src="../images/front.png" alt=""/></body></html>';
+  const buf = epub([...common, { name: 'OEBPS/content.opf', data: opf }, { name: 'OEBPS/nav.xhtml', data: nav },
+    { name: 'OEBPS/text/cover.xhtml', data: page }, { name: 'OEBPS/images/front.png', data: picB }]);
+  const out = cover(buf);
+  check('③b EPUB3 landmarks 声明的封面页（属性顺序无关、封面页不在 spine 里）', out !== null && Buffer.from(out).equals(picB));
+}
+{
+  // ① meta 的 content 写成了 href 而不是 id
+  const opf = head + `<metadata><meta content="images/cover.jpg" name="cover"/></metadata>` + manifest([
+    `<item id="cv" href="images/cover.jpg" media-type="image/jpeg"/>`,
+    `<item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>`
+  ]) + spine(['c1']) + '</package>';
+  const buf = epub([...common, { name: 'OEBPS/content.opf', data: opf }, { name: 'OEBPS/images/cover.jpg', data: picA }]);
+  check('① meta content 写成 href、属性顺序颠倒', cover(buf) !== null && Buffer.from(cover(buf)).equals(picA));
+}
+{
+  // ⑤ 扉页在第一、封面页在第二
+  const opf = head + manifest([
+    `<item id="title" href="text/title.xhtml" media-type="application/xhtml+xml"/>`,
+    `<item id="cvp" href="text/cover.xhtml" media-type="application/xhtml+xml"/>`,
+    `<item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>`,
+    `<item id="front" href="images/front.png" media-type="image/png"/>`
+  ]) + spine(['title', 'cvp', 'c1']) + '</package>';
+  const title = '<html><body><h1>书名</h1><p>作者</p></body></html>';
+  const page = '<html><body><img src="../images/front.png" alt=""/></body></html>';
+  const buf = epub([...common, { name: 'OEBPS/content.opf', data: opf }, { name: 'OEBPS/text/title.xhtml', data: title },
+    { name: 'OEBPS/text/cover.xhtml', data: page }, { name: 'OEBPS/images/front.png', data: picB }]);
+  const out = cover(buf);
+  check('⑤ 扉页在第一、封面页在第二', out !== null && Buffer.from(out).equals(picB));
+}
+{
+  // ⑥ 没有任何声明、多张图、封面既不在 spine 里也不叫 cover ⇒ 不猜（宁可没有封面）
+  const opf = head + manifest([
+    `<item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>`,
+    `<item id="illus" href="images/illus01.png" media-type="image/png"/>`,
+    `<item id="map" href="images/map.png" media-type="image/png"/>`
+  ]) + spine(['c1']) + '</package>';
+  const buf = epub([...common, { name: 'OEBPS/content.opf', data: opf },
+    { name: 'OEBPS/images/illus01.png', data: decoy }, { name: 'OEBPS/images/map.png', data: picC }]);
+  check('⑥ 无声明 + 多张图都认不出 ⇒ 不猜（返回 null，而不是取第一张）', cover(buf) === null);
+}
+{
   // ④ 文件名像封面；中文路径 + OPF 里是百分号编码 + ZIP 条目名不带 UTF-8 标志位
   const opf = head + manifest([
     `<item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>`,
