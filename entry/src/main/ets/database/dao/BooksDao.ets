@@ -47,6 +47,28 @@ const COUNT_COLUMN: ColumnInfo[] = [
   { name: 'cnt', columnName: 'cnt', type: ColumnType.LONG }
 ]
 
+/**
+ * **进度 / 阅读记录列**（2026-12-05）：`BooksDao.update()` 的整行写**一律跳过**它们。
+ *
+ * ── 为什么 ──────────────────────────────────────────────────────────────────
+ * 这 9 列各有**唯一写者**，而且都是"只写自己那几列"的定向 SQL：
+ *   · `localSpine` / `localDomPos` ← `common/reader/ProgressStore.writeRdb()`
+ *   · `durChapterIndex` / `durChapterTitle` / `durChapterTime` / `totalChapterNum` / `pdfPage`
+ *       ← `BooksDao.stampReadProgress()`（阅读页 / PDF / 退书结算）
+ *   · `finishedTime` ← `BooksDao.markFinished()`
+ *   · `durChapterPos` ← 目前只有 `clearReadRecord()` 把它清零，无人写非零值
+ * 而 `update()` 的调用方（置顶、移分组、隐藏、换封面、分组弹窗）手里拿的是**某个过去时刻**
+ * 读出来的 `Books` 对象：只要这本书在此期间被读过或听过，整行写回就会把上面的定向写入
+ * **整体打回旧值**，且不留任何痕迹。
+ * ⇒ 结构上杜绝：整行写的列集里根本没有这几列，想写错也写不进去。
+ *   新增行不受影响（`insert()` 的插入分支仍写全列）。
+ * ⚠️ 以后若给"进度类"再加列，**必须同步加进这张表**。
+ */
+const PROGRESS_OWNED_COLUMNS: string[] = [
+  'durChapterIndex', 'durChapterPos', 'durChapterTime', 'durChapterTitle',
+  'totalChapterNum', 'localSpine', 'localDomPos', 'pdfPage', 'finishedTime'
+]
+
 class BooksDao {
 
   TABLE_NAME: string = 'books'
@@ -628,9 +650,18 @@ class BooksDao {
     }
   }
 
+  /**
+   * 整行更新（置顶 / 移分组 / 隐藏 / 换封面 / 改名加后缀等）。
+   *
+   * ⚠️ **写全列，但进度 / 阅读记录列除外**（2026-12-05；列清单与理由见 `PROGRESS_OWNED_COLUMNS`）。
+   *    这是全工程唯一的整行写 —— `insert()` 命中已存在的行时也走这里
+   *    ⇒ 阅读进度只可能被 `ProgressStore` / `stampReadProgress` / `markFinished` 改动，
+   *      任何"拿着旧 Books 对象整行写回"的调用方都碰不到它。
+   *    回退：把下面的 `getWholeRowColumn()` 换回 `AppDatabaseUtil.getColumn(this.TABLE_NAME)`。
+   */
   async update(books: Books) {
     try {
-      const column: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME);
+      const column: ColumnInfo[] = this.getWholeRowColumn();
       const predicates = DbUtil.getPredicates(this.TABLE_NAME);
       predicates.equalTo('id', books.id)
       const count = await DbUtil.queryForCount(predicates, column)
@@ -1273,6 +1304,16 @@ class BooksDao {
       'durChapterIndex', 'durChapterPos', 'durChapterTime',
       'wordCount', 'syncTime', 'updateTime'
     ]);
+  }
+
+  /**
+   * 整行写的列集 = 全列剔除 `PROGRESS_OWNED_COLUMNS`（理由见该常量注释）。
+   * 只给 `update()` 用；`queryForCount` 只取行数，列集多少无关。
+   */
+  getWholeRowColumn(): ColumnInfo[] {
+    const all: ColumnInfo[] = AppDatabaseUtil.getColumn(this.TABLE_NAME)
+    return all.filter((c: ColumnInfo): boolean =>
+      PROGRESS_OWNED_COLUMNS.indexOf(c.columnName) < 0)
   }
 
   /**

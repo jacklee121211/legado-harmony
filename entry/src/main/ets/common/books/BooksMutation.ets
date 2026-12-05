@@ -41,7 +41,11 @@ export class BooksMutation {
     await booksDao.updateBookGroup(ids, groupId)
   }
 
-  /** 整行更新（改名/加"(2)"后缀等场景；与 `booksUtils.partialUpdate` 的区别：这里写全列） */
+  /**
+   * 整行更新（改名/加"(2)"后缀等场景；与 `booksUtils.partialUpdate` 的区别：这里写全列）。
+   * ⚠️ 2026-12-05 起"全列"**不含进度 / 阅读记录列**（见 `BooksDao.update` 与
+   *    `PROGRESS_OWNED_COLUMNS`）：进度只归 `ProgressStore` / `stampReadProgress` 写。
+   */
   static async update(book: Books): Promise<void> {
     await booksDao.update(book)
   }
