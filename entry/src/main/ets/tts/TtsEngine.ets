@@ -1397,6 +1397,31 @@ export class TtsEngine {
   }
 
   /**
+   * **书在别处被改名** ⇒ 同步引擎手里的书名（2026-12-05，P2-3）。
+   *
+   * ── 为什么必须 ────────────────────────────────────────────────────────────
+   * `bookTitle` 是**听书进度落盘的键**（`persistListenProgress()`）。书架听书途中
+   * 用户给这本书改名 ⇒ 引擎若仍拿旧名，之后每次落盘都是
+   * `UPDATE books … WHERE bookName = '旧名'`（命中 0 行、**不报错**）⇒ 这一 session
+   * 听过的位置全部静默丢失，还会把刚被改名清掉的旧名内存槽重新填上。
+   *
+   * ⚠️ 只改 `bookTitle`，**不碰 AVSession 元数据**：`updateSessionMeta()` 会重置歌词页，
+   *    章中途调用会让系统歌词页丢掉已推的增量；锁屏 / 播控里的书名会在下一次换章时
+   *    自然刷新（`sessionTitle()` 现读 `bookTitle`）。
+   *
+   * 调用方：`ListenSession.updateTitle()`（它已按 `Books.id` 判过"正在听的就是这本书"）。
+   */
+  static renameBook(newTitle: string): void {
+    const t: string = (newTitle ?? '').trim();
+    if (t.length === 0 || t === TtsEngine.bookTitle) {
+      return;
+    }
+    hilog.info(0x0000, 'listenSession', 'tts bookTitle renamed: %{public}s -> %{public}s',
+      TtsEngine.bookTitle, t);
+    TtsEngine.bookTitle = t;
+  }
+
+  /**
    * **听书进度落盘**（仅在没有阅读页宿主时生效）。
    *
    * ── 解决的用户问题 ────────────────────────────────────────────────────────

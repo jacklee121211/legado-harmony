@@ -270,6 +270,10 @@ export class ListenSession {
     //   本方法只在"用户改名"时调用，不是高频路径）。
     AppStorage.setOrCreate(ListenSession.KEY_TITLE_RAW, title);
     AppStorage.setOrCreate(ListenSession.KEY_TITLE, display);
+    // ★ 2026-12-05（P2-3）：引擎手里的书名也必须跟着换 —— 它是**听书进度落盘的键**。
+    //   只换 AppStorage 里的显示名、不换 `TtsEngine.bookTitle` 的话，书架听书途中改名后
+    //   每次落盘都 `WHERE bookName = '旧名'`（0 行、不报错）⇒ 听过的位置静默丢失。
+    TtsEngine.renameBook(title);
   }
 
   static isActive(): boolean {

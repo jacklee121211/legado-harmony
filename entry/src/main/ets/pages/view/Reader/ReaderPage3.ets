@@ -6600,8 +6600,9 @@ oAnimInitNode 配套） */
       //     · `ReaderPosMemory.remember(...)`（写内存，TTL 5min 且无条件优先于磁盘）
       //     · `pageShow` 里 `putSync(BookCurrentData_)`（自己再写一遍 Preferences）
       //   那两条正是"9 个落点各存一份"的主要来源。`ReaderPosMemory.ets` 已随本步删除。
-      const ps: number[] = parseDomPos(data.startDomPos ?? '');
-      ProgressStore.save(this.bookData.bookName, data.resourceIndex, ps[0], ps[1]);
+      //   ⚠️ 2026-12-05（P2-3）：这次 `save` **下移**到下面的「书名对账」之后 ——
+      //     `save` 以 `bookData.bookName` 为键，必须等名字对账完再落盘，
+      //     否则改名后的第一笔会写进**旧名**的缓存槽（旧名槽在改名时刚被清掉）。
       // 应用接续观测（2026-10-24）：引擎**实际落点**。与 `engine.startPlay` 一比即知
       // 接续的 domPos 有没有被采纳（若两者 spine 相同但 domPos 不同 ⇒ 引擎重算了）。
       hilog.info(0x0000, 'ContinueIdx',
@@ -6657,6 +6658,9 @@ oAnimInitNode 配套） */
             writeName, bkName)
           this.bookData.bookName = writeName
         }
+        // ★ 分页档位置权威更新点（2026-12-01 步骤 3；2026-12-05 下移到书名对账之后，见上方注释）。
+        //   `pp` 是本回调开头从 `startDomPos` 解析出的 `[块节点号, 块内字符]`。
+        ProgressStore.save(this.bookData.bookName, data.resourceIndex, pp[0], pp[1]);
         // ★ 2026-12-01 进度重构（终态）：**这里不再写进度相关的任何键**。
         //   已移除三处重复写入，理由各自不同：
         //   ① `BookCurrentData_`：进度统一由 `ProgressStore` → `prefsMirror` → 镜像写入。

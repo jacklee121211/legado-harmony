@@ -213,6 +213,20 @@ class BookRename {
       return res
     }
 
+    // ★ 2026-12-05（P2-3）：旧名的**进度内存缓存**必须同步失效。
+    //   `ProgressStore.mem` 是进程级 static Map、键 = 书名。书已改名 ⇒ 旧名槽里的坐标
+    //   成了无主数据；而 `ProgressStore.load()` 在「RDB 里没有这个名字的书」时会直接
+    //   返回内存记录 ⇒ 以后同名重导一本新书，会把**被改走那本**的进度原样交给它。
+    //   （删书路径 `purge()` 已于 2026-12-03 做了同款清理，改名路径此前漏了。）
+    //   RDB 侧不用动：`localSpine / localDomPos` 挂在行上（按 id），随行带走。
+    //   正在书架听这本书的情况由 `syncListenSessionTitle()` → `TtsEngine.renameBook()`
+    //   保证后续落盘用新名（见该方法注释）。
+    try {
+      ProgressStore.clear(oldN)
+    } catch (err) {
+      console.error('BookRename.rename progress cache failed: ' + JSON.stringify(err))
+    }
+
     // 附属表迁移（书签）—— 失败**不**回滚书行，只记录
     // 2026-11-03（A1）：SQL 由各 DAO 提供，本文件不再拼 SQL；事务语义不变。
     const derivedSqls: string[] = [
