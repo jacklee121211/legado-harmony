@@ -4822,8 +4822,11 @@ export class TtsEngine {
     try {
       const session = await avSessionKit.createAVSession(TtsEngine.context, 'miaoyue_tts', 'audio');
       // 首次 metadata：assetId 用**书级**（此刻还没有章号）；封面若已解好就一起带上
+      // 第二个参数是 `artist`（锁屏 / 播控里书名下面那一行），之后换章时会被章名替换。
+      // 2026-12-05（用户拍板）：由「开源阅读 · 朗读」改为「喵阅·朗读」——
+      //   本产品是喵阅，「开源阅读」是上游历史，不该出现在对外的系统界面上。
       await session.setAVMetadata(TtsEngine.sessionMeta('miaoyue_tts_' + TtsEngine.bookTitle,
-        '开源阅读 · 朗读', '', false));
+        '喵阅·朗读', '', false));
       session.on('play', () => {
         TtsEngine.resume();
       });
