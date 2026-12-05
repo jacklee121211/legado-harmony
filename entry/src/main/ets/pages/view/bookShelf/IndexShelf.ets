@@ -1284,7 +1284,10 @@ export default struct IndexShelf {
       }
     }
     if (this.importCancelRequested) {
-      showMessage(`已取消导入，本次导入的 ${this.importBatch.length} 本已清除`)
+      // 一本都还没导入就取消时，不说「已清除 0 本」
+      showMessage(this.importBatch.length > 0
+        ? `已取消导入，本次导入的 ${this.importBatch.length} 本已清除`
+        : '已取消导入')
     } else if (this.importBatch.length > 0) {
       showMessage(`已导入 ${this.importBatch.length} 本书籍`)
       // 写库已在上面 await 完成，这里可以**立即**刷新，不再需要延时。
