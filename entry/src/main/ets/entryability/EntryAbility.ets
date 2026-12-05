@@ -46,6 +46,8 @@ import { OuterScreen } from '../common/utils/OuterScreen';
 import { ShelfRefresh } from '../common/shelf/ShelfRefresh';
 import { PrivacyLock } from '../common/privacy/PrivacyLock';
 import { GroupStore } from '../common/group/GroupStore';
+// 2026-12-05（书架听书配套）：阅读时长的前后台接线从阅读页提到 Ability —— 书架听书没有阅读页
+import ReadTimeRecorder from '../common/utils/ReadTimeRecorder';
 
 /**
  * ── T13/D-16：避让区 / 屏幕尺寸换算改用 `UIContext` 开关 ─────────────────────
@@ -834,6 +836,9 @@ export default class EntryAbility extends UIAbility {
     //   与官方低功耗口径「低功耗渲染器建议一次性填满缓冲区，**以减少唤醒次数**」
     //   （documentId `开发指南/Audio_Kit_音频服务/音频播放/低功耗音频播放/power-saving-for-playback`）相悖。
     AppStorage.setOrCreate('appForeground', true);
+    // ★ 阅读时长回前台起表（2026-12-05）：此前只靠阅读页的 @Watch 接线，
+    //   书架听书（无阅读页）永远不会被起表/停表。与阅读页那次调用幂等。
+    ReadTimeRecorder.get().onForegroundChange(true);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
   }
 
@@ -841,6 +846,8 @@ export default class EntryAbility extends UIAbility {
     // Ability has back to background
     // ★ 熄屏/后台 ⇒ 阅读页停掉定时刷新器（详见 onForeground 注释）
     AppStorage.setOrCreate('appForeground', false);
+    // ★ 阅读时长切后台立刻结算停表（2026-12-05）：后台/熄屏的听书时间不计入（口径不变）。
+    ReadTimeRecorder.get().onForegroundChange(false);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onBackground');
   }
 }

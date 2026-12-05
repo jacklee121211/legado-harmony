@@ -46,6 +46,10 @@ import MySetConstants from '../common/constants/MySetConstants';
 // ⚠️ 依赖方向：`ProgressStore` → `DbUtil` / `ReaderProgressIo`，**不反向依赖 TtsEngine**，
 //   所以这里 import 不会造成循环。
 import { ProgressStore } from '../common/reader/ProgressStore';
+// 2026-12-05（书架听书配套）：无阅读页听书也要推进章级字段、刷新书架、计前台听书时长。
+// 两者都不反向依赖 TtsEngine（已逐一 grep 核对），不成环。
+import ReaderPorts, { ReaderBookSnapshot } from '../common/reader/ReaderPorts';
+import ReadTimeRecorder from '../common/utils/ReadTimeRecorder';
 
 const DOMAIN = 0x0001;
 const TAG = 'TtsEngine';
@@ -1390,6 +1394,9 @@ export class TtsEngine {
 
   static setPageHostAttached(v: boolean): void {
     TtsEngine.pageHostAttached = v;
+    // ★ 2026-12-05（书架听书配套）：宿主变了 ⇒ 听书计时跟着交接
+    //   （阅读页接管 / 退出阅读页后由听书会话接管），见 `syncListenClock()`。
+    TtsEngine.syncListenClock();
   }
 
   static isPageHostAttached(): boolean {
@@ -1447,8 +1454,12 @@ export class TtsEngine {
    *
    * 回退：删掉 `markPlaying()` 里的 `persistListenProgress()` 调用，以及
    *   `setState()` 里那两行 —— 立刻回到"听书不落盘"的旧行为，无其它副作用。
+   *
+   * ★ 2026-12-05（书架听书配套）：精确位置落盘的同时推进**章级字段**，见 `stampListenChapter()`。
+   *
+   * @param forceChapter true = 离开播放态的最后一笔：章级字段不节流，且落库后广播书架刷新
    */
-  private static persistListenProgress(): void {
+  private static persistListenProgress(forceChapter: boolean = false): void {
     if (TtsEngine.pageHostAttached) {
       return;   // 阅读页在 ⇒ 由页面负责（理由见上）
     }
@@ -1461,6 +1472,169 @@ export class TtsEngine {
     }
     ProgressStore.save(name, TtsEngine.playingSpine, TtsEngine.playingNode,
       Math.max(0, TtsEngine.playingChar));
+    TtsEngine.stampListenChapter(forceChapter);
+  }
+
+  /**
+   * ════════════════════════════════════════════════════════════════════════════
+   * **书架听书配套**（2026-12-05，用户拍板）
+   * ════════════════════════════════════════════════════════════════════════════
+   * 没有阅读页时，除了精确位置，还要让三样东西跟着走：
+   *   ① **章级字段** ——「读到第 X 章」、最近阅读排序、读过统计的进度百分比；
+   *   ② **书架刷新** —— 只在暂停 / 停止时刷（播放途中不刷：不在用户手指下重排）；
+   *   ③ **阅读时长** —— 前台听书计时，与阅读页内听书同口径；后台 / 熄屏不计。
+   *
+   * ── 为什么此前没有 ────────────────────────────────────────────────────────
+   * `tts/` 目录此前 0 处章级落库、0 处时长记账：在书架听一晚上，精确位置是对的，
+   * 但书架上的章名、排序、统计、时长全都不动 —— 「minibar 没跟着更新」的一部分。
+   *
+   * ── 口径 ──────────────────────────────────────────────────────────────────
+   * 全部走既有窄口：章级 = `ReaderPorts`（→ `BooksDao.stampReadProgress` / `markFinished`），
+   * 时长 = `ReadTimeRecorder.attachForListen()`。阅读页在场时一律不动（页面负责）。
+   * 回退：`stampListenChapter()` 与 `syncListenClock()` 的方法体各自开头直接 `return`。
+   * ════════════════════════════════════════════════════════════════════════════
+   */
+
+  /** 章级落库节流（与阅读页 `ReaderSession.persistReadProgress` 的 5 秒同值） */
+  private static readonly LISTEN_CHAPTER_GAP_MS: number = 5000;
+
+  /** 上一次章级落库的时刻 */
+  private static listenChapterStampAt: number = 0;
+
+  /**
+   * `spine → 目录号` 与目录名（按解析器身份失效）。
+   * 每个 spine 认**第一个**指向它的目录项 —— 与阅读页 `ensureSpineMaps()` 同口径。
+   */
+  private static listenCatalogMap: Map<number, number> | null = null;
+  private static listenCatalogNames: string[] = [];
+  private static listenCatalogHandler: bookParser.BookParserHandler | null = null;
+
+  /**
+   * 正在听的那本书的 `Books.id`（`ListenSession.KEY_ID` 的字面量）。
+   * ⚠️ 这里只能写字面量：`ListenSession` 已 import 本引擎，反向 import 会成环。
+   */
+  private static listenBookId(): number {
+    try {
+      const v: number | undefined = AppStorage.get<number>('listenBookId');
+      return v === undefined ? -1 : v;
+    } catch (e) {
+      return -1;
+    }
+  }
+
+  /** 懒建 `spine → 目录号` 映射；建不出（解析器异常）⇒ 章级字段按 spine 兜底 */
+  private static ensureListenCatalogMap(): void {
+    const h: bookParser.BookParserHandler | null = TtsEngine.handler;
+    if (h === null) {
+      return;
+    }
+    if (TtsEngine.listenCatalogMap !== null && TtsEngine.listenCatalogHandler === h) {
+      return;
+    }
+    const map: Map<number, number> = new Map<number, number>();
+    const names: string[] = [];
+    try {
+      const spines: bookParser.SpineItem[] = h.getSpineList();
+      const catalog: bookParser.CatalogItem[] = h.getCatalogList();
+      const hrefToSpine: Map<string, number> = new Map<string, number>();
+      for (let s = 0; s < spines.length; s++) {
+        const href: string = spines[s].href ?? '';
+        if (href.length > 0 && !hrefToSpine.has(href)) {
+          hrefToSpine.set(href, s);
+        }
+      }
+      for (let i = 0; i < catalog.length; i++) {
+        names.push(catalog[i].catalogName ?? '');
+        const file: string = catalog[i].resourceFile ?? '';
+        const s: number | undefined = file.length > 0 ? hrefToSpine.get(file) : undefined;
+        if (s !== undefined && !map.has(s)) {
+          map.set(s, i);
+        }
+      }
+    } catch (e) {
+      console.error('TtsEngine.ensureListenCatalogMap, Error, ' + JSON.stringify(e))
+    }
+    TtsEngine.listenCatalogMap = map;
+    TtsEngine.listenCatalogNames = names;
+    TtsEngine.listenCatalogHandler = h;
+  }
+
+  /**
+   * 章级字段落库（仅无阅读页时被 `persistListenProgress()` 调用）。
+   *
+   * @param force true = 离开播放态的最后一笔：不节流，且 **await 落库后广播书架刷新**
+   *              （`ReaderPorts.settleOnExit`：先写后广播，书架重查读不到旧行）；
+   *              false = 播放途中：5 秒节流，只写库不广播。
+   */
+  private static stampListenChapter(force: boolean): void {
+    const bookId: number = TtsEngine.listenBookId();
+    if (bookId <= 0 || TtsEngine.playingSpine < 0) {
+      return;   // 没有会话身份 / 还没定位到有效段
+    }
+    const now: number = Date.now();
+    if (!force && now - TtsEngine.listenChapterStampAt < TtsEngine.LISTEN_CHAPTER_GAP_MS) {
+      return;
+    }
+    TtsEngine.listenChapterStampAt = now;
+    try {
+      TtsEngine.ensureListenCatalogMap();
+      const idx: number = TtsEngine.listenCatalogMap?.get(TtsEngine.playingSpine) ?? TtsEngine.playingSpine;
+      const total: number = TtsEngine.listenCatalogNames.length;
+      // 章名取目录真值；取不到给空串（`stampReadProgress` 对空串**不改**该列，不会清掉已有章名）
+      const title: string = idx >= 0 && idx < TtsEngine.listenCatalogNames.length
+        ? TtsEngine.listenCatalogNames[idx] : '';
+      const snap: ReaderBookSnapshot = {
+        bookId: bookId,
+        bookName: TtsEngine.bookTitle ?? '',
+        bookGroup: 3,          // `stampReadProgress` 不写分组列，占位
+        durChapterIndex: idx,
+        durChapterTitle: title,
+        totalChapterNum: total,
+        finishedTime: 0,       // 只由 markFinished 写，占位
+        pdfPage: -1            // 听书不涉及 PDF 页码：-1 = 不覆盖
+      };
+      if (force) {
+        ReaderPorts.settleOnExit(snap, idx, title, total)
+          .catch((e: Error): void => {
+            hilog.warn(0x0000, 'listenSession', 'listen chapter settle failed %{public}s', e.message);
+          });
+      } else {
+        ReaderPorts.saveProgress(snap, idx, title, total)
+          .catch((e: Error): void => {
+            hilog.warn(0x0000, 'listenSession', 'listen chapter save failed %{public}s', e.message);
+          });
+      }
+      // 读到末章就算读完 —— 与阅读页 `ReaderSession.checkFinished` 同口径（SQL 保证只写一次）
+      if (total > 0 && idx >= total - 1) {
+        ReaderPorts.markFinished(snap)
+          .catch((e: Error): void => {
+            hilog.warn(0x0000, 'listenSession', 'listen markFinished failed %{public}s', e.message);
+          });
+      }
+      hilog.info(0x0000, 'listenSession',
+        'listen chapter stamp: catalog=%{public}d/%{public}d force=%{public}s book=%{public}s',
+        idx, total, String(force), TtsEngine.bookTitle ?? '');
+    } catch (e) {
+      console.error('TtsEngine.stampListenChapter, Error, ' + JSON.stringify(e))
+    }
+  }
+
+  /**
+   * 听书计时跟随播放态：**无阅读页宿主 + playing** 才计，其余一律放开。
+   * 调用点：`setState()`（任何播放态变化）与 `setPageHostAttached()`（宿主交接）。
+   * 前台 / 后台不由这里管 —— `EntryAbility.onForeground/onBackground` 直接调
+   * `ReadTimeRecorder.onForegroundChange()`。
+   */
+  private static syncListenClock(): void {
+    try {
+      if (TtsEngine.pageHostAttached || TtsEngine.state !== 'playing') {
+        ReadTimeRecorder.get().detachForListen();
+        return;
+      }
+      ReadTimeRecorder.get().attachForListen(TtsEngine.listenBookId());
+    } catch (e) {
+      console.error('TtsEngine.syncListenClock, Error, ' + JSON.stringify(e))
+    }
   }
 
   static setCallbacks(cb: TtsCallbacks): void {
@@ -4380,7 +4554,7 @@ export class TtsEngine {
     //   放在赋值 `state` 之前：`persistListenProgress()` 不依赖 state，但语义上
     //   "停止前的位置"应该还是停止那一刻的位置。
     if (s === 'paused' || s === 'stopped') {
-      TtsEngine.persistListenProgress();
+      TtsEngine.persistListenProgress(true);
     }
     TtsEngine.state = s;
     // 任何进入暂停的路径都采集阅读器位置快照（resume 判断是否换页重锚的依据）
@@ -4389,6 +4563,8 @@ export class TtsEngine {
     }
     TtsEngine.cb?.onState(s);
     TtsEngine.updateSessionState();
+    // ★ 2026-12-05（书架听书配套）：听书计时跟随播放态（无阅读页 + playing 才计）
+    TtsEngine.syncListenClock();
   }
 
   private static sleep(ms: number): Promise<void> {

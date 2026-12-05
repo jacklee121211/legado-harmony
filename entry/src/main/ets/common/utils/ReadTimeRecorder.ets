@@ -20,6 +20,8 @@
  * ① **只算前台**：切后台立刻结算并停表，回前台重新起表
  *    （`appForeground` 由 `EntryAbility.onForeground/onBackground` 维护，
  *      `EntryAbility.ets:334,341`）；阅读页的 `onAppForegroundChanged()` 是接线点。
+ *    2026-12-05 起 `EntryAbility` 自己也直接调 `onForegroundChange()` ——
+ *    书架听书没有阅读页，必须有这条全局接线；与阅读页那次调用幂等。
  * ② **心跳 60 秒落一次库**：防止进程被杀丢整段（阅读页长期停留很容易被杀）。
  * ③ **短会话丢弃**：一次停留 < 10 秒不计（防"点错书立刻退出"污染日榜）。
  * ④ **单次超长不截断（默认）**：`MAX_SESSION_SEC = 0`。
@@ -85,6 +87,17 @@ export class ReadTimeRecorder {
   private bookId: number = 0
   /** 是否已挂载（进书后 true，退出后 false） */
   private attached: boolean = false
+  /**
+   * **谁在持有这次计时**（2026-12-05，书架听书配套）。同一个计时器有两个合法使用者：
+   *   · `'page'`   —— 阅读页 / PDF 页经 `attach()` 挂上（原有路径）；
+   *   · `'listen'` —— **没有阅读页时**的听书会话经 `attachForListen()` 挂上（书架 minibar 起播、
+   *                    或退出阅读页后继续听）；`TtsEngine.syncListenClock()` 是唯一调用方；
+   *   · `'none'`   —— 未挂载。
+   * 为什么要记：两者会在同一本书上交接（听书途中点进这本书 / 退出阅读页继续听），
+   * 必须能回答"这一次该不该由我停"，否则听书侧一个 `detach()` 会把在场阅读页的表停掉。
+   * 口径不变：**只算前台**；听书只在**播放态**计时（暂停 = 没在听，不计）。
+   */
+  private holder: string = 'none'
   /** 是否正在计时（前台且已开始） */
   private counting: boolean = false
   /** 未结算区间的起点（毫秒；0 = 无） */
@@ -110,10 +123,17 @@ export class ReadTimeRecorder {
     }
     // 防御：上一本没收干净时先结算，避免串到这本书上
     if (this.attached) {
-      this.detach()
+      if (this.holder === 'listen') {
+        // 听书会话正持有 ⇒ 是"用户在书架听这本书时点进了它"：阅读页接管，
+        // 只结算、**不广播**「刚退出一本书」（否则推广判定会在进书转场里触发）。
+        this.release()
+      } else {
+        this.detach()
+      }
     }
     this.bookId = id
     this.attached = true
+    this.holder = 'page'
     this.startTimer()
     if (this.isForeground()) {
       this.begin()
@@ -125,14 +145,7 @@ export class ReadTimeRecorder {
     if (!this.attached) {
       return
     }
-    try {
-      this.endSession()
-    } catch (e) {
-      console.error('ReadTimeRecorder.detach, Error, ' + JSON.stringify(e))
-    }
-    this.stopTimer()
-    this.attached = false
-    this.bookId = 0
+    this.release()
     // ── 埋点②（2026-10-28）：「刚退出一本书」广播 ─────────────────────────────
     // 宿主 `pages/Index.ets` 用 `@StorageProp('readPromoTick') @Watch` 接住它，
     // 再延时判定要不要弹「评分引导 / VIP」推广弹窗（见 `ReadPromo.ets` 文件头）。
@@ -150,7 +163,7 @@ export class ReadTimeRecorder {
     }
   }
 
-  /** 前后台切换（阅读页 `onAppForegroundChanged()` 调用） */
+  /** 前后台切换（`EntryAbility.onForeground/onBackground` 调用；阅读页的 `@Watch` 也调，幂等） */
   onForegroundChange(foreground: boolean): void {
     if (!ReadTimeRecorder.ENABLED || !this.attached) {
       return
@@ -164,6 +177,53 @@ export class ReadTimeRecorder {
     } catch (e) {
       console.error('ReadTimeRecorder.onForegroundChange, Error, ' + JSON.stringify(e))
     }
+  }
+
+  /**
+   * **听书会话接管计时**（2026-12-05，书架听书配套）。
+   *
+   * ── 适用场景 ──────────────────────────────────────────────────────────────
+   * 没有阅读页、但 App 正在前台播这本书：书架 minibar 起播，或退出阅读页后继续听。
+   * 口径与阅读页内听书一致 —— 听书也是阅读；后台 / 熄屏照旧不计
+   * （`EntryAbility.onBackground` 会调 `onForegroundChange(false)`）。
+   *
+   * ── 与阅读页的交接 ─────────────────────────────────────────────────────────
+   * 已有持有者时**什么都不做**：是听书自己（幂等）或是在场的阅读页（页面优先）。
+   * 阅读页随后 `attach()` 同一本书时，会在 `attach()` 里把听书的持有权无损收走。
+   *
+   * ⚠️ 唯一调用方：`TtsEngine.syncListenClock()`（它按"播放态 + 无阅读页宿主"判定）。
+   */
+  attachForListen(bookId: number): void {
+    if (!ReadTimeRecorder.ENABLED) {
+      return
+    }
+    const id: number = Math.floor(bookId)
+    if (id <= 0) {
+      return
+    }
+    if (this.attached) {
+      return
+    }
+    this.bookId = id
+    this.attached = true
+    this.holder = 'listen'
+    this.startTimer()
+    if (this.isForeground()) {
+      this.begin()
+    }
+  }
+
+  /**
+   * **听书会话放开计时**：暂停 / 停止 / 阅读页接管之后。
+   * 只结算、**不广播**「刚退出一本书」—— 暂停一下听书不该触发阅读里程碑推广判定
+   * （下一次真正的退书或冷启动仍会判定，`ReadPromo` 的累计秒数不丢）。
+   * 持有者不是听书（阅读页在场）⇒ 什么都不做。
+   */
+  detachForListen(): void {
+    if (!this.attached || this.holder !== 'listen') {
+      return
+    }
+    this.release()
   }
 
   /** 心跳：把当前区间结算进库，但**不结束会话**（会话还在继续） */
@@ -184,6 +244,22 @@ export class ReadTimeRecorder {
   }
 
   // ── 内部 ────────────────────────────────────────────────────────────────
+
+  /**
+   * 结算 + 停表 + 清挂载（**不广播**推广信号）。
+   * `detach()`（阅读页退书，要广播）与 `detachForListen()`（听书放开，不广播）共用。
+   */
+  private release(): void {
+    try {
+      this.endSession()
+    } catch (e) {
+      console.error('ReadTimeRecorder.release, Error, ' + JSON.stringify(e))
+    }
+    this.stopTimer()
+    this.attached = false
+    this.bookId = 0
+    this.holder = 'none'
+  }
 
   /** 前后台真值（只认 AppStorage；取不到按前台处理，宁可记也别漏记） */
   private isForeground(): boolean {
