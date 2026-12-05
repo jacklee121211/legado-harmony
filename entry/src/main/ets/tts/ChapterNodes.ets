@@ -31,6 +31,21 @@ const BLOCK_SENTINEL = '\u0001';
  *  这里保留标题语义，供 EngineLines 用标题样式排版。 */
 const TITLE_MARK = '\u0002';
 
+/**
+ * 「这段内容是不是 HTML」的判据（2026-12-05 收紧）。
+ * 旧判据是 `content.indexOf('<') >= 0`：TXT 章节里只要出现**一个** `<`（网络文本里
+ * 并不罕见：`a<b`、表情、抓取残留），整章就走 HTML 分支 —— `<` 到下一个 `>` 之间的
+ * 正文被当成标签剥掉（可能连跨好几段），没有块标签时整章还会被并成一个节点。
+ * 后果是**听书不读这些段落**（阅读页照常显示），且每次都在同一处 —— 又一个确定性丢内容。
+ * 现在：以标签开头、含闭合标签、或正文里出现**完整的已知标签**，才算 HTML。
+ * 真实 XHTML 必然满足前两条之一；第三条兜住「纯文本 + `<br>` 分行」这类导出物。
+ * 电脑验证（`integrity-test.mjs`）：`a<b` / 单个 `<你好>` 判为 TXT，EPUB 各形态判为 HTML。
+ */
+const HTML_LIKE_HEAD_RE: RegExp = /^\s*<[a-zA-Z!?$]/;
+const HTML_CLOSE_TAG_RE: RegExp = /<\/[a-zA-Z][^<>]*>/;
+/** 完整的已知标签（必须带 `>` 收尾，所以 `a<b` 这类数学写法不会命中） */
+const HTML_KNOWN_TAG_RE: RegExp = /<(?:br|hr|p|div|span|h[1-6]|li|ul|ol|tr|td|th|table|img|blockquote|ruby|rt|rp|em|strong|sup|sub|section|article)(?:\s[^<>]*)?\/?>/i;
+
 /** 章节块节点模型 */
 export interface ChapterNodes {
   /** ReaderKit 块节点文本；下标即 (domPos 的 X - 1) */
@@ -52,7 +67,8 @@ export interface ChapterNodes {
 }
 
 export function buildChapterNodes(content: string, chapterTitle?: string): ChapterNodes {
-  const isHtml: boolean = content.indexOf('<') >= 0;
+  const isHtml: boolean = HTML_LIKE_HEAD_RE.test(content) || HTML_CLOSE_TAG_RE.test(content)
+    || HTML_KNOWN_TAG_RE.test(content);
   const split: NodeSplit = isHtml ? splitHtmlNodes(content) : splitTxtNodes(content);
   const nodes: string[] = split.nodes;
   const nodeStart: number[] = [];
