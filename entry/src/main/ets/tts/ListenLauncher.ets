@@ -17,14 +17,13 @@
  * ⇒ 没有那个修复，本启动器起的播会在返回书架后立刻断流。
  *
  * ── 位置锚点（"进度天然同步"）────────────────────────────────────────────
- * 起点取书上的阅读进度：
- *   · spine = `localBookDurChapterPos.resourceIndex`（ReaderKit 正文号，
- *             沉浸听读跟随翻章时落库的就是它），取不到才用目录号换算；
- *   · (node, char) = 解析 `localBookDurChapterPos.startDomPos`，
- *     与 `ReaderPage3.domPosFor()` 互逆：
- *       `domPosFor(node,char) = "${2*node+1}=0#${char};@;0"`
- *       ⇒ 反解 `node = floor((x-1)/2)`、`char = y`。
- *   暂停后继续走 `TtsEngine.resume()`（原地续播），不会再从章首重来。
+ * 起点与阅读页是**同一条落点链**（2026-12-01 步骤 8 起；2026-12-05 对齐口径）：
+ *   ① `ProgressStore.load(书名)` —— RDB `localSpine/localDomPos` + 内存，取新者；
+ *   ② 取不到时用 `getLastReadBook()` 那一行上的同两列（同一份数据的静态投影）；
+ *   ③ 都没有（从没记录过）⇒ 按 `durChapterIndex` 换算到**章首**（`spineForCatalog`）。
+ * domPos 的解析只有一份实现：`common/reader/ReaderProgressIo.ets` 的 `parseDomPos`
+ * （与 `domPosFor` 互逆）；本文件不再自己写正则。
+ * 暂停后继续走 `TtsEngine.resume()`（原地续播），不会再从章首重来。
  */
 import { common } from '@kit.AbilityKit';
 import { bookParser } from '@kit.ReaderKit';
@@ -35,6 +34,8 @@ import { TtsEngine } from './TtsEngine';
 import { TtsPrefs, loadTtsPrefs } from './TtsPrefs';
 import { ListenSession } from './ListenSession';
 import { ProgressStore, ProgressRecord } from '../common/reader/ProgressStore';
+// 2026-12-05（P3-7）：domPos 解析改用全工程唯一的那一份实现
+import { parseDomPos } from '../common/reader/ReaderProgressIo';
 // 新格式（PDF/DOCX）：听书必须读**转换后的 epub**，不能读原始 .pdf/.docx
 import { BookSourceResolver } from '../common/format/BookSourceResolver';
 import { showMessage } from '../componets/common/promptShow';
@@ -158,17 +159,21 @@ export class ListenLauncher {
 
   /**
    * `domPos` → `[块节点下标, 节点内字符偏移]`；解析不出来返回 `[-1, 0]`（= 从该章章首）。
-   * 与 `ReaderPage3.domPosFor()` 互逆，格式 `"${2*node+1}=0#${char};@;0"`。
+   *
+   * 2026-12-05（P3-7）：换算交给 `parseDomPos`（`common/reader/ReaderProgressIo.ets`，
+   * 全工程唯一的一份，与 `domPosFor` 互逆）。此前这里用正则自己实现了一遍同样的
+   * `node = floor((x-1)/2)` —— 两份实现眼下一致，但 domPos 格式一旦演进必然漂。
+   *
+   * ⚠️ 语义差异要保留：`parseDomPos` 对解析失败返回 `[0, 0]`（= 第一段），
+   *    而本方法历来返回 `[-1, 0]`（= 章首，交给引擎自己定位）⇒ 先判"能不能解析"。
    */
   private static anchorFrom(domPos: string): number[] {
-    const m: RegExpMatchArray | null = domPos.match(/^(\d+)=0#(\d+)/);
-    if (m === null) {
+    const dp: string = domPos ?? '';
+    if (dp.length === 0 || dp.indexOf('=') < 0 || dp.indexOf('#') < 0) {
       return [-1, 0];
     }
-    const x: number = Number(m[1]);
-    const y: number = Number(m[2]);
-    const node: number = Math.max(0, Math.floor((Math.max(1, x) - 1) / 2));
-    return [node, Number.isFinite(y) ? Math.max(0, y) : 0];
+    const parsed: number[] = parseDomPos(dp);
+    return [parsed[0], parsed[1]];
   }
 
   /**
