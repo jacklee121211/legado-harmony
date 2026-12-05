@@ -150,8 +150,14 @@ export class ProgressStore {
    * （工程文件头已记过这个坑）。⇒ 由页面注入一个闭包，ProgressStore 只回传
    * 「书名 + 这条记录」，页面自己决定怎么把它写进 Preferences。
    *
-   * ⚠️ 只有**真正落盘 RDB 成功**时才镜像（见 `writeRdb` 的 then 分支），
-   *   保证两份存储的写入节奏一致，不会出现"Preferences 比 RDB 新/旧"的分叉。
+   * ⚠️ 会话内只在**真正落盘 RDB 成功**时才镜像（见 `writeRdb` 的 then 分支），
+   *   两份存储的写入节奏一致。两个刻意的例外（2026-12-05）：
+   *   · 退书时的**最后一笔**由阅读页在 `aboutToDisappear` 里同步写镜像 ——
+   *     RDB 写是异步的，等它的 `.then` 再镜像会晚于回调注销 ⇒ 那一拍落空；
+   *   · 没有阅读页时（书架听书）**不镜像**：它是只写的旧版兼容投影，没有页面就没有
+   *     `Books` 快照可写；本版从不读它，所以不产生任何可见差异。
+   *   阅读页退出时会用 `dropPrefsMirror()` 注销自己注册的回调
+   *   （防页面实例泄漏、防退出后陈旧回写）。
    *
    * ⚠️ 回调只传**书名**：镜像端（阅读页）需要的坐标从它自己的**唯一真理**
    *   `liveSpine/liveNode/liveChar` 投影得到（见 `ReaderPage3.mirrorPrefsProgress`），
@@ -162,6 +168,20 @@ export class ProgressStore {
   /** 注入 Preferences 镜像回调（传 null 关闭镜像） */
   static setPrefsMirror(fn: ((bookName: string) => void) | null): void {
     ProgressStore.prefsMirror = fn;
+  }
+
+  /**
+   * 注销镜像回调 —— **只注销自己注册的那一个**（2026-12-05，P2-5）。
+   *
+   * 为什么不直接 `setPrefsMirror(null)`：折叠重建时旧页的 `aboutToDisappear` 晚于
+   * 新页的 `aboutToAppear`，无条件置 null 会把新页刚注册的镜像一起摘掉。
+   *
+   * @param fn 当初经 `setPrefsMirror` 注入的那个函数引用（不是同一个 ⇒ 什么都不做）
+   */
+  static dropPrefsMirror(fn: (bookName: string) => void): void {
+    if (ProgressStore.prefsMirror === fn) {
+      ProgressStore.prefsMirror = null;
+    }
   }
 
   /**

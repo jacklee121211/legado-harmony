@@ -1283,6 +1283,12 @@ oAnimInitNode 配套） */
    */
   private entryFallbackCatalog: number = -1
   /**
+   * 本页注册给 `ProgressStore` 的镜像回调引用（2026-12-05，P2-5）。
+   * 存它是为了在 `aboutToDisappear` 里**只注销自己这一个**：折叠重建时旧页的消失
+   * 晚于新页的进入，无条件置空会把新页的镜像一起摘掉（见 `ProgressStore.dropPrefsMirror`）。
+   */
+  private prefsMirrorCb: ((bookName: string) => void) | null = null
+  /**
    * 「刚从滚动模式切到分页模式时，我们请求落位的那一段」（-1 = 无）。
    *
    * ⚠️ 为什么需要它（2026-10-20 真机日志实证的真实缺陷）：
@@ -5465,13 +5471,18 @@ oAnimInitNode 配套） */
     //   由本页负责写进 `BookCurrentData_<书名>`（保留旧版存储，换"回退旧版本可用"）。
     //   ⚠️ 为什么用闭包而不是让 ProgressStore 直接持 `Books`：`bookData` 是 `@State`，
     //      `aboutToAppear` 会整体替换它（本文件多处注释已记此坑），持引用会拿到空壳。
+    //   ★ 2026-12-05（P2-5）：回调引用存进 `prefsMirrorCb`，`aboutToDisappear` 里注销。
+    //      此前从不注销，有两个真实后果：闭包捕获本页实例 ⇒ 页面被静态字段一直持有到
+    //      下一次进书；退出后在书架听**同一本**书时，引擎每次落盘都会打到这个已销毁页面，
+    //      把退出那一刻的 `live*` 写进镜像（RDB 一路前进、镜像停在退出点）。
     //   回退：把本段删掉 / 传 null ⇒ 只写 RDB，不再镜像 Preferences。
-    ProgressStore.setPrefsMirror((bookName: string): void => {
+    this.prefsMirrorCb = (bookName: string): void => {
       if (bookName === this.bookData.bookName) {
         // 坐标由 `mirrorPrefsProgress` 从唯一真理 `live*` 投影得到，无需再传形参。
         this.mirrorPrefsProgress();
       }
-    })
+    };
+    ProgressStore.setPrefsMirror(this.prefsMirrorCb);
     // ★ 必须**在 bookData 就绪之后**才注册（详见上面那段注释）：
     //   `registerTtsCallbacks()` 末尾会判断"在听的是不是本页这本"并把听书状态回拉，
     //   早于本行调用会因为 `bookData` 为空而恒判 false。
@@ -7675,6 +7686,17 @@ oAnimInitNode 配套） */
     //      先补齐内存里的 `localBookDurChapterPos` 才能让 RDB 的
     //      `localSpine`/`localDomPos` 与 Preferences 一致（单一写点、两份不打架）。
     this.persistFinalPosition();
+    // ★ 2026-12-05（P2-5）：最后一笔镜像**同步**写掉，然后注销本页的镜像回调。
+    //   为什么不交给 ProgressStore 的异步 `.then`：`persistFinalPosition()` 的 RDB 写是异步的，
+    //   它的镜像回调要晚一拍才跑；而下面紧接着注销回调 ⇒ 那一拍落空，镜像停在倒数第二笔。
+    //   为什么必须注销：见 `aboutToAppear` 里注入处的注释（页面实例泄漏 + 退出后陈旧回写）。
+    //   只注销自己注册的那一个：折叠重建时旧页的 `aboutToDisappear` 晚于新页的
+    //   `aboutToAppear`，无条件置空会把新页刚注册的镜像一起摘掉。
+    this.mirrorPrefsProgress();
+    if (this.prefsMirrorCb !== null) {
+      ProgressStore.dropPrefsMirror(this.prefsMirrorCb);
+      this.prefsMirrorCb = null;
+    }
     // ★ 退出阅读 ⇒ 最终进度落库 + 广播书架刷新（2026-10-07）：
     //   书架只认 `BOOK_IS_BOOK_REFRESHING` 广播重查，而本页原先只写库不广播、
     //   宿主 Index 的 onPageShow 又不因 NavDestination pop 触发 ⇒ 回书架不重排。
@@ -12601,9 +12623,9 @@ oAnimInitNode 配套） */
    * 这正是本次重构要根治的病，不能自己又造一遍。
    *
    * ── 为什么用 `PageDataInfo` 而不是直接改字段 ────────────────────────────────
-   * `localBookDurChapterPos` 的类型是 ReaderKit 的 `readerCore.PageDataInfo`，
-   * `snapshotOf()` / `startPlay()` 都按它取 `resourceIndex` 与 `startDomPos`
-   * （`ReaderPorts.ets:81-82`）。构造方式与 `mirrorPrefsProgress` 完全一致。
+   * `localBookDurChapterPos` 的类型是 ReaderKit 的 `readerCore.PageDataInfo`；
+   * Preferences 镜像里存的就是这个形状，**旧版本 App** 的 `startPlay` 按
+   * `resourceIndex` / `startDomPos` 取坐标。（本版已不再读它，2026-12-05。）
    *
    * ⚠️ 2026-12-01 终态：本方法**只剩一个调用点**（`mirrorPrefsProgress`）。
    *   位置真理已统一为 `live*`，运行期不再有任何地方读 `localBookDurChapterPos`，
@@ -12672,19 +12694,22 @@ oAnimInitNode 配套） */
    * 这里用 `ProgressStore.save(..., force=true)` 强制写一笔，确保"退出重进回到同一页"。
    *
    * ── 取哪个位置当"最后一笔" ──────────────────────────────────────────────────
-   * 一律走 `currentPosition()`（全工程唯一的"此刻读到哪儿"出口）：
-   *   自绘档读实时 `scrollSpine/scrollNode/liveChar`；分页档读 `localBookDurChapterPos`。
+   * 一律走 `currentPosition(liveSpine, liveNode, liveChar)`（全工程唯一的
+   * "此刻读到哪儿"出口；2026-12-01 终态起两档共用同一份 `live*`）。
+   * `liveSpine = -1`（进书落点还在等解析器）⇒ 直接放弃，不写占位值。
    * **不要**在这里直接读某一个字段 —— 那正是历史上"三套表示各读各的"踩过的坑。
    *
-   * ── 为什么不再自己 putSync Preferences ──────────────────────────────────────
-   * 步骤 3 起 Preferences 镜像由 `ProgressStore.prefsMirror` 统一负责（Q1=A）：
-   *   `save(force=true)` → RDB 落盘成功 → 自动镜像 Preferences。
-   * ⇒ 本方法只调一次 `save`，两条存储都由同一个写口驱动（单一通路）。
+   * ── Preferences 镜像怎么跟 ──────────────────────────────────────────────────
+   * 会话内由 `ProgressStore.prefsMirror` 在 RDB 落盘成功后自动镜像（Q1=A）。
+   * 但这一笔是**退书的最后一笔**：RDB 写是异步的、`.then` 要晚一拍，而调用方
+   * （`aboutToDisappear`）紧接着就会注销镜像回调 ⇒ 那一拍会落空。
+   * ⇒ 调用方在本方法之后**同步**调一次 `mirrorPrefsProgress()` 再注销
+   *    （2026-12-05，P2-5）。镜像只给旧版本回退时读、本版不读 ⇒ 不存在可见的分叉。
    *
    * ── 与 RDB 章号的关系 ──────────────────────────────────────────────────────
-   * 紧随其后的 `flushReadProgressThenNotifyShelf()` 仍写 RDB 的**章号/时间**（`snapshotOf`），
-   * 它读的 `localBookDurChapterPos` 在 `mirrorPrefsProgress` 里已被对齐到最新坐标
-   * ⇒ 章号与精确坐标同源，不打架。
+   * 紧随其后的 `flushReadProgressThenNotifyShelf()` 写 RDB 的**章号/时间**
+   * （`stampReadProgress`：只写 durChapter* / totalChapterNum / pdfPage）。
+   * 精确坐标两列只有 `ProgressStore` 一个写者 ⇒ 两者各管各的列，互不覆盖。
    *
    * 回退：删掉 `aboutToDisappear()` 里对本方法的调用即可（无其它调用方）。
    */
