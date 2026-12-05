@@ -48,6 +48,8 @@ import { PrivacyLock } from '../common/privacy/PrivacyLock';
 import { GroupStore } from '../common/group/GroupStore';
 // 2026-12-05（书架听书配套）：阅读时长的前后台接线从阅读页提到 Ability —— 书架听书没有阅读页
 import ReadTimeRecorder from '../common/utils/ReadTimeRecorder';
+// 2026-12-05：沙箱死文件清理（每天第一次回到前台跑一次）
+import SandboxSweeper from '../common/utils/SandboxSweeper';
 
 /**
  * ── T13/D-16：避让区 / 屏幕尺寸换算改用 `UIContext` 开关 ─────────────────────
@@ -839,6 +841,10 @@ export default class EntryAbility extends UIAbility {
     // ★ 阅读时长回前台起表（2026-12-05）：此前只靠阅读页的 @Watch 接线，
     //   书架听书（无阅读页）永远不会被起表/停表。与阅读页那次调用幂等。
     ReadTimeRecorder.get().onForegroundChange(true);
+    // ★ 沙箱死文件清理（2026-12-05，用户设计：每天第一次回到前台跑一次）。
+    //   挂在这里而不是只挂冷启动：App 常驻后台、从不冷启动时也要有机会跑。
+    //   内部先判「今天是否已跑过」，没到期只读两个 Preferences 键就返回。
+    SandboxSweeper.scheduleIfDue();
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
   }
 

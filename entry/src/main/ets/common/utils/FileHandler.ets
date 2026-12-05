@@ -132,6 +132,12 @@ export class FileHandler {
    *
    * @returns true = 已入库；false = 拷贝或写库失败（未入库）
    */
+  /**
+   * 正在进行的导入数（2026-12-05）。沙箱死文件清理（`SandboxSweeper`）据此停手：
+   * 导入进行中时刚拷进沙箱的书文件还没入库，不能被当成死文件。
+   */
+  static importing: number = 0;
+
   static async CopyFile(srcUrl: string, currentIndex: number): Promise<boolean> {
     return await FileHandler.copyFileInner(srcUrl, currentIndex, null);
   }
@@ -150,6 +156,7 @@ export class FileHandler {
   private static async copyFileInner(srcUrl: string, currentIndex: number,
     onImported: ((book: Books) => void) | null): Promise<boolean> {
     let file: fs.File | null = null;
+    FileHandler.importing++;
     try {
       file = fs.openSync(srcUrl, fs.OpenMode.READ_WRITE);
       const dir: string = appCtx().filesDir
@@ -251,6 +258,7 @@ export class FileHandler {
         + ", error code: " + (e && e.code ? e.code : ''));
       return false
     } finally {
+      FileHandler.importing--;
       // ⚠️ 源句柄必须在拷贝**结束后**关闭。
       //    SDK `@ohos.file.fs.d.ts`：`openSync(path, mode?): File` / `closeSync(file: number | File): void`
       //    —— openSync 返回的 File 占用一个 fd。旧实现全程无 closeSync ⇒ 每次导入书籍泄漏 1 个 fd。
