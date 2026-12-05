@@ -37,7 +37,7 @@ import { aiVoiceOptionsFor } from './ai/AiTtsVoices';import { AI_CANCELLED_MSG }
 import { AI_TARGET_SAMPLE_RATE, parseWavPcm, shapePcmToTarget } from './PcmShape';
 import { ListenUnlock } from '../common/utils/ListenUnlock';
 import { computePausePoints, applyPauses, buildSentenceTimeline, buildLyricTimeline, lookupOrigMs,
-  SentenceMark, SpliceResult, TimeMapEntry } from './PauseSplicer';
+  SentenceMark, SpliceResult, TimeMapEntry, chunkLooksTruncated, applyEdgeFade } from './PauseSplicer';
 import { PcmPlayer, INTERRUPT_REBUILD_WHEN_STUCK } from './PcmPlayer';
 import { loadAppIconCover } from './SessionCover';
 import { PreferencesUtil } from '@pura/harmony-utils';
@@ -55,8 +55,62 @@ const DOMAIN = 0x0001;
 const TAG = 'TtsEngine';
 /** 连续失败多少段后自动暂停 */
 const FAIL_STREAK_PAUSE = 5;
-/** 单章合成块上限，防御异常大章节 */
-const MAX_CHUNKS_PER_CHAPTER = 300;
+/** 单章合成块上限，防御异常大章节。
+ *  2026-12-05：300 → 2000。旧值 300 在对白多的长章里会命中（对白/旁白各算一块，
+ *  实测 nodes=44 → chunks=66），超出的段落**不读且没有任何日志**，表现为
+ *  「这一章后一部分直接跳到下一章」。命中上限时现在会打 warn。 */
+const MAX_CHUNKS_PER_CHAPTER = 2000;
+/**
+ * ── 缓存完整性自检 + 按秒预取 + 真实余量垫片（2026-12-05，用户真机 A/B 实锤）────
+ *
+ * 根因与取证见 `EdgeTtsClient.EDGE_COMPLETE_ONLY` 注释，一句话：旧客户端把半截音频
+ * 当成功入库，缓存命中时又不留日志 ⇒「这一段每次都在同一个字跳走」，换音色才好。
+ * 修法分两层：源头不再入库半截（Edge 客户端）；存量坏缓存在**即将播放的那一刻**
+ * 自检、发现残缺就删掉原地重合成（这里）。所以不需要「每次开播清空缓存」——
+ * 那会把好缓存一起扔掉，让每次开播都重新等合成。
+ *
+ * 回退：下面各开关各改回 false 即回到改动前行为。
+ */
+/** 磁盘命中的历史缓存是否做完整性自检（`PauseSplicer.chunkLooksTruncated`） */
+const CHUNK_INTEGRITY_CHECK: boolean = true;
+/** 单块最多因残缺被修复几次（防死循环；正常 1 次） */
+const CHUNK_REPAIR_MAX: number = 2;
+/** 「既不是空块、又没有可播音频」时原地重试几次（历史上这里无日志直接跳块） */
+const CHUNK_NOAUDIO_RETRY_MAX: number = 3;
+/** 即时解码路径上的自检失败用这个消息通知 run() 原地重合成（不外显） */
+const CHUNK_REPAIR_MSG: string = 'chunk cache truncated';
+/**
+ * 按秒预取：旧的「预取 4 块」在短段落的书里只攒出约 17 秒余量
+ * （真机实测平均一块 4.3s、49% 不到 3s），而 Edge 单次延迟实测中位 3~6s、最长 27.57s
+ * ⇒ 断供在算术上必然发生。改成「已排队的后续音频 ≥ 目标秒数」才算备够。
+ * AI 引擎不适用（按字符计费，刻意只预取 `AI_PREFETCH_AHEAD` 块）。
+ * 官方功耗口径「建议预加载不超过 5 个」（bpta-network-resources）：这里只是把未来
+ * 60 秒内本来就要发的请求提前发出，总量不变；并发另有闸门 `MAX_SYNTH_IN_FLIGHT`。
+ */
+const PREFETCH_BY_SECONDS: boolean = true;
+/** 预取目标：播放点之后已排队/在途的音频时长（秒） */
+const PREFETCH_TARGET_SEC: number = 60;
+/** 单次窗口最多向后看多少块（防御估算失真） */
+const PREFETCH_MAX_CHUNKS: number = 40;
+/** 估算单块音频时长用的语速（字/秒，rate=1.0 的中文）；只用于预取窗口，不参与播放 */
+const EST_CHARS_PER_SEC: number = 4.5;
+/** 换章预取：下一章先备好前几块（旧实现固定 2 块，日志里 3 次垫片全是换章后第 3 块） */
+const NEXT_CHAPTER_HEAD_CHUNKS: number = 6;
+/**
+ * 预取并发闸门：同时在飞的合成请求数上限。电脑实测 Edge 端点约 15% 的连接在握手阶段
+ * 就被拒（`ws error code=200`），请求越多撞上的次数越多；播放点自己的合成不受此限。
+ */
+const MAX_SYNTH_IN_FLIGHT: number = 3;
+/**
+ * 缺口垫片按**真实余量**判定：sink 里还有超过 `PAD_SAFE_QUEUED_MS` 的真音频就不垫。
+ * 旧实现按「写入尾部」判断 —— 熄屏后系统把 sink 缓冲放到 7000ms，写入领先播放好几秒，
+ * 于是队列里还排着约 4 秒真音频时就开始垫（`2026-11-25-tts-repeat/live.log` 08:53:08）。
+ * 垫片切片也从固定 2 秒改成 `PAD_GAP_SLICE_MS`，数据一到最多再垫 400ms。
+ * 取不到播放位置时（返回 -1）自动退回旧的按时间判定。
+ */
+const PAD_BY_REAL_MARGIN: boolean = true;
+const PAD_SAFE_QUEUED_MS: number = 800;
+const PAD_GAP_SLICE_MS: number = 400;
 
 /**
  * ── T1-B 长时任务安全生命周期开关 ────────────────────────────────────────
@@ -846,6 +900,24 @@ interface QueueChunk {
    * 这类错位；因此用一个对象整体挂载，`null` = 未预解码（播放点自行计算）。
    */
   prepared: PreparedChunk | null;
+  /**
+   * ── 缓存完整性与重试状态（2026-12-05，见 `CHUNK_INTEGRITY_CHECK`）──────────
+   * · `fresh`：本进程内刚合成出来的结果（Edge 客户端只认完整 turn.end）⇒ 可信，不自检；
+   *   磁盘命中的历史缓存为 false ⇒ 预解码时过 `chunkLooksTruncated`。
+   * · `cacheV`：sidecar 里的完整性标记版本。新客户端写盘一律带 `v=1` ⇒ 之后哪怕从磁盘
+   *   命中也不再自检（否则「文本本身对不齐词表」的块每次重听都会被白白重合成一遍）。
+   * · `needsResynth`：自检判残缺，缓存文件已删、`cachePath` 已清 ⇒ run() 不推进 i，
+   *   下一轮原地重合成（只放行一次）。
+   * · `repairs`：本块累计修复次数（防死循环）。
+   * · `empty`：合成返回空音频（本块没有可读内容）⇒ 允许跳过。
+   * · `noAudioRetries`：既不是空块、又没有可播音频时的原地重试次数。
+   */
+  fresh: boolean;
+  cacheV: number;
+  needsResynth: boolean;
+  repairs: number;
+  empty: boolean;
+  noAudioRetries: number;
 }
 
 /**
@@ -891,6 +963,13 @@ interface SynthPointState {
   p: Promise<void> | null;
   err: Error | null;
   done: boolean;
+}
+
+/** 预取并发闸门的排队项（见 `MAX_SYNTH_IN_FLIGHT`）：有合成任务完成时按先来后到放行 */
+interface SynthWaiter {
+  chunk: QueueChunk;
+  path: string;
+  gen: number;
 }
 
 /** 当前朗读位置（ReaderKit 坐标系：spine / 块节点 / 节点内字符） */
@@ -971,6 +1050,15 @@ export class TtsEngine {
    * 生命周期：任务 settle 即删（见 `prepareChunk` 的 finally）。
    */
   private static prepInFlight: Map<string, Promise<void>> = new Map();
+  /**
+   * 预取并发闸门的排队（2026-12-05）：在飞合成达到 `MAX_SYNTH_IN_FLIGHT` 时，
+   * 多出来的预取按先后顺序排队，有任务完成再放行；`synthWaiterPaths` 只做去重
+   * （run() 每推进一块都会重扫窗口，同一块不能被重复排队）。
+   */
+  private static synthWaiters: SynthWaiter[] = [];
+  private static synthWaiterPaths: Set<string> = new Set();
+  /** 短垫片游标（在垫片切片序列里的采样偏移，循环推进，保证连续垫时音乐是连续的） */
+  private static padPos: number = 0;
   /** 跨章预取产物（唯一一份；`null` = 没有可用产物，见 `prepareNextChapter`） */
   private static nextChapterPlan: NextChapterPlan | null = null;
   /** 跨章预取是否在飞（同一章只发起一次；`nextPlanSpine` 记录在飞的是哪一章） */
@@ -2114,6 +2202,7 @@ export class TtsEngine {
       return;
     }
     const gen = ++TtsEngine.sessionGen;
+    TtsEngine.resetSynthWaiters(); // 旧会话排队中的预取不再占位（2026-12-05）
     TtsEngine.abortPlay();
     TtsEngine.setState('playing');
     TtsEngine.run(gen, spineIndex, startNode, startChar).catch((e: Error): void => {
@@ -2534,14 +2623,20 @@ export class TtsEngine {
         if (PLAY_POINT_FIRST && !skipPointSynth) {
           TtsEngine.startPointSynth(chunks[i], synthState);
         }
-        for (let k = 1; k <= prefetchAhead; k++) {
-          TtsEngine.prefetch(chunks, i + k);
-        }
-        // ── 跨章预取（2026-11-24）：本章快播完时把**下一章**备好 ───────────────────
-        // 触发点是"剩余块数 ≤ TAIL"（2 块 ≈ 10~40 秒音频）⇒ 解析/建队列/首块合成的
-        // 全部耗时都被这段音频遮住，换章时直接命中 `nextChapterPlan`，缺口≈0。
-        if (i + NEXT_CHAPTER_PREFETCH_TAIL >= chunks.length) {
-          TtsEngine.prepareNextChapter(gen, spineIndex + 1);
+        if (PREFETCH_BY_SECONDS && TtsEngine.activeEngineId() !== 'ai') {
+          // 按秒预取（2026-12-05）：备够 PREFETCH_TARGET_SEC 的后续音频，本章不够就接到下一章。
+          // 旧的「固定 N 块」在短段落的书里只攒出约 17 秒，见 PREFETCH_BY_SECONDS 注释。
+          TtsEngine.prefetchWindow(chunks, i, spineIndex);
+        } else {
+          for (let k = 1; k <= prefetchAhead; k++) {
+            TtsEngine.prefetch(chunks, i + k);
+          }
+          // ── 跨章预取（2026-11-24）：本章快播完时把**下一章**备好 ───────────────────
+          // 触发点是"剩余块数 ≤ TAIL"（2 块 ≈ 10~40 秒音频）⇒ 解析/建队列/首块合成的
+          // 全部耗时都被这段音频遮住，换章时直接命中 `nextChapterPlan`，缺口≈0。
+          if (i + NEXT_CHAPTER_PREFETCH_TAIL >= chunks.length) {
+            TtsEngine.prepareNextChapter(gen, spineIndex + 1);
+          }
         }
         // ── 预解码（2026-10-12，治「块间咔哒声」）────────────────────────────
         // 上面 `prefetch` 只保证"网络产物已落盘"，播放点仍需 ~150ms 做
@@ -2719,6 +2814,31 @@ export class TtsEngine {
         }
         const chunk = chunks[i];
         if (chunk.cachePath.length === 0 || !TtsEngine.fileExists(chunk.cachePath)) {
+          if (chunk.needsResynth) {
+            // 缓存自检判残缺（2026-12-05）：文件已删，这里**不推进 i**，
+            // 下一轮 ensureSynth 会按缓存未命中原地重合成。只放行一次，防死循环。
+            chunk.needsResynth = false;
+            continue;
+          }
+          if (chunk.empty) {
+            // 合成返回空音频（本块没有可读内容）：允许跳过，但留痕
+            hilog.info(DOMAIN, TAG, 'skip empty chunk idx=%{public}d', i);
+            i++;
+            continue;
+          }
+          if (chunk.noAudioRetries < CHUNK_NOAUDIO_RETRY_MAX) {
+            // 既不是空块、又没有可播音频（旧实现在这里**无日志直接 i++** —— 丢内容不留痕，
+            // 例如排队的预取最终失败时 ensureSynth 会「正常返回但没设 cachePath」）：
+            // 改为原地重试，下一轮 ensureSynth 若真失败会走上面既有的重试 / 垫片分流。
+            chunk.noAudioRetries++;
+            hilog.warn(DOMAIN, TAG,
+              'chunk without audio idx=%{public}d (attempt %{public}d) -> re-synth: %{public}s',
+              i, chunk.noAudioRetries, chunk.text.substring(0, 24));
+            continue;
+          }
+          hilog.error(DOMAIN, TAG, 'chunk without audio after %{public}d attempts -> skip idx=%{public}d text=%{public}s',
+            CHUNK_NOAUDIO_RETRY_MAX, i, chunk.text.substring(0, 24));
+          TtsEngine.cb?.onToast('一段没有合成出音频，已跳过');
           i++;
           continue;
         }
@@ -2729,13 +2849,22 @@ export class TtsEngine {
         //    提前到这里做**不增加总耗时**，而且能让 playChunk 走同一条快路径
         //    （避免"这次没预解码、下次又预解码"的两套时序）。
         // ⚠️ 必须 await：它是纯计算（无网络），await 只是让下面 playChunk 命中产物。
+        // 磁盘命中的历史缓存会在这里顺带过完整性自检；判残缺时文件已删、cachePath 已清，
+        // 交给循环顶部「没有可播音频」的分支原地重合成（不推进 i）。
         await TtsEngine.prepareChunk(chunk);
+        if (chunk.cachePath.length === 0) {
+          continue;
+        }
         // 3. 解码 + 停顿拼接 + PCM 播放（completed 或被打断时 resolve）
         try {
           await TtsEngine.playChunk(chunk, i, chunks.length);
         } catch (e) {
-          hilog.error(DOMAIN, TAG, 'playChunk err: %{public}s',
-            e instanceof Error ? e.message : String(e));
+          const perr: string = e instanceof Error ? e.message : String(e);
+          if (perr === CHUNK_REPAIR_MSG) {
+            // 即时解码路径上的残缺自检（预解码没来得及做）：同上，原地重合成
+            continue;
+          }
+          hilog.error(DOMAIN, TAG, 'playChunk err: %{public}s', perr);
           TtsEngine.cb?.onToast('一段播放失败，已跳过');
           i++;
           continue;
@@ -2818,10 +2947,21 @@ export class TtsEngine {
             ch: 1,
             emotion: '',
             voiceDirect: '',
-            prepared: null
+            prepared: null,
+            fresh: false,
+            cacheV: 0,
+            needsResynth: false,
+            repairs: 0,
+            empty: false,
+            noAudioRetries: 0
           };          chunks.push(chunk);
         }
       }
+    }
+    if (chunks.length >= MAX_CHUNKS_PER_CHAPTER) {
+      // 2026-12-05：上限从 300 提到 2000 后正常章节到不了这里；真到了必须留痕
+      hilog.warn(DOMAIN, TAG, 'chapter too large: chunks capped at %{public}d (nodes=%{public}d)',
+        chunks.length, nodes.length);
     }
     // 取证日志：过滤生效时把"掩码掉多少字"打出来（真机核对用）
     if (maskedChars > 0) {
@@ -3277,8 +3417,13 @@ export class TtsEngine {
       return;
     }
     if (chunk.cachePath !== path) {
-      // 磁盘文件保留（对旧映射仍是有效缓存），只是本块不再引用它
+      // 磁盘文件保留（对旧映射仍是有效缓存），只是本块不再引用它。
+      // 内存里的旧词表一并作废：它是按旧映射（旧音色/语速）合成的，留着会让
+      // loadWordsSidecar 提前返回，自检也会拿错词表去比。
       chunk.cachePath = '';
+      chunk.words = [];
+      chunk.fresh = false;
+      chunk.cacheV = 0;
     }
     if (chunk.cachePath.length > 0 && chunk.words.length > 0
       && TtsEngine.fileExists(chunk.cachePath)) {
@@ -3287,6 +3432,11 @@ export class TtsEngine {
     // 缓存命中要求 mp3 + 词表 sidecar 双文件（词表是停顿拼接/句级显示的原料）
     if (TtsEngine.fileExists(path) && TtsEngine.fileExists(path + '.json')) {
       chunk.cachePath = path;
+      // 磁盘命中 = 可能是历史缓存（含旧客户端入库的半截音频）⇒ 标「未验证」，
+      // 预解码时过 chunkLooksTruncated 自检（见 CHUNK_INTEGRITY_CHECK）；
+      // sidecar 若带完整性标记 v=1，loadWordsSidecar 会把 cacheV 置 1，自检自动跳过
+      chunk.fresh = false;
+      chunk.cacheV = 0;
       return;
     }
     const running = TtsEngine.synthInFlight.get(path);
@@ -3294,6 +3444,7 @@ export class TtsEngine {
       const r = await running;
       if (r === 1) {
         chunk.cachePath = path;
+        chunk.fresh = true; // 同一进程内刚合成出来的结果（新客户端只认完整 turn.end）
       }
       return;
     }
@@ -3303,9 +3454,11 @@ export class TtsEngine {
       const r = await task;
       if (r === 1) {
         chunk.cachePath = path;
+        chunk.fresh = true;
       }
     } finally {
       TtsEngine.synthInFlight.delete(path);
+      TtsEngine.pumpSynthWaiters();
     }
   }
 
@@ -3372,6 +3525,7 @@ export class TtsEngine {
         }
         if (audioData.byteLength === 0) {
           // 空块（无可读内容）视为成功，cachePath 留空即跳过
+          chunk.empty = true;
           return 0;
         }
         const f = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
@@ -3379,6 +3533,10 @@ export class TtsEngine {
         fs.closeSync(f.fd);
         // 词表 + fmt/rate/ch 随音频落盘（跨会话恢复停顿拼接/句级显示/音频规格所需）
         TtsEngine.writeWordsSidecar(path, chunk.words, chunk.fmt, chunk.rate, chunk.ch);
+        // 本进程内新鲜合成（Edge 侧只认完整 turn.end）⇒ 可信，预解码时不再做缓存自检
+        chunk.fresh = true;
+        chunk.cacheV = 1;
+        chunk.empty = false;
         return 1;
       } catch (e) {
         lastErr = e instanceof Error ? e : new Error(String(e));
@@ -3420,7 +3578,8 @@ export class TtsEngine {
         json += ',"fmt":"' + f2 + '","rate":' + Math.max(0, Math.floor(rate))
           + ',"ch":' + (ch < 1 ? 1 : Math.floor(ch));
       }
-      json += '}';
+      // 完整性标记（2026-12-05）：新客户端写盘一律带 v=1，之后从磁盘命中也不再做残缺自检
+      json += ',"v":1}';
       const f = fs.openSync(path + '.json', fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
       fs.writeSync(f.fd, json);
       fs.closeSync(f.fd);
@@ -3446,6 +3605,11 @@ export class TtsEngine {
       fs.closeSync(f.fd);
       const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
       const root = JSON.parse(text) as Record<string, Object>;
+      // ── 完整性标记（2026-12-05）：v=1 = 新客户端写入，预解码时跳过残缺自检 ──────────
+      const vRaw = root['v'];
+      if (typeof vRaw === 'number') {
+        chunk.cacheV = vRaw;
+      }
       // ── AI 音频规格（老文件没有这三项 ⇒ fmt 保持 '' ⇒ playChunk 走老分支）──────
       // 必须在下面的 `Array.isArray(rawArr)` 提前 return **之前**读取，
       // 因为 AI 产物的 sidecar 里 words 是空数组，但没有 fmt 就没有归一化。
@@ -3506,6 +3670,22 @@ export class TtsEngine {
       || TtsEngine.synthInFlight.has(path)) {
       return;
     }
+    // 并发闸门（2026-12-05，见 MAX_SYNTH_IN_FLIGHT）：在飞的已满 ⇒ 排队，有任务完成再放行。
+    // 播放点自己的合成（ensureSynth 的 owner 路径）不经过这里，永远可以直接发起。
+    if (MAX_SYNTH_IN_FLIGHT > 0 && TtsEngine.activeEngineId() !== 'ai'
+      && TtsEngine.synthInFlight.size >= MAX_SYNTH_IN_FLIGHT) {
+      if (!TtsEngine.synthWaiterPaths.has(path)) {
+        const w: SynthWaiter = { chunk: c, path: path, gen: TtsEngine.sessionGen };
+        TtsEngine.synthWaiterPaths.add(path);
+        TtsEngine.synthWaiters.push(w);
+      }
+      return;
+    }
+    TtsEngine.startPrefetch(c, path);
+  }
+
+  /** 真正发起一次预取合成（`prefetch()` 通过并发闸门后调用） */
+  private static startPrefetch(c: QueueChunk, path: string): void {
     const task = TtsEngine.doSynth(c, path, false).then((r: number): number => {
       if (r === 1) {
         c.cachePath = path;
@@ -3533,7 +3713,78 @@ export class TtsEngine {
     TtsEngine.synthInFlight.set(path, task);
     task.finally((): void => {
       TtsEngine.synthInFlight.delete(path);
+      TtsEngine.pumpSynthWaiters();
     });
+  }
+
+  /**
+   * 放行排队的预取：有合成任务完成时调用，直到在飞数重新达到闸门或队列排空。
+   * 跳过三类：会话已换（停止 / 跳章后的旧请求）、已经被别人合成出来的、播放点正在合成的。
+   */
+  private static pumpSynthWaiters(): void {
+    while (TtsEngine.synthWaiters.length > 0 && TtsEngine.synthInFlight.size < MAX_SYNTH_IN_FLIGHT) {
+      const w: SynthWaiter | undefined = TtsEngine.synthWaiters.shift();
+      if (w === undefined) {
+        return;
+      }
+      TtsEngine.synthWaiterPaths.delete(w.path);
+      if (w.gen !== TtsEngine.sessionGen) {
+        continue;
+      }
+      const c: QueueChunk = w.chunk;
+      if (c.cachePath.length > 0 || TtsEngine.synthInFlight.has(w.path)
+        || (TtsEngine.fileExists(w.path) && TtsEngine.fileExists(w.path + '.json'))) {
+        // 已被别人合成出来 / 播放点正在合成 / 磁盘已有完整缓存：等播放点按磁盘命中加载即可
+        continue;
+      }
+      TtsEngine.startPrefetch(c, w.path);
+    }
+  }
+
+  /** 会话切换（停止 / 跳章）时清空排队：旧会话的预取不再占位，同一路径也能被新会话重新排队 */
+  private static resetSynthWaiters(): void {
+    TtsEngine.synthWaiters = [];
+    TtsEngine.synthWaiterPaths = new Set();
+  }
+
+  /** 单块音频时长估算（秒）：已预解码用真实值，否则按语速估 —— 只用于预取窗口 */
+  private static estimateSec(c: QueueChunk): number {
+    const p: PreparedChunk | null = c.prepared;
+    if (p !== null && p.sampleRate > 0) {
+      return p.pcm.length / p.sampleRate;
+    }
+    const rate: number = TtsEngine.prefs !== null && TtsEngine.prefs.rate > 0 ? TtsEngine.prefs.rate : 1;
+    return c.text.length / (EST_CHARS_PER_SEC * rate);
+  }
+
+  /**
+   * 按秒预取窗口（2026-12-05，见 `PREFETCH_BY_SECONDS`）：从第 i 块的下一块往后，
+   * 一直预取到「排队的后续音频 ≥ PREFETCH_TARGET_SEC」为止；本章余量不够就把
+   * 下一章接进同一个窗口（先用 `prepareNextChapter` 建好队列，再预取它的前几块）。
+   * 所以换章不再有「只备 2 块」的薄弱点 —— 那正是日志里 3 次垫片全部出现的位置。
+   */
+  private static prefetchWindow(chunks: QueueChunk[], i: number, spine: number): void {
+    let aheadSec: number = 0;
+    let k: number = i + 1;
+    while (k < chunks.length && aheadSec < PREFETCH_TARGET_SEC && k - i <= PREFETCH_MAX_CHUNKS) {
+      aheadSec += TtsEngine.estimateSec(chunks[k]);
+      TtsEngine.prefetch(chunks, k);
+      k++;
+    }
+    if (aheadSec >= PREFETCH_TARGET_SEC) {
+      return;
+    }
+    const plan: NextChapterPlan | null = TtsEngine.nextChapterPlan;
+    if (plan !== null && plan.spine === spine + 1) {
+      let q: number = 0;
+      while (q < plan.chunks.length && aheadSec < PREFETCH_TARGET_SEC && q < PREFETCH_MAX_CHUNKS) {
+        aheadSec += TtsEngine.estimateSec(plan.chunks[q]);
+        TtsEngine.prefetch(plan.chunks, q);
+        q++;
+      }
+    } else {
+      TtsEngine.prepareNextChapter(TtsEngine.sessionGen, spine + 1);
+    }
   }
 
   // ---------- 换章不再断流：跨章预取 / 播放点优先 / 缺口垫片（2026-11-24）----------
@@ -3621,8 +3872,10 @@ export class TtsEngine {
     }
     // 垫片首次构建约 2s ⇒ 先预热，让构建与等待并行（否则等于"等构建"）
     TtsEngine.prewarmPad();
-    const t0: number = Date.now();
+    // 2026-12-05 起 t0 可变：队列里还有真音频时不消耗 GAP_PAD_MAX_MS 的预算
+    let t0: number = Date.now();
     let padded: boolean = false;
+    let lastQueued: number = -1;
     while (!st.done && TtsEngine.alive(gen) && !TtsEngine.isPaused()
       && TtsEngine.segTarget < 0) {
       const waited: number = Date.now() - t0;
@@ -3631,6 +3884,17 @@ export class TtsEngine {
       }
       if (waited < GAP_PAD_START_MS) {
         await TtsEngine.sleep(40);
+        continue;
+      }
+      // ── 真实余量（2026-12-05）：sink 里还有足够的真音频 ⇒ 根本不是缺口，不垫 ──────
+      // 旧实现只看「播放点在等」：熄屏后 sink 缓冲 7000ms，写入领先播放好几秒，
+      // 真机实测决定垫片时队列里还排着约 4 秒真音频（`2026-11-25-tts-repeat` 08:53:08），
+      // 结果白白插了 4 秒垫音。取不到播放位置（-1）时退回旧的按时间判定。
+      const queued: number = TtsEngine.player !== null ? TtsEngine.player.queuedMs() : -1;
+      if (PAD_BY_REAL_MARGIN && queued >= 0 && queued > PAD_SAFE_QUEUED_MS) {
+        lastQueued = queued;
+        t0 = Date.now() - GAP_PAD_START_MS; // 等队列消化期间不消耗垫片预算
+        await TtsEngine.sleep(60);
         continue;
       }
       // ⚠️ 关键细节：**先确保垫片就绪，再决定要不要垫**。
@@ -3643,12 +3907,17 @@ export class TtsEngine {
       if (!padded) {
         padded = true;
         hilog.warn(DOMAIN, TAG,
-          'gap pad start: chunk not ready after %{public}d ms (spine=%{public}d)',
-          waited, TtsEngine.chapterIndex);
+          'gap pad start: chunk not ready after %{public}d ms (spine=%{public}d, queued=%{public}d ms)',
+          waited, TtsEngine.chapterIndex, queued >= 0 ? queued : lastQueued);
       }
       // 护栏：垫片路径属"救火"，任何异常都不许打断朗读协程（垫不上就交给原有失败逻辑）
       try {
-        await TtsEngine.playSilenceChunk();
+        if (PAD_BY_REAL_MARGIN) {
+          // 短切片：数据一到最多再垫 400ms（旧的固定 2 秒一片，到了也停不下来）
+          await TtsEngine.playPadSlice(PAD_GAP_SLICE_MS);
+        } else {
+          await TtsEngine.playSilenceChunk();
+        }
       } catch (e) {
         hilog.warn(DOMAIN, TAG, 'gap pad play err: %{public}s',
           e instanceof Error ? e.message : String(e));
@@ -3716,9 +3985,13 @@ export class TtsEngine {
       hilog.info(DOMAIN, TAG,
         'next chapter prefetched: spine=%{public}d nodes=%{public}d chunks=%{public}d',
         spine, nodes.length, chunks.length);
-      // 首块是换章时"立刻要播"的那一块；次块用来抵消首块偏短/被拆分的抖动
-      TtsEngine.prefetch(chunks, 0);
-      TtsEngine.prefetch(chunks, 1);
+      // 首块是换章时"立刻要播"的那一块；按秒预取时多备几块，抵消章首短段落多的抖动
+      //（旧实现固定 2 块：真机日志里 3 次垫片全部出现在换章后的第 3 块）
+      const head: number = Math.min(chunks.length,
+        PREFETCH_BY_SECONDS && TtsEngine.activeEngineId() !== 'ai' ? NEXT_CHAPTER_HEAD_CHUNKS : 2);
+      for (let q = 0; q < head; q++) {
+        TtsEngine.prefetch(chunks, q);
+      }
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'next chapter prefetch fail spine=%{public}d: %{public}s',
         spine, e instanceof Error ? e.message : String(e));
@@ -3804,6 +4077,57 @@ export class TtsEngine {
     }
   }
 
+  /**
+   * 磁盘命中的历史缓存是否完整（2026-12-05，见 `CHUNK_INTEGRITY_CHECK`）。
+   * 只查「不是本进程刚合成的」块：新合成由 `EdgeTtsClient.EDGE_COMPLETE_ONLY` 保证完整。
+   * 残缺 ⇒ 删掉 mp3 + sidecar、作废本块的 `cachePath`，并置 `needsResynth` 让播放点原地重合成。
+   *
+   * @returns true = 这块音频可以继续用；false = 已判残缺并清场
+   */
+  private static chunkIntegrityOk(chunk: QueueChunk, decoded: PcmDecodeResult): boolean {
+    if (!CHUNK_INTEGRITY_CHECK || chunk.fresh || chunk.cacheV >= 1
+      || chunk.repairs >= CHUNK_REPAIR_MAX
+      || chunk.words.length === 0 || decoded.sampleRate <= 0) {
+      return true;
+    }
+    const channels: number = decoded.channels > 0 ? decoded.channels : 1;
+    const rawPcmMs: number = decoded.pcm.byteLength / 2 / channels / decoded.sampleRate * 1000;
+    if (!chunkLooksTruncated(chunk.text, chunk.words, rawPcmMs)) {
+      return true;
+    }
+    hilog.warn(DOMAIN, TAG,
+      'chunk-truncated(cache): raw=%{public}dms words=%{public}d text[0..24]=%{public}s -> drop cache, re-synth',
+      Math.round(rawPcmMs), chunk.words.length, chunk.text.substring(0, 24));
+    TtsEngine.dropCachedChunk(chunk);
+    return false;
+  }
+
+  /** 删除一块残缺缓存并作废本块对它的引用（见 {@link TtsEngine.chunkIntegrityOk}） */
+  private static dropCachedChunk(chunk: QueueChunk): void {
+    chunk.repairs++;
+    if (chunk.cachePath.length > 0) {
+      try {
+        fs.unlinkSync(chunk.cachePath);
+      } catch (e) {
+        // 文件已不存在：无妨
+      }
+      const side: string = chunk.cachePath + '.json';
+      if (TtsEngine.fileExists(side)) {
+        try {
+          fs.unlinkSync(side);
+        } catch (e) {
+          // 同上
+        }
+      }
+    }
+    chunk.cachePath = '';
+    chunk.prepared = null;
+    chunk.words = [];
+    chunk.fresh = false;
+    chunk.cacheV = 0;
+    chunk.needsResynth = true;
+  }
+
   /** `prepareChunk` 的实际工作体（外层负责幂等、去重与异常兜底） */
   private static async doPrepareChunk(chunk: QueueChunk): Promise<void> {
     const prefs = TtsEngine.prefs;
@@ -3833,10 +4157,13 @@ export class TtsEngine {
         return;
       }
       const pcm = new Int16Array(decoded.pcm);
+      if (!TtsEngine.chunkIntegrityOk(chunk, decoded)) {
+        return; // 磁盘命中的历史缓存被判残缺：文件已删，播放点会原地重合成
+      }
       const points = computePausePoints(chunk.text, chunk.words);
       const spliced = applyPauses(pcm, decoded.sampleRate, points,
         prefs.pauseSentenceMs, prefs.pauseCommaMs, prefs.rate, prefs.volume);
-      // ⚠️ 必须传**拼接后**总时长：无词级时间戳时（本地/AI）时间线靠它按字符占比
+        // ⚠️ 必须传**拼接后**总时长：无词级时间戳时（本地/AI）时间线靠它按字符占比
       //    估算每句起点。传 0 = 旧行为（全句零时刻 ⇒ 高亮/歌词总钉在末句）。
       //    依据与根因链见 `PauseSplicer.buildSentenceTimeline` 上方那段注释。
       const chunkMs: number = spliced.sampleRate > 0
@@ -4021,6 +4348,10 @@ export class TtsEngine {
         return;
       }
       const pcm = new Int16Array(decoded.pcm);
+      if (!TtsEngine.chunkIntegrityOk(chunk, decoded)) {
+        // 即时解码路径上的残缺自检：抛内部消息，run() 收到后原地重合成（不弹「已跳过」）
+        throw new Error(CHUNK_REPAIR_MSG);
+      }
       // 停顿点 + 拼接（语速缩放 + 音量）
       const points = computePausePoints(chunk.text, chunk.words);
       spliced = applyPauses(pcm, decoded.sampleRate, points,
@@ -4182,6 +4513,54 @@ export class TtsEngine {
     } catch (e) {
       // 渲染器异常不外抛（否则会打断整个 run 协程）：垫不上就由外层下一轮再试
       hilog.warn(DOMAIN, TAG, 'silence play err: %{public}s',
+        e instanceof Error ? e.message : String(e));
+    } finally {
+      TtsEngine.playingMidFile = false;
+    }
+  }
+
+  /**
+   * 缺口垫片的短切片播放（2026-12-05，见 `PAD_GAP_SLICE_MS`）：从垫片素材里顺序取
+   * `sliceMs` 的音频播出，`padPos` 循环推进 ⇒ 连续垫时音乐仍是连续的。
+   * 与 `playSilenceChunk`（断网保活用的固定 2 秒片）分开：那个场景本来就要垫很久。
+   * 每片首尾加极短淡入淡出（同 `applyEdgeFade`）：数据到达、垫音停下时不「哒」一声。
+   */
+  private static async playPadSlice(sliceMs: number): Promise<void> {
+    const player = TtsEngine.player;
+    if (player === null) {
+      return;
+    }
+    const slices = await TtsEngine.ensurePadSlices();
+    if (slices.length === 0) {
+      return;
+    }
+    const sliceN: number = slices[0].length;
+    if (sliceN <= 0) {
+      return;
+    }
+    let remain: number = Math.round(SILENCE_SAMPLE_RATE * sliceMs / 1000);
+    TtsEngine.playingMidFile = true;
+    try {
+      while (remain > 0 && TtsEngine.player !== null) {
+        const idx: number = Math.floor(TtsEngine.padPos / sliceN) % slices.length;
+        const off: number = TtsEngine.padPos % sliceN;
+        const full: Int16Array = slices[idx];
+        const n: number = Math.min(remain, full.length - off);
+        if (n <= 0) {
+          // 最后一片比 sliceN 短、游标落在了它的尾巴之外：回到开头
+          TtsEngine.padPos = 0;
+          continue;
+        }
+        const part: Int16Array = full.slice(off, off + n);
+        applyEdgeFade(part, SILENCE_SAMPLE_RATE);
+        await player.play(part, SILENCE_SAMPLE_RATE, (_ms: number): void => {
+        });
+        TtsEngine.padPos = (TtsEngine.padPos + n) % (sliceN * slices.length);
+        remain -= n;
+      }
+    } catch (e) {
+      // 渲染器异常不外抛（否则会打断整个 run 协程）：垫不上就交给原有失败逻辑
+      hilog.warn(DOMAIN, TAG, 'pad slice play err: %{public}s',
         e instanceof Error ? e.message : String(e));
     } finally {
       TtsEngine.playingMidFile = false;
@@ -4459,6 +4838,8 @@ export class TtsEngine {
   private static stopInternal(reason: string): void {
     TtsEngine.sessionGen++;
     TtsEngine.state = 'stopped';
+    // 会话结束：排队中的预取一并作废（2026-12-05；在飞的任务靠重试上限与超时自行结束）
+    TtsEngine.resetSynthWaiters();
     // 会话结束：跨章预取产物作废（在飞的靠 `alive(gen)` 自行退出）
     TtsEngine.clearNextChapterPlan();
     // AI 在飞合成作废（2026-10-09，见 aiCancels 注释）

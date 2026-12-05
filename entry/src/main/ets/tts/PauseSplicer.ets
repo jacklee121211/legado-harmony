@@ -54,6 +54,14 @@ const PAUSE_DURATION_CAP_MS: number = 10000;
 const INNER_FADE_SEC: number = 0.002;
 /** 「本块已到结尾、后面没有下一个词」的哨兵时刻（ms），取一个必然大于任何真实音频的值 */
 const PAST_END_SENTINEL_MS: number = 1e9;
+/**
+ * 缓存自检容差（2026-12-05）：原始音频比「最后一个词的结束时刻」短这么多毫秒以上，
+ * 才判残缺（见 {@link chunkLooksTruncated}）。Edge 完整音频的尾部静音实测不小于
+ * 0.58s（电脑探针 27 例：最小 0.58s、典型 0.86s），所以正常块不会误判。
+ */
+const TRUNCATED_TAIL_TOL_MS: number = 250;
+/** 可读字符（与 `EdgeTtsClient.hasSpeakableText` 同一字符类） */
+const SPEAKABLE_CHAR: RegExp = /[\u3400-\u9fff\u3040-\u30ffA-Za-z0-9]/;
 
 /**
  * ── 块边界淡入淡出（2026-10-11 新增，治「块间咔哒声」）──────────────────────
@@ -719,4 +727,52 @@ function pushSentenceMark(marks: SentenceMark[], text: string, start: number, en
     charStart: start
   };
   marks.push(mark);
+}
+
+/**
+ * ── 块完整性判定（2026-12-05，缓存自检用）────────────────────────────────────
+ * 只对**磁盘命中的历史缓存**调用；本进程内新合成的结果由 `EdgeTtsClient`
+ * 的 `EDGE_COMPLETE_ONLY` 保证收到完整 `turn.end`，不需要再查。
+ *
+ * 判据两条，任一成立即「残缺」：
+ *  ① 音频时长没覆盖到最后一个词的结束时刻 —— 词表完整、音频半截。
+ *     短块的典型形态：元数据全部先到，音频随后成串到达，断在串中间。
+ *   ② 最后一个对齐上的词之后，原文还有可读字符 —— 词表与音频一起被截。
+ *     长块的典型形态：元数据与音频交错下发。
+ *
+ * 由来：旧客户端把超时 / 断连时的半截音频当成功写进了缓存，而缓存命中时不留日志，
+ * 表现就是「这一段每次都在同一个字跳到下一段」。无词级时间戳（本地 / AI 引擎）
+ * 时无法判定，按可信处理。
+ *
+ * @param rawPcmMs 解码后、**拼接前**的原始音频时长（ms）
+ */
+export function chunkLooksTruncated(text: string, words: WordSpan[], rawPcmMs: number): boolean {
+  if (words.length === 0 || text.length === 0) {
+    return false;
+  }
+  const aligned: AlignedWord[] = alignWords(text, words);
+  if (aligned.length === 0) {
+    return false;
+  }
+  let lastEnd: number = 0;
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].endMs > lastEnd) {
+      lastEnd = words[i].endMs;
+    }
+  }
+  if (rawPcmMs + TRUNCATED_TAIL_TOL_MS < lastEnd) {
+    return true;
+  }
+  let coverEnd: number = 0;
+  for (let i = 0; i < aligned.length; i++) {
+    if (aligned[i].charEnd > coverEnd) {
+      coverEnd = aligned[i].charEnd;
+    }
+  }
+  for (let i = coverEnd; i < text.length; i++) {
+    if (SPEAKABLE_CHAR.test(text.charAt(i))) {
+      return true;
+    }
+  }
+  return false;
 }

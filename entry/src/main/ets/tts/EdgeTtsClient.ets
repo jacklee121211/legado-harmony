@@ -74,7 +74,46 @@ const EDGE_HOST_FORCE_LEGACY: boolean = false;
 /** 本进程内的 host 选择（null = 尚未确定；确定后不再每块重试探测） */
 let hostChoice: number = 0; // 0=未定 1=新host 2=旧host
 const CONNECT_TIMEOUT_MS = 15000;
-const TURN_TIMEOUT_MS = 30000;
+/** 旧的固定 30 秒总超时 —— 仅 `EDGE_COMPLETE_ONLY=false` 的回退路径沿用 */
+const TURN_TIMEOUT_MS_LEGACY: number = 30000;
+/**
+ * ── 完整性铁律（2026-12-05，用户真机 A/B 实锤）──────────────────────────────
+ * **true = 只有收到 `turn.end` 的结果才算成功。** 超时 / 连接被关 / 链路报错时
+ * 已收到的半截音频一律**丢弃**（抛错，由 `TtsEngine.doSynth` 重试），绝不交给上层。
+ * `false` = 旧行为（逐字保留）：`finish()` 只要 `mp3Len > 0` 就按成功返回。
+ *
+ * 为什么必须改：用户实测某一段「每次都在同一个字跳到下一段」，点「从此处听书」
+ * 仍在同一处跳；**换个音色就不跳、换回原音色又跳**。缓存键含音色
+ * （`TtsEngine.cachePathFor`），换音色 = 强制重合成 ⇒ 那一段在磁盘缓存里的音频
+ * 本身就是残缺的。残缺来源就是这里旧的「有多少算多少」；而 `TtsEngine.ensureSynth`
+ * 命中磁盘缓存时直接复用、不打日志 ⇒ 一次偶发的超时/断连被**永久固化**，
+ * 缓存越大积得越多（「经年累月的缓存」）。
+ *
+ * 排除过程（同轮取证，说明为什么只改这里）：
+ *  · 真实 Edge 词表 × 本工程拼接算法，27 种文本 0 词错位 / 0 语音被吃；
+ *  · 三份真机日志 364 次原生解码全部完整（PCM÷喂入 ≈ 8.0）；
+ *  · 352 块逐块核对写入次数全部写满。
+ * ⇒ **完整合成出来的音频一定会被完整读完**，残缺只可能在入库这一刻产生。
+ *
+ * 超时为什么随文本长度走（旧的一刀切 30 秒）：Edge 是**服务端先合成、再下发**，
+ * 等待时长与字数近似线性 —— 电脑实测 50 字 2.9s / 400 字 11.5s；手机熄屏实测单次
+ * 最长 27.57s（`_dsh_shots/2026-11-24-tts-verify/round2_live.log` 00:12:55，只有 5KB
+ * 音频）；且一个 128KB 块的 229 次收包全落在同一个 0.5s 窗口内
+ * （`2026-11-25-tts-repeat/live.log` 08:53:11）。固定 30 秒既会把「合法的慢」误判成
+ * 失败，又正好可能把长块切在中段。
+ *
+ * 回退：`EDGE_COMPLETE_ONLY = false` ⇒ 成功判定、超时取值、日志口径全部回到旧行为。
+ */
+const EDGE_COMPLETE_ONLY: boolean = true;
+/** 新路径：单次合成总时长上限 = 基础 + 每字 × 字数，再封顶 */
+const TURN_BASE_MS: number = 45000;
+const TURN_PER_CHAR_MS: number = 100;
+const TURN_CAP_MAX_MS: number = 120000;
+/**
+ * 连接被关 / 链路报错后的宽限期：已有音频时先不 `off('message')`，等这一小会儿，
+ * 让线路上已到的尾帧与 `turn.end` 先落地，再决定成功还是丢弃。
+ */
+const CLOSE_GRACE_MS: number = 400;
 
 /**
  * ── [TODO-EDGE-PARAMS] 协议常量「可更新化」改造（**暂不实施**，2026-10-08 记录）──────
@@ -386,9 +425,15 @@ async function synthViaHost(text: string, voice: string, rate: number,
    *   排查"听书偶尔少一段/卡一下"时会被彻底误导 —— 这是本次排查
    *   「几秒垫片/静音」时唯一可信的锚点，必须先把它变成可区分的。
    *
-   * ⚠️ 只改日志，不改任何行为：成功/失败判定、返回值、音频内容全部不变。
+   * ⚠️ 2026-12-02 那一版只改日志不改行为；**2026-12-05 起行为也改了**：
+   *    `EDGE_COMPLETE_ONLY=true` 时未收到 `turn.end` 的半截音频一律丢弃重试，
+   *    不再走成功分支（根因与取证见 `EDGE_COMPLETE_ONLY` 注释）。
    */
   let timedOut = false;
+  /** 只有收到 `Path:turn.end` 才置位 —— `EDGE_COMPLETE_ONLY` 下它是「成功」的唯一凭据 */
+  let turnCompleted = false;
+  /** 延迟收尾定时器（连接被关 / 报错后的宽限期），-1 = 无 */
+  let closeGraceTimer: number = -1;
 
   return new Promise<SynthResult>((resolve: (r: SynthResult) => void,
     reject: (e: Error) => void) => {
@@ -397,6 +442,10 @@ async function synthViaHost(text: string, voice: string, rate: number,
         return;
       }
       turnEnded = true;
+      if (closeGraceTimer !== -1) {
+        clearTimeout(closeGraceTimer);
+        closeGraceTimer = -1;
+      }
       try {
         ws.off('message');
         ws.off('open');
@@ -413,7 +462,9 @@ async function synthViaHost(text: string, voice: string, rate: number,
       } catch (e) {
         // 忽略
       }
-      if (mp3Len > 0) {
+      // 成功的唯一凭据 = 收到 turn.end。回退路径（EDGE_COMPLETE_ONLY=false）沿用旧的「有音频就算」
+      const ok: boolean = mp3Len > 0 && (turnCompleted || !EDGE_COMPLETE_ONLY);
+      if (ok) {
         const mp3 = new ArrayBuffer(mp3Len);
         const view = new Uint8Array(mp3);
         let off = 0;
@@ -422,32 +473,56 @@ async function synthViaHost(text: string, voice: string, rate: number,
           off += mp3Parts[i].length;
         }
         const result: SynthResult = { mp3: mp3, words: words };
-        // ⚠️ 2026-12-02：区分"正常收尾"与"超时截断"。
-        //   两者都走成功分支（行为不变），但日志必须可区分 —— 否则排查时
-        //   会把"被截断的块"当成正常块（见 `timedOut` 字段注释）。
-        if (timedOut) {
-          hilog.warn(DOMAIN, TAG,
-            'synth partial(timeout) mp3=%{public}dB words=%{public}d — 块尾可能被截断',
-            mp3Len, words.length);
+        if (!turnCompleted) {
+          // 只有回退路径（EDGE_COMPLETE_ONLY=false）会走到这里：保留 2026-12-02 的诊断口径 ——
+          // 超时截断打 `synth partial(timeout)`，连接被关 / 报错但已有音频的仍打 `synth ok`
+          if (timedOut) {
+            hilog.warn(DOMAIN, TAG,
+              'synth partial(timeout) mp3=%{public}dB words=%{public}d — 块尾可能被截断',
+              mp3Len, words.length);
+          } else {
+            hilog.info(DOMAIN, TAG, 'synth ok mp3=%{public}dB words=%{public}d',
+              mp3Len, words.length);
+          }
         } else {
           hilog.info(DOMAIN, TAG, 'synth ok mp3=%{public}dB words=%{public}d',
             mp3Len, words.length);
         }
         resolve(result);
       } else {
-        const reason = errMsg.length > 0
+        let reason: string = errMsg.length > 0
           ? errMsg
           : (lastResponse.length > 0 ? `服务返回：${lastResponse.substring(0, 200)}` : '无音频返回');
-        hilog.error(DOMAIN, TAG, 'synth fail %{public}s', reason);
+        if (!turnCompleted && mp3Len > 0) {
+          // 半截音频丢弃 —— 这曾经是「同一处必跳」唯一的无声入口，必须留痕
+          reason = `${reason}（未收到 turn.end）`;
+          hilog.warn(DOMAIN, TAG,
+            'synth discard: %{public}s — 已收 %{public}dB / %{public}d 词，未收到 turn.end，不采用',
+            reason, mp3Len, words.length);
+        } else {
+          hilog.error(DOMAIN, TAG, 'synth fail %{public}s', reason);
+        }
         reject(new Error(reason));
       }
+    };
+    /** 延迟收尾：连接被关 / 链路报错后留一小段宽限，让已在线路上的尾帧与 turn.end 先落地 */
+    const finishSoon = (): void => {
+      if (turnEnded || closeGraceTimer !== -1) {
+        return;
+      }
+      closeGraceTimer = setTimeout((): void => {
+        closeGraceTimer = -1;
+        finish();
+      }, CLOSE_GRACE_MS);
     };
     const timeoutId = setTimeout(() => {
       // 先打标记再 finish：finish() 里据此把日志打成 `synth partial(timeout)`
       timedOut = true;
       errMsg = '合成超时';
       finish();
-    }, TURN_TIMEOUT_MS);
+    }, EDGE_COMPLETE_ONLY
+      ? Math.min(TURN_CAP_MAX_MS, TURN_BASE_MS + TURN_PER_CHAR_MS * text.length)
+      : TURN_TIMEOUT_MS_LEGACY);
 
     // 与 PC 版逐字对齐的帧构造：头顺序 Content-Type / Path / X-RequestId / X-Timestamp，
     // X-RequestId 直接用 ConnectionId，X-Timestamp 用 Date.toString() 不加 Z 后缀。
@@ -510,6 +585,7 @@ async function synthViaHost(text: string, voice: string, rate: number,
         const body = value.substring(sep + 4);
         if (path === 'turn.end') {
           clearTimeout(timeoutId);
+          turnCompleted = true;
           finish();
         } else if (path === 'response') {
           const t = body.trim();
@@ -575,7 +651,11 @@ async function synthViaHost(text: string, voice: string, rate: number,
           errMsg = `连接被关闭(${info})`;
         }
         clearTimeout(timeoutId);
-        finish();
+        if (EDGE_COMPLETE_ONLY && mp3Len > 0) {
+          finishSoon(); // 已有音频：留宽限期等尾帧 / turn.end，再决定成功还是丢弃
+        } else {
+          finish();
+        }
       }
     });
     ws.on('error', (err: Error | undefined) => {
@@ -592,7 +672,11 @@ async function synthViaHost(text: string, voice: string, rate: number,
       errMsg = err !== undefined && err.message !== undefined ? err.message : '连接错误';
       if (!turnEnded) {
         clearTimeout(timeoutId);
-        finish();
+        if (EDGE_COMPLETE_ONLY && mp3Len > 0) {
+          finishSoon(); // 同 close：已有音频时留宽限期
+        } else {
+          finish();
+        }
       }
     });
 
